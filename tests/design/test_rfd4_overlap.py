@@ -51,4 +51,4 @@ def test_worker_error_reaches_the_reader() -> None:
 
     sample = Pending(pool.submit(boom))
     with pytest.raises(ValueError, match="no atoms"):
-        sample["generated_atom_array"]  # noqa: B018
+        sample["generated_atom_array"]

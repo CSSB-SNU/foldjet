@@ -19,7 +19,6 @@ serves them to the workers (CUDA_VISIBLE_DEVICES=k) over a unix-socket connectio
 Parent events: OUT/multi_events.log; per-target rows: OUT/multi_targets.tsv; summary: OUT/multi_summary.json; worker logs:
 OUT/workers/w{k}_{incarnation}.log.
 """
-# ruff: noqa: PLR0912, PLR0915, T201, ANN, D103 - the scheduler loop, kept linear
 
 from __future__ import annotations
 
@@ -207,7 +206,9 @@ def run(
     # ------------------------------------------------------------ CUDA MPS (small concurrency): one daemon for the job, node-local pipe dir
     from foldjet.config import child_environment
 
-    env_base = dict(os.environ, **child_environment(), **(worker_env or {}))  # the workers run on this process' config
+    env_base = dict(
+        os.environ, **child_environment(), **(worker_env or {})
+    )  # the workers run on this process' config
     ctl = {"mps_dir": None, "exiting": False, "t_end": None}
     if (K > 1 and mps != "off") or mps == "on":
         mps_dir = f"/tmp/fbmps_{os.getpid()}_{secrets.token_hex(4)}"  # noqa: S108 - node-local, removed at the end

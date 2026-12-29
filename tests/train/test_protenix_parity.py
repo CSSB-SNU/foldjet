@@ -150,7 +150,7 @@ def reference(tmp_path_factory):
     np.savez(work / "in.npz", **system["flat_in"])
     script = Path(__file__).with_name("protenix_reference.py")
     env = {**os.environ, "PROTENIX_SRC": SRC}
-    done = subprocess.run(  # noqa: S603 - trusted: the configured Protenix python
+    done = subprocess.run(
         [PY, str(script), str(work / "in.npz"), str(work / "out.npz")],
         env=env,
         capture_output=True,

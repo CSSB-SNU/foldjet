@@ -17,7 +17,9 @@ def test_large_fold_keeps_only_what_fits() -> None:
     per_block = hallucination.saved_bytes_per_pair_entry * 448 * 448
     assert 0 < kept < 64
     assert (
-        kept * per_block <= hallucination.activation_share * 70 * GIB < (kept + 1) * per_block
+        kept * per_block
+        <= hallucination.activation_share * 70 * GIB
+        < (kept + 1) * per_block
     )
 
 

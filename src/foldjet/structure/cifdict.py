@@ -8,10 +8,9 @@ A loop holding a non-ASCII value or a value with a newline takes the Python writ
 
 from __future__ import annotations
 
+import ctypes as C
 from collections.abc import MutableMapping
 from typing import TYPE_CHECKING
-
-import ctypes as C
 
 import numpy as np
 
@@ -32,9 +31,11 @@ def _blob(column: Sequence[object]) -> bytes | None:
         return None
 
 
-def _loop_rows(columns: list[Sequence[object]], threads: int | None = None) -> str | None:
+def _loop_rows(
+    columns: list[Sequence[object]], threads: int | None = None
+) -> str | None:
     """The loop body: one ``str.join`` per column in Python, quoting and padding in one native call."""
-    from foldjet.structure.io import _threads  # noqa: PLC0415
+    from foldjet.structure.io import _threads
 
     nrows, ncols = len(columns[0]), len(columns)
     blobs = [_blob(c) for c in columns]
@@ -58,7 +59,7 @@ def _loop_rows(columns: list[Sequence[object]], threads: int | None = None) -> s
 
 def write(cif: Mapping[str, Sequence[str]], *, threads: int | None = None) -> str:
     """The CIF text of one block (the reference is :func:`foldjet.data.featurise.cif.write_python`)."""
-    from foldjet.data.featurise import cif as reference  # noqa: PLC0415
+    from foldjet.data.featurise import cif as reference
 
     name = cif.get("data_")
     if not name:
@@ -68,17 +69,29 @@ def write(cif: Mapping[str, Sequence[str]], *, threads: int | None = None) -> st
         if key != "data_":
             groups.setdefault(key.split(".", 1)[0], []).append(key)
     out = [f"data_{name[0]}\n#\n"]
-    for category in sorted(groups, key=reference._category_order):  # noqa: SLF001
+    for category in sorted(groups, key=reference._category_order):
         keys = groups[category]
-        keys.sort(key=reference._atom_site_key if category == "_atom_site" else None)  # noqa: SLF001
+        keys.sort(key=reference._atom_site_key if category == "_atom_site" else None)
         columns = [cif[k] for k in keys]
         rows = len(columns[0])
         if rows == 1 and category != "_atom_site":
-            out.append(reference.write_python({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
+            out.append(
+                reference.write_python(
+                    {"data_": name, **{k: cif[k] for k in keys}}
+                ).split("#\n", 1)[1]
+            )
             continue
-        body = _loop_rows(columns, threads) if rows > 1 and all(len(c) == rows for c in columns) else None
+        body = (
+            _loop_rows(columns, threads)
+            if rows > 1 and all(len(c) == rows for c in columns)
+            else None
+        )
         if body is None:
-            out.append(reference.write_python({"data_": name, **{k: cif[k] for k in keys}}).split("#\n", 1)[1])
+            out.append(
+                reference.write_python(
+                    {"data_": name, **{k: cif[k] for k in keys}}
+                ).split("#\n", 1)[1]
+            )
             continue
         out.append("loop_\n" + "".join(f"{k}\n" for k in keys) + body + "#\n")
     return "".join(out)
@@ -93,7 +106,9 @@ class LazyCifDict(MutableMapping):
     order, same lists).
     """
 
-    def __init__(self, raw: bytes, handle: int, keys: list[str], counts: list[int]) -> None:
+    def __init__(
+        self, raw: bytes, handle: int, keys: list[str], counts: list[int]
+    ) -> None:
         self._raw = raw  # the tokens point into it
         self._handle = handle
         self._index = {k: i for i, k in enumerate(keys)}
@@ -133,7 +148,7 @@ class LazyCifDict(MutableMapping):
         self._cache.pop(key, None)
         self._order.remove(key)
 
-    def __iter__(self):  # noqa: ANN204
+    def __iter__(self):
         return iter(self._order)
 
     def __len__(self) -> int:
@@ -147,7 +162,9 @@ class LazyCifDict(MutableMapping):
         return {k: self[k] for k in self._order}
 
 
-def parse(text: str | bytes, *, threads: int | None = None) -> LazyCifDict | dict[str, list[str]]:
+def parse(
+    text: str | bytes, *, threads: int | None = None
+) -> LazyCifDict | dict[str, list[str]]:
     """One data block as ``{"data_": [name], "_cat.item": [values], ...}``.
 
     The mapping :func:`foldjet.data.featurise.cif.parse` returns (a :class:`LazyCifDict`: equal
@@ -155,18 +172,22 @@ def parse(text: str | bytes, *, threads: int | None = None) -> LazyCifDict | dic
     assembled natively. A text that parser would reject, or one with a non-ASCII character, is
     handed to it so the result, or the exception, is its own.
     """
-    from foldjet.structure.io import _threads  # noqa: PLC0415
+    from foldjet.structure.io import _threads
 
     raw = text if isinstance(text, bytes) else text.encode("utf-8")
     status = C.c_int(0)
     d = lib()
     handle = d.fj_dp_parse(raw, len(raw), _threads(threads), C.byref(status))
     if status.value or not handle:
-        from foldjet.data.featurise import cif as reference  # noqa: PLC0415
+        from foldjet.data.featurise import cif as reference
 
-        return reference.parse_python(raw.decode("utf-8", "surrogateescape") if isinstance(text, bytes) else text)
+        return reference.parse_python(
+            raw.decode("utf-8", "surrogateescape") if isinstance(text, bytes) else text
+        )
     klen, nkeys = C.c_size_t(), C.c_size_t()
     kaddr = d.fj_dp_keys(handle, C.byref(klen), C.byref(nkeys))
     keys = C.string_at(kaddr, klen.value).decode().split("\0")
-    counts = np.ctypeslib.as_array((C.c_int64 * nkeys.value).from_address(d.fj_dp_counts(handle))).tolist()
+    counts = np.ctypeslib.as_array(
+        (C.c_int64 * nkeys.value).from_address(d.fj_dp_counts(handle))
+    ).tolist()
     return LazyCifDict(raw, handle, keys, counts)

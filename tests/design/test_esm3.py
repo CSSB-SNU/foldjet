@@ -1,4 +1,3 @@
-# ruff: noqa: E501, ANN202
 """ESM3 (esm3-sm-open-v1) design model: tokens, schedule, licence gate, a tiny trunk. CPU only, no weights."""
 
 import io
@@ -7,11 +6,16 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.esm3 import constants as C
 from foldjet.design import terms
+from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3 import frames
 from foldjet.design.esm3 import tokens as T
-from foldjet.design.esm3.generate import GenerationConfig, num_to_sample, temperatures, top_p_filter
+from foldjet.design.esm3.generate import (
+    GenerationConfig,
+    num_to_sample,
+    temperatures,
+    top_p_filter,
+)
 
 
 def test_sequence_tokens_roundtrip_and_mask():
@@ -67,7 +71,11 @@ def test_licence_is_shown_and_never_auto_accepted(tmp_path):
     with pytest.raises(terms.TermsNotAccepted, match="--accept-terms"):
         terms.require("esm3", accepted=False, weights=tmp_path, stream=out)
     text = out.getvalue()
-    assert "Cambrian Non-Commercial" in text and "MIT" in text and "model card text" in text
+    assert (
+        "Cambrian Non-Commercial" in text
+        and "MIT" in text
+        and "model card text" in text
+    )
     terms.require("esm3", accepted=True, weights=tmp_path, stream=io.StringIO())
 
 
@@ -85,14 +93,18 @@ def test_tiny_trunk_forward_and_padding_invariance():
     coords = torch.randn(1, length, 3, 3) * 4
     coords[0, 0] = coords[0, -1] = float("inf")
     with torch.no_grad():
-        plain = model.logits(build_prompt(seq, struct, zeros, zeros, coords), "sequence")
+        plain = model.logits(
+            build_prompt(seq, struct, zeros, zeros, coords), "sequence"
+        )
         pad = 6
         real = torch.arange(length + pad)[None] < length
         pseq = torch.nn.functional.pad(seq, (0, pad), value=C.SEQUENCE_PAD)
         pst = torch.nn.functional.pad(struct, (0, pad), value=C.STRUCTURE_PAD)
         pz = torch.zeros_like(pseq)
         pco = torch.nn.functional.pad(coords, (0, 0, 0, 0, 0, pad), value=float("inf"))
-        padded = model.logits(build_prompt(pseq, pst, pz, pz, pco, real=real), "sequence")
+        padded = model.logits(
+            build_prompt(pseq, pst, pz, pz, pco, real=real), "sequence"
+        )
     assert plain.shape == (1, length, 64)
     assert torch.allclose(plain, padded[:, :length], atol=1e-4)
 
@@ -102,13 +114,38 @@ def _tables(root):
     """A miniature of the release's ``data`` folder: 12 keywords, 2 InterPro entries, 3 residue annotations."""
     data = root / "data"
     data.mkdir(parents=True)
-    keywords = ["kinase", "binding", "atp", "atp binding", "zinc", "zinc ion", "dna", "transcription", "membrane", "transport", "heme", "iron"]
-    (data / "keyword_vocabulary_safety_filtered_58641.txt").write_text("\n".join(keywords) + "\n")
+    keywords = [
+        "kinase",
+        "binding",
+        "atp",
+        "atp binding",
+        "zinc",
+        "zinc ion",
+        "dna",
+        "transcription",
+        "membrane",
+        "transport",
+        "heme",
+        "iron",
+    ]
+    (data / "keyword_vocabulary_safety_filtered_58641.txt").write_text(
+        "\n".join(keywords) + "\n"
+    )
     rng = np.random.default_rng(0)
-    np.save(data / "keyword_idf_safety_filtered_58641.npy", rng.uniform(1.0, 5.0, len(keywords)))
-    (data / "interpro_29026_to_keywords_58641.csv").write_text('interpro_id,keywords\nIPR000001,"kinase,atp,atp binding"\nIPR000002,"zinc,zinc ion"\n')
-    (data / "entry_list_safety_29026.list").write_text("ENTRY_AC\tENTRY_TYPE\tENTRY_NAME\nIPR000001\tDomain\tProtein kinase\nIPR000002\tFamily\tZinc finger\n")
-    np.savez(data / "hyperplanes_8bit_58641.npz", **{str(i): rng.standard_normal((8, len(keywords))) for i in range(8)})
+    np.save(
+        data / "keyword_idf_safety_filtered_58641.npy",
+        rng.uniform(1.0, 5.0, len(keywords)),
+    )
+    (data / "interpro_29026_to_keywords_58641.csv").write_text(
+        'interpro_id,keywords\nIPR000001,"kinase,atp,atp binding"\nIPR000002,"zinc,zinc ion"\n'
+    )
+    (data / "entry_list_safety_29026.list").write_text(
+        "ENTRY_AC\tENTRY_TYPE\tENTRY_NAME\nIPR000001\tDomain\tProtein kinase\nIPR000002\tFamily\tZinc finger\n"
+    )
+    np.savez(
+        data / "hyperplanes_8bit_58641.npz",
+        **{str(i): rng.standard_normal((8, len(keywords))) for i in range(8)},
+    )
     (data / "uniref90_and_mgnify90_residue_annotations_gt_1k_proteins.csv").write_text(
         ",label,count,label_clean\n1,active site,100,active site\n2,dimer interface,50,dimer interface\n3,Dimer interface (x),20,dimer interface\n"
     )
@@ -118,9 +155,12 @@ def _tables(root):
 def test_function_tokens_follow_the_hash(tmp_path):
     from foldjet.design.esm3.functions import Annotation, FunctionData
 
-    data, keywords, _ = _tables(tmp_path)
+    data, _keywords, _ = _tables(tmp_path)
     tables = FunctionData(tmp_path)
-    assert tables.residue_labels == ["active site", "dimer interface"] or tables.residue_labels == ["dimer interface", "active site"]
+    assert tables.residue_labels in (
+        ["active site", "dimer interface"],
+        ["dimer interface", "active site"],
+    )
     assert tables.residue_labels[0] == "active site"  # 100 against 50 + 20
     function, residue = tables.encode(10, [Annotation("kinase", 3, 6)])
     assert function.shape == (12, 8) and residue.shape == (12, 16)
@@ -128,12 +168,17 @@ def test_function_tokens_follow_the_hash(tmp_path):
     assert (function[[1, 2, 7, 8, 9, 10]] == 3).all()  # <none> outside the annotation
     # one keyword is the unit vector of its index, so each table's bit is the sign of that hyperplane column
     with np.load(data / "hyperplanes_8bit_58641.npz") as table:
-        want = [4 + int(((table[str(i)][:, 0] >= 0).astype(int) << np.arange(8)).sum()) for i in range(8)]
+        want = [
+            4 + int(((table[str(i)][:, 0] >= 0).astype(int) << np.arange(8)).sum())
+            for i in range(8)
+        ]
     assert function[3].tolist() == want and (function[3:7] == function[3]).all()
     assert (residue == 0).all()  # no residue annotation prompted: all pad, not "none"
     # an InterPro id hashes the max of its keywords' vectors; the same id twice is the same token
     f1, _ = tables.encode(10, [Annotation("IPR000001", 1, 10)])
-    f2, _ = tables.encode(10, [Annotation("IPR000001", 1, 5), Annotation("IPR000001", 4, 10)])
+    f2, _ = tables.encode(
+        10, [Annotation("IPR000001", 1, 5), Annotation("IPR000001", 4, 10)]
+    )
     assert (f1 == f2).all() and (f1[1:-1] > 3).all()
     with pytest.raises(ValueError, match="unknown label"):
         tables.encode(10, [Annotation("not a label", 1, 2)])
@@ -146,13 +191,20 @@ def test_residue_annotations_are_a_bag_and_decode_back(tmp_path):
 
     _tables(tmp_path)
     tables = FunctionData(tmp_path)
-    function, residue = tables.encode(30, [Annotation("active site", 5, 14), Annotation("dimer interface", 10, 14)])
+    function, residue = tables.encode(
+        30, [Annotation("active site", 5, 14), Annotation("dimer interface", 10, 14)]
+    )
     assert (function == 0).all()
     assert residue[5, 0] == tables.residue_index["active site"] and residue[5, 1] == 0
-    assert sorted(residue[10, :2].tolist()) == sorted([tables.residue_index["active site"], tables.residue_index["dimer interface"]])
+    assert sorted(residue[10, :2].tolist()) == sorted(
+        [tables.residue_index["active site"], tables.residue_index["dimer interface"]]
+    )
     assert residue[1, 0] == 3 and residue[20, 0] == 3  # <none> at unannotated positions
     found = tables.decode_residue_annotations(residue)
-    assert {(a.label, a.start, a.end) for a in found} == {("active site", 5, 14), ("dimer interface", 10, 14)}
+    assert {(a.label, a.start, a.end) for a in found} == {
+        ("active site", 5, 14),
+        ("dimer interface", 10, 14),
+    }
 
 
 def test_parse_annotation():
@@ -179,15 +231,42 @@ def test_tiny_trunk_reads_function_and_residue_tokens():
     residue[0, 2, :3] = torch.tensor([5, 9, 5])
     with torch.no_grad():
         none = model.logits(build_prompt(seq, struct, zeros, zeros, None), "sequence")
-        pads = model.logits(build_prompt(seq, struct, zeros, zeros, None, function=torch.zeros_like(function), residue=torch.zeros_like(residue)), "sequence")
-        full = model.logits(build_prompt(seq, struct, zeros, zeros, None, function=function, residue=residue), "function")
-        embedded = model.embed(build_prompt(seq, struct, zeros, zeros, None, function=function, residue=residue))
+        pads = model.logits(
+            build_prompt(
+                seq,
+                struct,
+                zeros,
+                zeros,
+                None,
+                function=torch.zeros_like(function),
+                residue=torch.zeros_like(residue),
+            ),
+            "sequence",
+        )
+        full = model.logits(
+            build_prompt(
+                seq, struct, zeros, zeros, None, function=function, residue=residue
+            ),
+            "function",
+        )
+        embedded = model.embed(
+            build_prompt(
+                seq, struct, zeros, zeros, None, function=function, residue=residue
+            )
+        )
         without = model.embed(build_prompt(seq, struct, zeros, zeros, None))
-    assert torch.allclose(none, pads, atol=1e-6)  # an all-pad prompt is the unprompted track
+    assert torch.allclose(
+        none, pads, atol=1e-6
+    )  # an all-pad prompt is the unprompted track
     assert full.shape == (1, length, 8, 260)
     enc = model.encoder
-    by_hand = torch.cat([e(function[..., k]) for k, e in enumerate(enc.function_embed)], -1) - model._function_pad
-    by_hand[0, 2] += enc.residue_embed.weight[5] * 2 + enc.residue_embed.weight[9]  # a bag: sum, repeats counted
+    by_hand = (
+        torch.cat([e(function[..., k]) for k, e in enumerate(enc.function_embed)], -1)
+        - model._function_pad
+    )
+    by_hand[0, 2] += (
+        enc.residue_embed.weight[5] * 2 + enc.residue_embed.weight[9]
+    )  # a bag: sum, repeats counted
     assert torch.allclose(embedded - without, by_hand, atol=1e-5)
 
 
@@ -210,7 +289,9 @@ def test_a_complex_round_trips_through_the_writers_and_the_reader(tmp_path):
     assert np.allclose(coords[keep], backbone[keep, :3], atol=1e-3)
     only_b, letters_b, _ = esm_io.read_complex(path, "B")
     assert letters_b == "GHIK" and only_b.shape == (4, 3, 3)
-    assert esm_io.read_complex(path, None)[1] == "ACDEF"  # the first chain, as the release's from_pdb detects
+    assert (
+        esm_io.read_complex(path, None)[1] == "ACDEF"
+    )  # the first chain, as the release's from_pdb detects
     cif = esm_io.cif_text(backbone, sequence, plddt, name="t")
     assert len([line for line in cif.splitlines() if line.startswith("ATOM")]) == 4 * 9
     assert "_atom_site.B_iso_or_equiv" in cif and "90.00" in cif
@@ -228,12 +309,23 @@ def test_unresolved_atoms_stay_as_nan_rows(tmp_path):
 
     backbone = np.arange(3 * 4 * 3, dtype=np.float32).reshape(3, 4, 3)
     text = esm_io.pdb_text(backbone, "AGS", None)
-    lines = [line for line in text.splitlines() if not (line[12:16].strip() == "CA" and line[22:26].strip() == "2")]  # residue 2 has no CA
-    lines.insert(-1, "HETATM  999  N   MSE A  77      1.000   2.000   3.000  1.00  0.00           N")  # before the END record
+    lines = [
+        line
+        for line in text.splitlines()
+        if not (line[12:16].strip() == "CA" and line[22:26].strip() == "2")
+    ]  # residue 2 has no CA
+    lines.insert(
+        -1,
+        "HETATM  999  N   MSE A  77      1.000   2.000   3.000  1.00  0.00           N",
+    )  # before the END record
     path = tmp_path / "gap.pdb"
     path.write_text("\n".join(lines) + "\n")
     coords, letters = esm_io.read_backbone(path, "A")
-    assert letters == "AGS" and coords.shape == (3, 3, 3)  # the residue without CA is kept, the HETATM one is not
+    assert letters == "AGS" and coords.shape == (
+        3,
+        3,
+        3,
+    )  # the residue without CA is kept, the HETATM one is not
     assert np.isnan(coords[1, 1]).all() and np.isfinite(coords[1, 0]).all()
 
 
@@ -277,7 +369,13 @@ def test_prepare_captures_every_track_for_the_shapes_generate_groups_the_designs
     model.use_graph = True
     calls = []
     model._graph_for = lambda *args: calls.append(args)
-    designs = [Design(length=60), Design(length=60), Design(length=60), Design(length=100), Design(length=62)]
+    designs = [
+        Design(length=60),
+        Design(length=60),
+        Design(length=60),
+        Design(length=100),
+        Design(length=62),
+    ]
     assert Esm3._groups(designs, 2) == [[0, 1], [2, 4], [3]]
     model.prepare(designs, ("sequence", "structure"), batch_size=2)
     assert calls == [
@@ -289,10 +387,14 @@ def test_prepare_captures_every_track_for_the_shapes_generate_groups_the_designs
         (1, 104, "structure", False, True, False, False),
     ]
     calls.clear()
-    model.prepare(designs, ("sequence", "structure"), batch_size=2, tight=False)  # the whole 64-token bucket: the widths the bucket gives
+    model.prepare(
+        designs, ("sequence", "structure"), batch_size=2, tight=False
+    )  # the whole 64-token bucket: the widths the bucket gives
     assert [c[1] for c in calls] == [64, 64, 64, 64, 128, 128]
     calls.clear()
     model.prepare(designs, ("sequence",), batch_size=2)  # one track: nothing to move
     model.use_graph = False
-    model.prepare(designs, ("sequence", "structure"), batch_size=2)  # eager: nothing is captured
+    model.prepare(
+        designs, ("sequence", "structure"), batch_size=2
+    )  # eager: nothing is captured
     assert calls == []

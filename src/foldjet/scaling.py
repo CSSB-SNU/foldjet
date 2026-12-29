@@ -17,7 +17,6 @@ resume markers, per-seed input records):
   ``best.json``, and the structures of the best seed (``--save best``, default), of
   every seed (``all``) or none (``none``).
 """
-# ruff: noqa: PLC0415 - torch and the model stack load only when a run starts
 
 from __future__ import annotations
 
@@ -86,18 +85,16 @@ def _feature_job(seed: int) -> tuple[int, str, Any, float]:
             glycan=spec.glycan_leaving_atoms,
         )
     f = _FEATURES
-    result = dense_atoms._featurise(  # noqa: SLF001 - the batch worker's hand-over
+    result = dense_atoms._featurise(
         replace(f["fold_input"], rng_seeds=(int(seed),)),
         f["ccd"],
         f["database"],
         plan.bucketing,
         f["structural"],
-        False,  # noqa: FBT003 - verbose, positional like the other callers
+        False,
         f["glycan"],
     )
-    signature = dense_atoms._spec_signature(  # noqa: SLF001
-        plan.target, int(seed), plan.bucketing
-    )
+    signature = dense_atoms._spec_signature(plan.target, int(seed), plan.bucketing)
     return int(seed), signature, result, time.perf_counter() - t0
 
 
@@ -126,7 +123,7 @@ def _default_config() -> dict[str, Any]:
     }
 
 
-def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
+def run_scaling(
     model: str,
     spec: str | Path,
     *,
@@ -167,7 +164,7 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
     def log(msg: str) -> None:
         if not quiet:
             elapsed = time.perf_counter() - t_start
-            print(f"scaling {elapsed:8.2f}s {msg}", flush=True)  # noqa: T201 - progress
+            print(f"scaling {elapsed:8.2f}s {msg}", flush=True)
 
     data = resolve_config(
         config if config is not None else _default_config()
@@ -319,7 +316,7 @@ def run_scaling(  # noqa: C901, PLR0915 - one run's lifecycle, kept in one place
                 with predictor.run_trunk(inputs, seed=s) as trunk:
                     t2 = time.perf_counter()
                     marks.append(_mark(torch))
-                    unused = dense_atoms._PROVIDED.pop(signature, None)  # noqa: SLF001
+                    unused = dense_atoms._PROVIDED.pop(signature, None)
                     if unused is not None:
                         message = (
                             f"seed {s}: the trunk featurised again "

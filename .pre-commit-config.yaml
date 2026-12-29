@@ -5,18 +5,18 @@ repos:
         name: ruff check
         entry: pixi run --frozen ruff check --fix
         language: system
-        files: ^(src|tests|tools)/.*\.py$
+        files: ^(src|tests|tools|scripts)/.*\.py$
         require_serial: true
       - id: ruff-format
         name: ruff format
         entry: pixi run --frozen ruff format
         language: system
-        files: ^(src|tests|tools)/.*\.py$
+        files: ^(src|tests|tools|scripts)/.*\.py$
         require_serial: true
       - id: pyright
         name: pyright
         entry: pixi run --frozen pyright
         language: system
-        files: ^(src|tests|tools)/.*\.py$
+        files: ^(src|tests|tools|scripts)/.*\.py$
         pass_filenames: false
         require_serial: true

@@ -28,13 +28,18 @@ def _families() -> list[tuple[str, str]]:
                 targets = [node.target]
             for target in targets:
                 value = getattr(node, "value", None)
-                if target.id == "checkpoint_family" and isinstance(value, ast.Constant) and value.value:
+                if (
+                    target.id == "checkpoint_family"
+                    and isinstance(value, ast.Constant)
+                    and value.value
+                ):
                     found.append((path.name, value.value))
         # also any literal first argument of load_checkpoint(...)
         for node in ast.walk(ast.parse(path.read_text())):
             if (
                 isinstance(node, ast.Call)
-                and getattr(node.func, "id", getattr(node.func, "attr", "")) == "load_checkpoint"
+                and getattr(node.func, "id", getattr(node.func, "attr", ""))
+                == "load_checkpoint"
                 and node.args
                 and isinstance(node.args[0], ast.Constant)
             ):
@@ -47,7 +52,9 @@ def test_every_declared_checkpoint_family_is_a_registered_model():
 
     registered = set(models.registered_models())
     bad = [(f, fam) for f, fam in _families() if fam not in registered]
-    assert not bad, f"unknown checkpoint family (registered: {sorted(registered)}): {bad}"
+    assert not bad, (
+        f"unknown checkpoint family (registered: {sorted(registered)}): {bad}"
+    )
 
 
 def test_the_guard_rejects_an_unknown_family():

@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from foldjet.structure._lib import lib, ptr
-from foldjet.structure.io import CifBlock, _Buffer, read_cif_block
+from foldjet.structure.io import CifBlock, read_cif_block
 from foldjet.structure.table import AtomTable
 
 __all__ = ["CcdIndex", "Component"]
@@ -43,10 +43,14 @@ class Component(AtomTable):
 
 
 def _cache_path(source: str) -> Path:
-    from foldjet import paths  # noqa: PLC0415
+    from foldjet import paths
 
     info = os.stat(source)
-    return paths.home() / "ccd" / f"block_index.{Path(source).name}.{info.st_size}.{info.st_mtime_ns}.npz"
+    return (
+        paths.home()
+        / "ccd"
+        / f"block_index.{Path(source).name}.{info.st_size}.{info.st_mtime_ns}.npz"
+    )
 
 
 class CcdIndex:
@@ -70,7 +74,10 @@ class CcdIndex:
         starts = np.empty(count, np.uint64)
         lengths = np.empty(count, np.uint32)
         lib().fj_block_index(base, n, threads, ptr(starts), ptr(lengths), count)
-        names = [bytes(self._array[s + 5 : s + 5 + ln]).decode() for s, ln in zip(starts.tolist(), lengths.tolist(), strict=True)]
+        names = [
+            bytes(self._array[s + 5 : s + 5 + ln]).decode()
+            for s, ln in zip(starts.tolist(), lengths.tolist(), strict=True)
+        ]
         return starts.astype(np.int64), names
 
     def _load(self, threads: int) -> tuple[np.ndarray, list[str]]:
@@ -137,7 +144,11 @@ class CcdIndex:
         n = block.nrows("chem_comp_atom")
         c = "chem_comp_atom"
         names = block.strings(c, "atom_id")
-        ideal = ["pdbx_model_Cartn_x_ideal", "pdbx_model_Cartn_y_ideal", "pdbx_model_Cartn_z_ideal"]
+        ideal = [
+            "pdbx_model_Cartn_x_ideal",
+            "pdbx_model_Cartn_y_ideal",
+            "pdbx_model_Cartn_z_ideal",
+        ]
         model = ["model_Cartn_x", "model_Cartn_y", "model_Cartn_z"]
         first, second = (ideal, model) if use_ideal_coord else (model, ideal)
 
@@ -167,7 +178,12 @@ class CcdIndex:
             occupancy=np.ones(n, np.float32),
             b_factor=np.zeros(n, np.float32),
         )
-        comp.set_annotation("charge", block.ints(c, "charge", null=0) if block.has(c, "charge") else np.zeros(n, np.int32))
+        comp.set_annotation(
+            "charge",
+            block.ints(c, "charge", null=0)
+            if block.has(c, "charge")
+            else np.zeros(n, np.int32),
+        )
         flag = block.strings(c, "pdbx_leaving_atom_flag")
         comp.set_annotation("leaving_atom_flag", flag == "Y")
         for item in ("alt_atom_id", "pdbx_component_atom_id"):
@@ -175,7 +191,9 @@ class CcdIndex:
         if "chem_comp_bond" in block:
             lookup: dict[str, int] = {}
             for i, name in enumerate(names.tolist()):
-                lookup.setdefault(name, i)  # the first atom of a name, as np.where(...)[0][0]
+                lookup.setdefault(
+                    name, i
+                )  # the first atom of a name, as np.where(...)[0][0]
             a1 = block.strings("chem_comp_bond", "atom_id_1").tolist()
             a2 = block.strings("chem_comp_bond", "atom_id_2").tolist()
             order = block.strings("chem_comp_bond", "value_order").tolist()
@@ -192,9 +210,25 @@ class CcdIndex:
             keep &= ~np.isin(comp.element, ["H", "D"])
         if not keep.all():
             kept = comp[keep]
-            out = Component(**{k: getattr(kept, k) for k in ("coord", "chain_id", "res_id", "ins_code", "res_name",
-                                                               "atom_name", "element", "hetero", "occupancy", "b_factor")},
-                            extra=kept.extra, bonds=kept.bonds)
+            out = Component(
+                **{
+                    k: getattr(kept, k)
+                    for k in (
+                        "coord",
+                        "chain_id",
+                        "res_id",
+                        "ins_code",
+                        "res_name",
+                        "atom_name",
+                        "element",
+                        "hetero",
+                        "occupancy",
+                        "b_factor",
+                    )
+                },
+                extra=kept.extra,
+                bonds=kept.bonds,
+            )
             comp = out
         comp.central_to_leaving_groups = _central_to_leaving(comp)
         return comp

@@ -122,8 +122,11 @@ def test_a_slow_search_reports_elapsed_time_and_times_out(monkeypatch):
     from foldjet.config import scoped_config
 
     lines = []
-    with scoped_config({"runtime.msa_timeout": 100}), pytest.raises(
-        msa_server.MSAServerError, match=r"within 100 s.*>A\|protein\|file\.a3m"
+    with (
+        scoped_config({"runtime.msa_timeout": 100}),
+        pytest.raises(
+            msa_server.MSAServerError, match=r"within 100 s.*>A\|protein\|file\.a3m"
+        ),
     ):
         msa_server._wait("t", lines.append)
     assert any("s elapsed" in line for line in lines)

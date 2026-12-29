@@ -155,7 +155,7 @@ class Evoformer(nn.Module):
             )
         return msa_batch
 
-    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: C901, PLR0912, PLR0915 - one checkpoint layout
+    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
         super().__init__()
         self.spec = spec
         self.msa_channel = spec.msa_channel
@@ -593,7 +593,9 @@ class Evoformer(nn.Module):
         msa = self.msa_activations(rows)
         msa += self.extra_msa_target_feat(target_feat)[None]
         pair = pair_activations
-        msa, pair = engine_graph.run_msa_stack(self.msa_stack, msa, pair, row_mask, pair_mask)
+        msa, pair = engine_graph.run_msa_stack(
+            self.msa_stack, msa, pair, row_mask, pair_mask
+        )
         if self.spec.msa_double_add:
             # The vendor's caller adds the returned pair to its input again;
             # the weights were fitted with both copies.
@@ -1137,7 +1139,7 @@ class AlphaFold3(nn.Module):
                     )
         finally:
             # The fold's conditioning is not needed once its steps are done.
-            self.diffusion_head._fold = None  # noqa: SLF001 - release fold-scoped conditioning
+            self.diffusion_head._fold = None
         if not isinstance(positions, torch.Tensor):
             message = "Sampling without trajectories must return a Tensor"
             raise TypeError(message)
@@ -1180,13 +1182,13 @@ class AlphaFold3(nn.Module):
                 if static["extra"] is not None:
                     stack.enter_context(extra.bind_fold(static["extra"]))  # pyright: ignore[reportOptionalMemberAccess]  # static["extra"] is set only when extra is
                 else:
-                    saved = head._fold  # noqa: SLF001 - fold-scoped conditioning
+                    saved = head._fold
                     head.adopt_fold(static["batch"], embeddings, static["head"])
                     stack.callback(setattr, head, "_fold", saved)
                 yield
                 if static["extra"] is None and (
-                    head._fold is None  # noqa: SLF001 - fold-scoped conditioning
-                    or head._fold[2] is not static["head"]["pair_cond"]  # noqa: SLF001 - fold-scoped conditioning
+                    head._fold is None
+                    or head._fold[2] is not static["head"]["pair_cond"]
                 ):
                     msg = (
                         "the sampler capture remade the fold conditioning instead of "

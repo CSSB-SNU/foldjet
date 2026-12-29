@@ -110,7 +110,7 @@ class DeviceComplex:
         )
         self.token_of_slot = self.arange_slots // self.slots
         # ---- ESM-C input: [BOS] target [EOS BOS] binder [EOS]
-        from foldjet.modules import language_model as lm  # noqa: PLC0415
+        from foldjet.modules import language_model as lm
 
         self.lm = lm
         target_ids = lm.residue_tokens(
@@ -266,7 +266,6 @@ class DeviceComplex:
             full[: taken.shape[0]] = taken
             return shim(full).to(dtype)
 
-
     def lm_target_ready(self, tower: torch.nn.Module, shim: torch.nn.Module) -> bool:
         """Whether the target chain's language-model features are held (made on the first call outside a capture; inside one, the whole complex runs instead)."""
         if getattr(self, "_lm_x", None) is not None:
@@ -274,34 +273,63 @@ class DeviceComplex:
         if torch.cuda.is_current_stream_capturing():
             return False
         lt = self.target_len
-        ids = torch.cat([self.lm_prefix[: lt + 1], self.lm_suffix])[None].to(torch.long)  # [BOS] target [EOS]
+        ids = torch.cat([self.lm_prefix[: lt + 1], self.lm_suffix])[None].to(
+            torch.long
+        )  # [BOS] target [EOS]
         with torch.no_grad():
-            hidden = torch.stack(list(tower(ids, output_hidden_states=True).hidden_states))  # [n_lm, 1, lt + 2, D]
+            hidden = torch.stack(
+                list(tower(ids, output_hidden_states=True).hidden_states)
+            )  # [n_lm, 1, lt + 2, D]
             target = hidden[:, 0, 1 : lt + 1].permute(1, 0, 2)
             # the rows past the two chains (the pair's padding) read an all-zero hidden state, as in the complex route
             rows = self.tokens - lt - self.binder_len
-            pad = shim.tokens(hidden.new_zeros(rows, *target.shape[1:])) if rows else None
+            pad = (
+                shim.tokens(hidden.new_zeros(rows, *target.shape[1:])) if rows else None
+            )
             self._lm_x = (shim.tokens(target), pad)
         return True
 
     def _lm_pair_binder(
-        self, index: torch.Tensor, *, tower: torch.nn.Module, shim: torch.nn.Module, dtype: torch.dtype
+        self,
+        index: torch.Tensor,
+        *,
+        tower: torch.nn.Module,
+        shim: torch.nn.Module,
+        dtype: torch.dtype,
     ) -> torch.Tensor:
         """:meth:`lm_pair` with the tower over ``[BOS] binder [EOS]`` only and the shim's per-token features of the binder rows only: the target and padding rows
-        are the held ones."""
+        are the held ones.
+        """
         lb = self.binder_len
-        ids = torch.cat([self.lm_prefix[:1], self.binder_ids[index], self.lm_suffix])[None].to(torch.long)
+        ids = torch.cat([self.lm_prefix[:1], self.binder_ids[index], self.lm_suffix])[
+            None
+        ].to(torch.long)
         with torch.no_grad():
             # the stack itself: `tower(...)` reads `mask.all()` on the host (a sync a capture refuses) to learn that one chain needs no mask
-            states = tower.transformer(tower.embed(ids), sequence_id=None, layers_to_collect=list(range(len(tower.transformer.blocks) + 1)))[2]
-            return self.pair_from_binder_rows([h[0, 1 : lb + 1] for h in states], shim, dtype)
+            states = tower.transformer(
+                tower.embed(ids),
+                sequence_id=None,
+                layers_to_collect=list(range(len(tower.transformer.blocks) + 1)),
+            )[2]
+            return self.pair_from_binder_rows(
+                [h[0, 1 : lb + 1] for h in states], shim, dtype
+            )
 
-    def pair_from_binder_rows(self, rows: list[torch.Tensor], shim: torch.nn.Module, dtype: torch.dtype) -> torch.Tensor:
+    def pair_from_binder_rows(
+        self, rows: list[torch.Tensor], shim: torch.nn.Module, dtype: torch.dtype
+    ) -> torch.Tensor:
         """The pair of :meth:`lm_pair` from the binder rows of every language-model layer (``[binder_len, D]`` each); the target and padding rows are the
-        held ones (:meth:`lm_target_ready` first)."""
+        held ones (:meth:`lm_target_ready` first).
+        """
         binder = torch.stack(rows, dim=1)  # [lb, n_lm, D]
         target, pad = self._lm_x
-        return shim.pair(torch.cat([target, shim.tokens(binder)] if pad is None else [target, shim.tokens(binder), pad])).to(dtype)
+        return shim.pair(
+            torch.cat(
+                [target, shim.tokens(binder)]
+                if pad is None
+                else [target, shim.tokens(binder), pad]
+            )
+        ).to(dtype)
 
 
 def device_features_equal(left: dict[str, Any], right: dict[str, Any]) -> list[str]:

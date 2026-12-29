@@ -5,7 +5,6 @@ Data, model, optimizers, callbacks and checkpoints are upstream's
 same encoder, decoder and loss calls inside one CUDA graph with their backward, the
 optimizer step in another, and upstream's logging outside both. One GPU.
 """
-# ruff: noqa: PLC0415, SLF001 - the upstream package and the engine are optional
 
 from __future__ import annotations
 
@@ -43,7 +42,7 @@ _TUTORIAL_OVERRIDES = (
 _KL = "_foldjet_kl_weight"
 
 
-def _step_function(model):  # noqa: ANN001, ANN202
+def _step_function(model):
     """The part of upstream's ``training_step`` up to the loss."""
     from rfproteina.model_masks import compute_ae_supervision_mask
     from rfproteina.partial_autoencoder import autoencoder as upstream
@@ -90,12 +89,16 @@ def _step_function(model):  # noqa: ANN001, ANN202
                 loss_ty=loss_cfg.struct.type,
                 weight=loss_cfg.struct.weight,
                 atom_permutation=loss_cfg.struct.get("atom_permutation", False),
-                atom_permutation_align=loss_cfg.struct.get("atom_permutation_align", False),
+                atom_permutation_align=loss_cfg.struct.get(
+                    "atom_permutation_align", False
+                ),
             )
         )
         losses.update(model.compute_seq_rec_loss(**common, weight=loss_cfg.seq.weight))
         losses.update(
-            model.compute_atom_presence_loss(**common, weight=loss_cfg.atom_presence.weight)
+            model.compute_atom_presence_loss(
+                **common, weight=loss_cfg.atom_presence.weight
+            )
         )
         total = upstream.optimization_loss(losses, loss_cfg.struct.type)
         read = {
@@ -122,14 +125,16 @@ def _detached(tree: object) -> object:
 _NOT_AVERAGED = ("atom_count", "squared_error_ang")
 
 
-def _group_statistics(upstream, batch: dict, mask: torch.Tensor, token_metrics: dict) -> dict:  # noqa: ANN001
+def _group_statistics(
+    upstream, batch: dict, mask: torch.Tensor, token_metrics: dict
+) -> dict:
     """Per residue group, the sums upstream's ``log_token_type_metrics`` averages.
 
     Upstream indexes every metric with a boolean mask for each group (a host wait each,
     a hundred a logging step). Here the groups are one masked sum on the GPU.
     """
     names = [key for key in token_metrics if key not in _NOT_AVERAGED]
-    groups = upstream._RESIDUE_GROUP_IDS[batch["residue_type"].long()]  # noqa: SLF001
+    groups = upstream._RESIDUE_GROUP_IDS[batch["residue_type"].long()]
     ids = torch.arange(len(upstream.VALIDATION_RESIDUE_GROUPS) + 1, device=mask.device)
     selected = mask[None] & (groups[None] == ids[:, None, None])  # [group, b, n]
     zero = torch.zeros((), device=mask.device)
@@ -148,15 +153,24 @@ def _group_statistics(upstream, batch: dict, mask: torch.Tensor, token_metrics: 
     }
 
 
-def _flush_group_logs(model, *, on_epoch_end: bool = False) -> None:  # noqa: ANN001
+def _flush_group_logs(model, *, on_epoch_end: bool = False) -> None:
     """Flush any pending async group-metric D2H transfers and log them."""
     pending = model.__dict__.get("_foldjet_pending_groups")
     if not pending:
         return
     from rfproteina.partial_autoencoder import autoencoder
 
-    structure = {"l1": ("struct_l1",), "l2": ("struct_l2",), "l12": ("struct_l1", "struct_l2")}
-    objective = ("kl_w", "ce_seq", "atom_presence_bce", *structure[model.cfg_ae.loss.struct.type])
+    structure = {
+        "l1": ("struct_l1",),
+        "l2": ("struct_l2",),
+        "l12": ("struct_l1", "struct_l2"),
+    }
+    objective = (
+        "kl_w",
+        "ce_seq",
+        "atom_presence_bce",
+        *structure[model.cfg_ae.loss.struct.type],
+    )
     while pending:
         host, done, n_rows, n_groups, keys = pending.pop(0)
         if done is not None:
@@ -169,7 +183,9 @@ def _flush_group_logs(model, *, on_epoch_end: bool = False) -> None:  # noqa: AN
         for index, name in enumerate((*autoencoder.VALIDATION_RESIDUE_GROUPS, "other")):
             if not tokens[index]:
                 continue
-            scalars = {key: float(sums[i, index] / tokens[index]) for i, key in enumerate(keys)}
+            scalars = {
+                key: float(sums[i, index] / tokens[index]) for i, key in enumerate(keys)
+            }
             if occupied[index]:
                 scalars["rmsd_no_align_a37_ang"] = float(rmsd[index] / occupied[index])
             scalars["token_count"] = float(tokens[index])
@@ -177,14 +193,16 @@ def _flush_group_logs(model, *, on_epoch_end: bool = False) -> None:  # noqa: AN
             for key, value in scalars.items():
                 model.log(
                     f"train_by_token_type/{name}/{key}",
-                    torch.tensor(value),  # on the host: a float becomes a tensor on the card by a blocking copy that waits for the step
+                    torch.tensor(
+                        value
+                    ),  # on the host: a float becomes a tensor on the card by a blocking copy that waits for the step
                     on_step=not on_epoch_end,
                     on_epoch=on_epoch_end,
                     sync_dist=False,
                 )
 
 
-def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
+def _log_groups(model, groups: dict, keys: list[str]) -> None:
     """What ``log_token_type_metrics`` logs, deferred one interval so the GPU never stalls."""
     metrics = groups["metrics"]
     n_rows, n_groups = metrics.shape
@@ -217,7 +235,7 @@ def _log_groups(model, groups: dict, keys: list[str]) -> None:  # noqa: ANN001
 
 def _log_scalars(
     model, examples: int, losses: dict, loss: torch.Tensor, kl_weight: torch.Tensor
-) -> None:  # noqa: ANN001
+) -> None:
     """Upstream's per-loss logging (``log_losses``) and the counters, without a ``self.log`` per step.
 
     Lightning clones and reduces every logged tensor on every step (about 25 calls, a
@@ -226,16 +244,38 @@ def _log_scalars(
     (``<name>_epoch``, logged at the epoch end from sums kept on the device).
     """
     names = list(losses)
-    values = torch.stack([*(losses[k].mean() for k in names), loss.detach().reshape(())])
-    state = model.__dict__.setdefault("_foldjet_epoch_sums", {"sum": None, "n": 0, "names": names})
-    state["sum"] = values * examples if state["sum"] is None else state["sum"] + values * examples
+    values = torch.stack(
+        [*(losses[k].mean() for k in names), loss.detach().reshape(())]
+    )
+    state = model.__dict__.setdefault(
+        "_foldjet_epoch_sums", {"sum": None, "n": 0, "names": names}
+    )
+    state["sum"] = (
+        values * examples if state["sum"] is None else state["sum"] + values * examples
+    )
     state["n"] += examples
-    model.nsamples_processed = model.nsamples_processed + examples * model.trainer.world_size
-    if not model.trainer._logger_connector.should_update_logs:  # noqa: SLF001
+    model.nsamples_processed = (
+        model.nsamples_processed + examples * model.trainer.world_size
+    )
+    if not model.trainer._logger_connector.should_update_logs:
         return
     for index, name in enumerate(names):
-        model.log(f"train/loss_{name}_step", values[index], on_step=True, on_epoch=False, batch_size=examples, sync_dist=False)
-    model.log("train/loss_step", loss, on_step=True, on_epoch=False, batch_size=examples, sync_dist=False)
+        model.log(
+            f"train/loss_{name}_step",
+            values[index],
+            on_step=True,
+            on_epoch=False,
+            batch_size=examples,
+            sync_dist=False,
+        )
+    model.log(
+        "train/loss_step",
+        loss,
+        on_step=True,
+        on_epoch=False,
+        batch_size=examples,
+        sync_dist=False,
+    )
     model.log(
         "train_loss_step",
         loss,
@@ -249,30 +289,77 @@ def _log_scalars(
     model.log("kl_weight", kl_weight, on_step=True, on_epoch=False, sync_dist=False)
     # host tensors, not floats: Lightning makes a card tensor of a float by a copy that waits for the step's graphs (each of these
     # waits was followed by milliseconds of Python before the next step could start); a host tensor stays on the host
-    model.log("scaling/nsamples_processed", torch.tensor(model.nsamples_processed * 1.0), on_step=True, on_epoch=False, batch_size=1, sync_dist=False)
-    for name, count in (("scaling/nparams_enc", model.nparams_enc), ("scaling/nparams_dec", model.nparams_dec)):  # upstream's log_nparams
-        model.log(name, torch.tensor(count * 1.0), on_step=True, on_epoch=False, prog_bar=False, logger=True, batch_size=1, sync_dist=False)
+    model.log(
+        "scaling/nsamples_processed",
+        torch.tensor(model.nsamples_processed * 1.0),
+        on_step=True,
+        on_epoch=False,
+        batch_size=1,
+        sync_dist=False,
+    )
+    for name, count in (
+        ("scaling/nparams_enc", model.nparams_enc),
+        ("scaling/nparams_dec", model.nparams_dec),
+    ):  # upstream's log_nparams
+        model.log(
+            name,
+            torch.tensor(count * 1.0),
+            on_step=True,
+            on_epoch=False,
+            prog_bar=False,
+            logger=True,
+            batch_size=1,
+            sync_dist=False,
+        )
 
 
-def _log_epoch_sums(model) -> None:  # noqa: ANN001
+def _log_epoch_sums(model) -> None:
     state = model.__dict__.get("_foldjet_epoch_sums")
     if not state or state["sum"] is None:
         return
     mean = state["sum"] / state["n"]
     for index, name in enumerate(state["names"]):
-        model.log(f"train/loss_{name}_epoch", mean[index], on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
+        model.log(
+            f"train/loss_{name}_epoch",
+            mean[index],
+            on_step=False,
+            on_epoch=True,
+            batch_size=1,
+            sync_dist=False,
+        )
     total_mean = mean[-1]
-    model.log("train/loss_epoch", total_mean, on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
-    model.log("train_loss_epoch", total_mean, on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
-    model.log("train_loss", total_mean, on_step=False, on_epoch=True, batch_size=1, sync_dist=False)
+    model.log(
+        "train/loss_epoch",
+        total_mean,
+        on_step=False,
+        on_epoch=True,
+        batch_size=1,
+        sync_dist=False,
+    )
+    model.log(
+        "train_loss_epoch",
+        total_mean,
+        on_step=False,
+        on_epoch=True,
+        batch_size=1,
+        sync_dist=False,
+    )
+    model.log(
+        "train_loss",
+        total_mean,
+        on_step=False,
+        on_epoch=True,
+        batch_size=1,
+        sync_dist=False,
+    )
     state.update(sum=None, n=0)
 
 
 _STATISTICS = ("max", "min", "mean", "median", "std")
 
 
-def _log_statistics(  # noqa: PLR0913
-    model,  # noqa: ANN001
+def _log_statistics(
+    model,
     *,
     bs: int,
     v: torch.Tensor,
@@ -292,10 +379,18 @@ def _log_statistics(  # noqa: PLR0913
     ``deferred_lightning_logging``); ``median`` is the lower median, as ``torch.median``,
     ``std`` the unbiased one. A step that also logs a histogram is upstream's.
     """
-    histogram = do_hist and histogram_every_n and model.global_step % histogram_every_n == 0
+    histogram = (
+        do_hist and histogram_every_n and model.global_step % histogram_every_n == 0
+    )
     if histogram or mask.dtype != torch.bool:
         model.log_tensor_statistics(
-            bs=bs, v=v, log_prefix=log_prefix, mask=mask, do_hist=do_hist, histogram_every_n=histogram_every_n, stats_to_log=list(stats_to_log)
+            bs=bs,
+            v=v,
+            log_prefix=log_prefix,
+            mask=mask,
+            do_hist=do_hist,
+            histogram_every_n=histogram_every_n,
+            stats_to_log=list(stats_to_log),
         )
         return
     if model.global_step % 50:
@@ -308,16 +403,32 @@ def _log_statistics(  # noqa: PLR0913
         total = torch.where(keep, flat, torch.zeros((), device=flat.device)).sum()
         mean = total / count
         statistics = {
-            "max": torch.where(keep, flat, torch.full((), -torch.inf, device=flat.device)).max(),
-            "min": torch.where(keep, flat, torch.full((), torch.inf, device=flat.device)).min(),
+            "max": torch.where(
+                keep, flat, torch.full((), -torch.inf, device=flat.device)
+            ).max(),
+            "min": torch.where(
+                keep, flat, torch.full((), torch.inf, device=flat.device)
+            ).min(),
             "mean": mean,
         }
         if "median" in stats_to_log:
-            ordered = torch.where(keep, flat, torch.full((), torch.inf, device=flat.device)).sort().values
-            statistics["median"] = ordered.gather(0, ((count - 1) // 2).reshape(1)).reshape(())
+            ordered = (
+                torch.where(keep, flat, torch.full((), torch.inf, device=flat.device))
+                .sort()
+                .values
+            )
+            statistics["median"] = ordered.gather(
+                0, ((count - 1) // 2).reshape(1)
+            ).reshape(())
         if "std" in stats_to_log:
-            spread = torch.where(keep, (flat - mean) ** 2, torch.zeros((), device=flat.device)).sum()
-            statistics["std"] = torch.where(count > 1, (spread / (count - 1).clamp(min=1)).sqrt(), torch.zeros_like(spread))
+            spread = torch.where(
+                keep, (flat - mean) ** 2, torch.zeros((), device=flat.device)
+            ).sum()
+            statistics["std"] = torch.where(
+                count > 1,
+                (spread / (count - 1).clamp(min=1)).sqrt(),
+                torch.zeros_like(spread),
+            )
     for key in stats_to_log:
         model.log(
             f"{log_prefix}/{key}",
@@ -331,7 +442,14 @@ def _log_statistics(  # noqa: PLR0913
         )
 
 
-def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Tensor, group_keys: list[str]) -> None:  # noqa: ANN001
+def _log(
+    model,
+    batch: dict,
+    read: dict,
+    loss: torch.Tensor,
+    kl_weight: torch.Tensor,
+    group_keys: list[str],
+) -> None:
     """Upstream's logging of one training step, from what the step left behind.
 
     Upstream's statistics run every 50th step; the others return at once, and so
@@ -343,8 +461,13 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
     has_logger = bool(getattr(model.trainer, "loggers", None))
     sampled = has_logger and (model.global_step % 50 == 0)
     if sampled:
-        for name, value in (("mean", mean), ("scale", torch.exp(log_scale)), ("z", read["z"])):
-            _log_statistics(model, 
+        for name, value in (
+            ("mean", mean),
+            ("scale", torch.exp(log_scale)),
+            ("z", read["z"]),
+        ):
+            _log_statistics(
+                model,
                 bs=examples,
                 v=value,
                 log_prefix=f"train_stats_latent_{name}_LS",
@@ -357,15 +480,19 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
         _log_groups(model, read["groups"], group_keys)
     per_component = None
     if sampled:
-        per_component = model._per_component_kl(mean=mean, log_scale=log_scale, mask=mask)
-        _log_statistics(model, 
+        per_component = model._per_component_kl(
+            mean=mean, log_scale=log_scale, mask=mask
+        )
+        _log_statistics(
+            model,
             bs=examples,
             v=per_component,
             log_prefix="train_kl_latent",
             mask=mask,
             histogram_every_n=every,
         )
-        _log_statistics(model, 
+        _log_statistics(
+            model,
             bs=examples,
             v=(per_component > 0.1) * 1.0,
             log_prefix="train_kl_latent_active_thresh_0p1",
@@ -374,7 +501,9 @@ def _log(model, batch: dict, read: dict, loss: torch.Tensor, kl_weight: torch.Te
             stats_to_log=["mean"],
         )
     if model.global_step % every == 2000:
-        per_component = model._per_component_kl(mean=mean, log_scale=log_scale, mask=mask)
+        per_component = model._per_component_kl(
+            mean=mean, log_scale=log_scale, mask=mask
+        )
         for kind in range(model.decoder.logit_linear[-1].out_features):
             model.log_tensor_statistics(
                 bs=examples,
@@ -399,10 +528,10 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
     side = torch.cuda.Stream() if graph else None
     ahead: collections.deque = collections.deque()
 
-    def aside():  # noqa: ANN202
+    def aside():
         return contextlib.nullcontext() if side is None else torch.cuda.stream(side)
 
-    def runner_of(model) -> rfd4.TrainStepRunner:  # noqa: ANN001
+    def runner_of(model) -> rfd4.TrainStepRunner:
         runner = model.__dict__.get("_foldjet_step")
         if runner is None:
             graphs = 24 if graph else 0
@@ -413,12 +542,14 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
                     stacklevel=2,
                 )
                 graphs = 0
-            runner = rfd4.TrainStepRunner(model, _step_function(model), max_graphs=graphs)
+            runner = rfd4.TrainStepRunner(
+                model, _step_function(model), max_graphs=graphs
+            )
             model.__dict__["_foldjet_step"] = runner
             runners.append(runner)
         return runner
 
-    def training_step(self, batch: dict, batch_idx: int):  # noqa: ANN001, ANN202
+    def training_step(self, batch: dict, batch_idx: int):
         if batch_idx == -1:  # the validation loss
             return upstream(self, batch, batch_idx)
         if self.trainer.world_size > 1:
@@ -427,13 +558,26 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
         if not self.__dict__.get("_foldjet_ae"):
             from foldjet_engine.modules import rfd4_ae
 
-            served = [rfd4_ae.connect_trainable(m) for m in (self.encoder, self.decoder)]
+            served = [
+                rfd4_ae.connect_trainable(m) for m in (self.encoder, self.decoder)
+            ]
             if not all(served):
-                warnings.warn("the engine kernels do not serve every autoencoder block: upstream blocks", stacklevel=2)
+                warnings.warn(
+                    "the engine kernels do not serve every autoencoder block: upstream blocks",
+                    stacklevel=2,
+                )
             self.__dict__["_foldjet_ae"] = True
             from foldjet.design.training import loop
 
-            loop.announce("rfd4-ae", {"encoder, decoder blocks": "engine" if all(served) else "engine + upstream blocks"}, detail="training, autoencoder")
+            loop.announce(
+                "rfd4-ae",
+                {
+                    "encoder, decoder blocks": "engine"
+                    if all(served)
+                    else "engine + upstream blocks"
+                },
+                detail="training, autoencoder",
+            )
         if len(ahead) >= rfd4_train._AHEAD:
             ahead.popleft().synchronize()
         batch = dict(batch.items())
@@ -443,9 +587,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
             optimizers = [optimizers]
         clip = self.cfg_ae.opt.get("gradient_clip_val", 1.0)
         optimizer_graph = (
-            rfd4_train._optimizer_graph(self, optimizers, clip)
-            if graph
-            else None
+            rfd4_train._optimizer_graph(self, optimizers, clip) if graph else None
         )
         kl = self.cfg_ae.loss.kl
         anneal = min(1.0, self.global_step / kl.patience) if kl.anneal else 1.0
@@ -483,7 +625,7 @@ def graph_training_step(*, graph: bool) -> Iterator[list[rfd4.TrainStepRunner]]:
     AutoEncoder.training_step = training_step
     epoch_end = getattr(AutoEncoder, "on_train_epoch_end", None)
 
-    def on_train_epoch_end(self) -> None:  # noqa: ANN001
+    def on_train_epoch_end(self) -> None:
         _flush_group_logs(self, on_epoch_end=True)
         if epoch_end is not None:
             epoch_end(self)

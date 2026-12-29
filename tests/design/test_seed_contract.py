@@ -8,7 +8,6 @@ turns the seed into the release's own flag and seeds the process (including a re
 ``default_rng(None)``) before the program draws.
 """
 
-# ruff: noqa: ANN001, ANN202, E501
 import contextlib
 import dataclasses
 import sys

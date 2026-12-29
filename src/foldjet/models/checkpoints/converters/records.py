@@ -167,7 +167,7 @@ class Capture:
 
     def take(self, name: str, records: Iterable[tuple[str, str, np.ndarray]]) -> None:
         """Hash the blob's bytes and keep its records as tensors."""
-        import torch  # noqa: PLC0415 - importing this module stays light
+        import torch
 
         def kept() -> Iterator[tuple[str, str, np.ndarray]]:
             for scope, record, value in records:

@@ -10,9 +10,21 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-__all__ = ["Block", "Document", "Loop", "Pair", "Table", "quote", "read", "read_string", "unquote"]
+__all__ = [
+    "Block",
+    "Document",
+    "Loop",
+    "Pair",
+    "Table",
+    "quote",
+    "read",
+    "read_string",
+    "unquote",
+]
 
-_BARE_CHARS = frozenset("!%&()*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\]^`abcdefghijklmnopqrstuvwxyz|~")
+_BARE_CHARS = frozenset(
+    "!%&()*+,-./0123456789:<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ\\]^`abcdefghijklmnopqrstuvwxyz|~"
+)
 
 
 def quote(value: str) -> str:
@@ -71,7 +83,9 @@ class Loop:
     @property
     def values(self) -> list[str]:
         if self._raw is not None:
-            self._values = _TOKEN.findall(self._raw.replace("\n", " \n ").replace(" \n ", " "))
+            self._values = _TOKEN.findall(
+                self._raw.replace("\n", " \n ").replace(" \n ", " ")
+            )
             self._raw = None
         return self._values
 
@@ -157,7 +171,9 @@ class Item:
 
     __slots__ = ("loop", "pair", "raw")
 
-    def __init__(self, pair: Pair | None = None, loop: Loop | None = None, raw: str | None = None) -> None:
+    def __init__(
+        self, pair: Pair | None = None, loop: Loop | None = None, raw: str | None = None
+    ) -> None:
         self.raw = raw
         self.pair = pair
         self.loop = loop
@@ -275,7 +291,11 @@ class Block:
         if it.pair is not None:
             return it.pair.value
         loop = it.loop
-        return loop.values[loop.find_tag(tag) :: len(loop.tags)][0] if loop.length() else None
+        return (
+            loop.values[loop.find_tag(tag) :: len(loop.tags)][0]
+            if loop.length()
+            else None
+        )
 
     def find_values(self, tag: str) -> list[str]:
         i = self._find_item(tag)
@@ -437,7 +457,12 @@ _BARE = re.compile(r"^[^\s'\"#$_;\[\]][^\s]*$")
 
 def _raw(text: str) -> str:
     """Re-quote a decoded value so that ``unquote`` gives the text back (the reader strips quotes)."""
-    if text and "\n" not in text and not any(c in text for c in " \t") and text[0] not in "'\"_#$;[]":
+    if (
+        text
+        and "\n" not in text
+        and not any(c in text for c in " \t")
+        and text[0] not in "'\"_#$;[]"
+    ):
         return text
     if "\n" in text:
         return "\n;" + text + "\n;"
@@ -454,7 +479,9 @@ class NativeBlock(Block):
         self._native = native
         self._cats = native.categories()
         self._lower = {c.lower(): c for c in self._cats}
-        self._items: dict[str, dict[str, str]] = {}  # category (lower) -> {item (lower): item}
+        self._items: dict[
+            str, dict[str, str]
+        ] = {}  # category (lower) -> {item (lower): item}
         self._col_cache: dict[tuple[str, str], list[str]] = {}
 
     def category_items(self, category: str) -> dict[str, str] | None:
@@ -476,7 +503,12 @@ class NativeBlock(Block):
             items = self.category_items(key[0])
             if items is None or key[1] not in items:
                 return None
-            got = [_raw(s) for s in column_strings(self._native, self._lower[key[0]], items[key[1]])]
+            got = [
+                _raw(s)
+                for s in column_strings(
+                    self._native, self._lower[key[0]], items[key[1]]
+                )
+            ]
             self._col_cache[key] = got
         return got
 
@@ -524,7 +556,7 @@ class NativeBlock(Block):
 
 def read(path: str) -> Document:
     """``gemmi.cif.read``: first block parsed natively (``.gz`` handled by the reader)."""
-    from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+    from foldjet.structure.io import read_cif_block
 
     native = read_cif_block(str(path))
     doc = Document()
@@ -534,7 +566,7 @@ def read(path: str) -> Document:
 
 
 def read_string(text: str) -> Document:
-    from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+    from foldjet.structure.io import read_cif_block
 
     native = read_cif_block(text.encode())
     doc = Document()
@@ -544,11 +576,11 @@ def read_string(text: str) -> Document:
 
 def column_strings(native, category: str, item: str):
     """Decoded text of one column of a native block, interned correctly (see ``fjstruct_bg.cpp``)."""
-    from foldjet.structure.bg_native import intern_spans  # noqa: PLC0415
+    from foldjet.structure.bg_native import intern_spans
 
     ids, table = intern_spans(native._buf.address, native.spans(category, item))
     if not table:
         return []
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.array(table, dtype=object)[ids].tolist()

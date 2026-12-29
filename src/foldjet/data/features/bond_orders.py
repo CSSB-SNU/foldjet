@@ -24,9 +24,9 @@ _GATHER = "tokens_to_ligand_ligand_bonds"
 
 
 def _component_orders(ccd: Any, name: str) -> dict[frozenset[str], int]:
-    from rdkit import Chem  # noqa: PLC0415 - optional dep
+    from rdkit import Chem
 
-    from foldjet.data.featurise.ref import mol_from_ccd  # noqa: PLC0415 - RDKit
+    from foldjet.data.featurise.ref import mol_from_ccd
 
     entry = ccd.get(name)
     if entry is None:

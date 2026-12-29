@@ -58,9 +58,9 @@ def leave(code: int = 0) -> int:
     user never loses their process.
     """
     # the public atexit has no "run the handlers now", and os.exit is not os._exit
-    from atexit import _run_exitfuncs  # noqa: PLC0415 -- only this function needs them
-    from os import _exit  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+    from atexit import _run_exitfuncs
+    from os import _exit
+    from pathlib import Path
 
     if Path(sys.argv[0]).name in CONSOLE_SCRIPT:
         sys.stdout.flush()
@@ -85,8 +85,8 @@ def start_cuda() -> Any:
     have made. Returns the thread, or ``None`` when there is no card; a failure is
     swallowed, because the program creates the context itself when asked.
     """
-    import os  # noqa: PLC0415
-    import threading  # noqa: PLC0415
+    import os
+    import threading
 
     if switched_off("early_cuda"):
         return None
@@ -94,13 +94,13 @@ def start_cuda() -> Any:
 
     def create() -> None:
         try:
-            import torch  # noqa: PLC0415
+            import torch
 
-            from foldjet.design.loading import create_cuda_context  # noqa: PLC0415
+            from foldjet.design.loading import create_cuda_context
 
             if torch.cuda.is_available():
                 create_cuda_context("cuda")  # the primary context, now
-        except Exception:  # noqa: BLE001, S110 -- a head start never fails a command
+        except Exception:  # noqa: BLE001 -- a head start never fails a command
             return
 
     thread = threading.Thread(target=create, name="foldjet-cuda", daemon=True)
@@ -110,7 +110,7 @@ def start_cuda() -> Any:
 
 def switched_off(name: str) -> bool:
     """Return whether ``runtime.off`` (``runtime.off``) names this optimisation."""
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     return name in get_config().runtime.off
 
@@ -169,7 +169,7 @@ def with_seed(spec: GenerationSpec, command: Sequence[str], seed: int) -> list[s
     return [*command, flag, str(seed)]
 
 
-def generate(  # noqa: C901
+def generate(
     spec: GenerationSpec,
     argv: Sequence[str] = (),
     /,
@@ -203,7 +203,14 @@ def generate(  # noqa: C901
     command = spec.arguments(argv, **(arguments or {}))
     CALL.clear()
     sampler_base.forget_announcements()
-    CALL.update(model=spec.model, argv=list(argv), arguments=arguments, seed=seed, deterministic=deterministic, options=options)
+    CALL.update(
+        model=spec.model,
+        argv=list(argv),
+        arguments=arguments,
+        seed=seed,
+        deterministic=deterministic,
+        options=options,
+    )
     start_cuda()
     if seed is not None:
         command = with_seed(spec, command, seed)
@@ -246,7 +253,7 @@ def generate(  # noqa: C901
                         entry()
                     else:
                         msg = f"unknown invocation {spec.invoke!r}; use click or argv"
-                        raise ValueError(msg)  # noqa: TRY301
+                        raise ValueError(msg)
                 except BaseException:
                     if stage is not None:
                         with contextlib.suppress(Exception):
@@ -257,4 +264,3 @@ def generate(  # noqa: C901
     finally:
         sys.argv = held
     return moved
-

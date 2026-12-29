@@ -137,7 +137,7 @@ def test_cli_help_and_model_metadata_use_no_gpu_imports():
         "import sys; from foldjet.cli import main; main(['fold','--help']); "
         "assert 'torch' not in sys.modules"
     )
-    result = subprocess.run(  # noqa: S603 - fixed trusted Python code
+    result = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
     )
     assert result.returncode == 0, result.stderr

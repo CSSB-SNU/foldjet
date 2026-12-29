@@ -19,10 +19,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from foldjet.design.generation.sequence_base import SummaryTable, reader_workers, run_record
-from foldjet.design.inputs import Backbone, Options
-
 import numpy as np
+
+from foldjet.design.generation.sequence_base import (
+    SummaryTable,
+    reader_workers,
+    run_record,
+)
+from foldjet.design.inputs import Backbone, Options
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -40,13 +44,15 @@ SCORE_COLUMNS = (
 )  # fmt: skip
 
 
-def _pending(backbones: list[Backbone], skip: Callable[[str], bool]) -> tuple[list[Backbone], int]:
+def _pending(
+    backbones: list[Backbone], skip: Callable[[str], bool]
+) -> tuple[list[Backbone], int]:
     keep = [b for b in backbones if not skip(b.name)]
     return keep, len(backbones) - len(keep)
 
 
 def _bucket(structure: object) -> int:
-    from foldjet.design.generation.sequence_base import round_up  # noqa: PLC0415
+    from foldjet.design.generation.sequence_base import round_up
 
     return round_up(len(structure.sequence))
 
@@ -54,10 +60,10 @@ def _bucket(structure: object) -> int:
 def _load_checkpoint_state(checkpoint: Path) -> dict:
     """Load a checkpoint dict once on CPU so ``atom_context_num`` and model weights share one read."""
     if str(checkpoint).endswith(".npz"):  # BindCraft2 Haiku weights
-        from foldjet.design.mpnn.haiku import released_state  # noqa: PLC0415
+        from foldjet.design.mpnn.haiku import released_state
 
         return released_state(str(checkpoint))
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.load(checkpoint, map_location="cpu", weights_only=True)
 
@@ -69,9 +75,9 @@ def _ligand_count(checkpoint: Path, state: dict | None = None) -> int | None:
     return None if count is None else int(count)
 
 
-def _ligand_hook(checkpoint: Path, state: dict | None = None):  # noqa: ANN202
+def _ligand_hook(checkpoint: Path, state: dict | None = None):
     """For a LigandMPNN checkpoint, the reader-helper hook that picks each backbone's nearest ligand atoms."""
-    from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
+    from foldjet.design.mpnn import batch as mpnn_batch
 
     count = _ligand_count(checkpoint, state)
     return None if count is None else mpnn_batch.prepare_ligand_atoms(count)
@@ -115,7 +121,7 @@ class SampleSink:
         target: Path, structure: object, designs: list, name: str, temp: float
     ) -> None:
         """Write the FASTA of one backbone."""
-        from foldjet.design.mpnn import generate as mpnn_generate  # noqa: PLC0415
+        from foldjet.design.mpnn import generate as mpnn_generate
 
         target.write_text(
             mpnn_generate.fasta(structure, designs, name=name, temperature=temp)
@@ -124,7 +130,7 @@ class SampleSink:
     @staticmethod
     def write_tables(target: Path, structure: object, designs: list) -> None:
         """Write the probability tables of one backbone."""
-        from foldjet.design.structure import ALPHABET  # noqa: PLC0415
+        from foldjet.design.structure import ALPHABET
 
         np.savez(
             target,
@@ -139,7 +145,7 @@ class SampleSink:
 
     def __call__(self, result: object) -> None:
         """Queue the writes of one result and add its summary row."""
-        from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
+        from foldjet.design.mpnn import batch as mpnn_batch
 
         row: dict[str, object] = {
             "index": result.index,
@@ -194,7 +200,7 @@ class SampleSink:
             future.result()
 
 
-def run_sample(  # noqa: PLR0913, PLR0915
+def run_sample(
     backbones: list[Backbone],
     *,
     checkpoint: Path,
@@ -225,28 +231,39 @@ def run_sample(  # noqa: PLR0913, PLR0915
     record: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """Sample every backbone of ``backbones`` and write the files; returns the run's own summary."""
-    from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
-    from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
-    from foldjet.design.mpnn_backend import sample_backend  # noqa: PLC0415
-    from foldjet.design.prefetch import Readahead  # noqa: PLC0415
+    from foldjet.design.mpnn import batch as mpnn_batch
+    from foldjet.design.mpnn import core as mpnn
+    from foldjet.design.mpnn_backend import sample_backend
+    from foldjet.design.prefetch import Readahead
 
     started = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
     if tables_dir:
         tables_dir.mkdir(parents=True, exist_ok=True)
     backbones, skipped = _pending(
-        backbones, (lambda name: (out_dir / f"{name}.fa").exists()) if skip_existing else (lambda _: False)
+        backbones,
+        (lambda name: (out_dir / f"{name}.fa").exists())
+        if skip_existing
+        else (lambda _: False),
     )
-    table = SummaryTable(summary or out_dir / "summary.tsv", SAMPLE_COLUMNS, append=skip_existing)
+    table = SummaryTable(
+        summary or out_dir / "summary.tsv", SAMPLE_COLUMNS, append=skip_existing
+    )
     paths = [b.path for b in backbones]
     where = dict(enumerate(paths))
     opts = {b.name: b.options for b in backbones}
     loading = time.perf_counter()
     checkpoint_state = _load_checkpoint_state(checkpoint)
-    reading = Readahead(paths, workers=reader_workers(read_workers), prepare=_ligand_hook(checkpoint, checkpoint_state))  # before any thread or CUDA context
+    reading = Readahead(
+        paths,
+        workers=reader_workers(read_workers),
+        prepare=_ligand_hook(checkpoint, checkpoint_state),
+    )  # before any thread or CUDA context
     warming = warm(device) if warm else None
     backend = sample_backend(backend, device)
-    model = mpnn.load_model(checkpoint, backend=backend, device=device, state=checkpoint_state)
+    model = mpnn.load_model(
+        checkpoint, backend=backend, device=device, state=checkpoint_state
+    )
     del checkpoint_state
     if warming is not None:
         warming.join(timeout=60)  # type: ignore[attr-defined]
@@ -268,7 +285,14 @@ def run_sample(  # noqa: PLR0913, PLR0915
                 i,
                 backbones[i].name,
                 _layered(
-                    opts, backbones[i].name, s, ligand, redesign, fix_interface, chains, interface
+                    opts,
+                    backbones[i].name,
+                    s,
+                    ligand,
+                    redesign,
+                    fix_interface,
+                    chains,
+                    interface,
                 ),
             )
             for i, s in reading
@@ -315,7 +339,7 @@ def run_sample(  # noqa: PLR0913, PLR0915
     )
 
 
-def run_score(  # noqa: PLR0913
+def run_score(
     backbones: list[Backbone],
     *,
     checkpoint: Path,
@@ -332,10 +356,10 @@ def run_score(  # noqa: PLR0913
     orders: int,
 ) -> dict[str, object]:
     """Score every backbone's own sequence; ``summary.tsv`` holds the negative log-likelihoods."""
-    from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
-    from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
-    from foldjet.design.prefetch import Readahead  # noqa: PLC0415
-    from foldjet.design.structure import ALPHABET  # noqa: PLC0415
+    from foldjet.design.mpnn import batch as mpnn_batch
+    from foldjet.design.mpnn import core as mpnn
+    from foldjet.design.prefetch import Readahead
+    from foldjet.design.structure import ALPHABET
 
     started = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -347,9 +371,14 @@ def run_score(  # noqa: PLR0913
     if skip_existing and summary_path.exists():
         with summary_path.open(newline="") as handle:
             done_names = {
-                row["name"] for row in csv.DictReader(handle, delimiter="\t") if row["status"] == "ok"
+                row["name"]
+                for row in csv.DictReader(handle, delimiter="\t")
+                if row["status"] == "ok"
             }
-    backbones, skipped = _pending(backbones, (lambda name: name in done_names) if skip_existing else (lambda _: False))
+    backbones, skipped = _pending(
+        backbones,
+        (lambda name: name in done_names) if skip_existing else (lambda _: False),
+    )
     del done_before
     table = SummaryTable(summary_path, SCORE_COLUMNS, append=skip_existing)
     paths = [b.path for b in backbones]
@@ -359,7 +388,7 @@ def run_score(  # noqa: PLR0913
     checkpoint_state = _load_checkpoint_state(checkpoint)
     fast = tables_dir is None and all(b.options == Options() for b in backbones)
     if fast:  # helpers fill shared slots; the parent never unpickles a backbone
-        from foldjet.design.mpnn.fast import Arena, FastReader  # noqa: PLC0415
+        from foldjet.design.mpnn.fast import Arena, FastReader
 
         count = _ligand_count(checkpoint, checkpoint_state)
         arena = Arena(768 if count else 2048, orders, count)
@@ -370,7 +399,10 @@ def run_score(  # noqa: PLR0913
     else:
         ligand = _ligand_hook(checkpoint, checkpoint_state)
         draws = mpnn_batch.prepare_score_orders(
-            [b.name for b in backbones], seed=seed, chains=chains, orders=orders,
+            [b.name for b in backbones],
+            seed=seed,
+            chains=chains,
+            orders=orders,
             skip={b.name for b in backbones if b.options != Options()},
         )
 
@@ -379,8 +411,12 @@ def run_score(  # noqa: PLR0913
                 ligand(index, structure)
             draws(index, structure)
 
-        reading = Readahead(paths, workers=reader_workers(read_workers), prepare=prepare)
-    model = mpnn.load_model(checkpoint, backend=backend, device=device, state=checkpoint_state)
+        reading = Readahead(
+            paths, workers=reader_workers(read_workers), prepare=prepare
+        )
+    model = mpnn.load_model(
+        checkpoint, backend=backend, device=device, state=checkpoint_state
+    )
     del checkpoint_state
     loaded = time.perf_counter() - loading
     writer = ThreadPoolExecutor(1, thread_name_prefix="foldjet-write")
@@ -473,7 +509,7 @@ def _layered(
     opts: dict[str, Options],
     name: str,
     structure: Structure,
-    ligand: bool,  # noqa: FBT001
+    ligand: bool,
     redesign: tuple[str, ...],
     fix_interface: float,
     chains: tuple[str, ...],
@@ -486,7 +522,7 @@ def _layered(
     """
     if ligand and not redesign and fix_interface <= 0:
         return structure
-    from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
+    from foldjet.design.mpnn import settings as mpnn_settings
 
     opts[name] = mpnn_settings.layer_options(
         opts[name],

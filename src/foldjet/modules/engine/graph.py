@@ -214,9 +214,15 @@ def run_block(
     count = pair.shape[0]
     # one mask object per capture for all the blocks of a trunk (the engine builds its padded token mask and pair-mask plane from it once)
     key_mask = (
-        shared_form(("run_block_key_mask", "seq"), (seq_mask,), lambda: (seq_mask > 0)[None])
+        shared_form(
+            ("run_block_key_mask", "seq"), (seq_mask,), lambda: (seq_mask > 0)[None]
+        )
         if seq_mask is not None
-        else shared_form(("run_block_key_mask", "pair"), (pair_mask,), lambda: factories.residue_mask(pair_mask))
+        else shared_form(
+            ("run_block_key_mask", "pair"),
+            (pair_mask,),
+            lambda: factories.residue_mask(pair_mask),
+        )
         if pair_mask is not None
         else None
     )
@@ -229,7 +235,9 @@ def run_block(
         bias = extra_pair_bias.to(pair.dtype)[None, None].expand(count, heads, -1, -1)
     if single is None:
         out = block(pair, key_mask)
-        return out if batched else out.squeeze(0)  # (a view whose backward is a view: ``out[0]``'s select_backward zero-fills and copies a whole pair)
+        return (
+            out if batched else out.squeeze(0)
+        )  # (a view whose backward is a view: ``out[0]``'s select_backward zero-fills and copies a whole pair)
     pair, single = (
         block(pair, key_mask, single, bias)
         if bias is not None
@@ -239,8 +247,9 @@ def run_block(
     return (pair, single) if batched else (pair.squeeze(0), single.squeeze(0))
 
 
-
-def run_stack(blocks: Sequence[nn.Module], pair: torch.Tensor, pair_mask: torch.Tensor) -> torch.Tensor:
+def run_stack(
+    blocks: Sequence[nn.Module], pair: torch.Tensor, pair_mask: torch.Tensor
+) -> torch.Tensor:
     """The pair-only blocks of one stack (the template pair stack), one after the other, on ``pair`` ``[S, L, L, d]`` / ``[L, L, d]`` and the
     ``[L, L]`` mask: when the engine pads every update of the block to one common length (a length off the kernels' granule: the D64 template
     stack at an off-grid design extent), the pair and the mask are padded ONCE here (zero pair, False mask) and cut after the last block, in
@@ -249,14 +258,22 @@ def run_stack(blocks: Sequence[nn.Module], pair: torch.Tensor, pair_mask: torch.
         return pair
     pair = engine_activation(pair)
     first = blocks[0] if len(blocks) else None
-    lp = first.stack_pad_length(pair if pair.ndim == 4 else pair[None]) if isinstance(first, PairformerBlock) and pair.shape[-2] == pair.shape[-3] else None
+    lp = (
+        first.stack_pad_length(pair if pair.ndim == 4 else pair[None])
+        if isinstance(first, PairformerBlock) and pair.shape[-2] == pair.shape[-3]
+        else None
+    )
     length = pair.shape[-2]
     if lp is None or lp == length:
         for block in blocks:
             pair = run_block(block, pair, pair_mask)
         return pair
     pad = lp - length
-    mask = shared_form(("run_stack_mask", length, lp), (pair_mask,), lambda: torch.nn.functional.pad(pair_mask, (0, pad, 0, pad)))
+    mask = shared_form(
+        ("run_stack_mask", length, lp),
+        (pair_mask,),
+        lambda: torch.nn.functional.pad(pair_mask, (0, pad, 0, pad)),
+    )
     pair = torch.nn.functional.pad(pair, (0, 0, 0, pad, 0, pad))
     for block in blocks:
         pair = run_block(block, pair, mask)
@@ -396,7 +413,13 @@ class EvoformerBlock(nn.Module):
         return self.msa_attention1.stack_tile_shape(msa[None])
 
     def run_padded(
-        self, msa: torch.Tensor, pair: torch.Tensor, msa_mask: torch.Tensor, pair_mask: torch.Tensor, rows: int, length: int
+        self,
+        msa: torch.Tensor,
+        pair: torch.Tensor,
+        msa_mask: torch.Tensor,
+        pair_mask: torch.Tensor,
+        rows: int,
+        length: int,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """:meth:`forward` on an MSA padded to whole tiles (``msa`` [S', N', d], ``msa_mask`` [S', N'] with False padding; the real MSA is the
         top-left ``rows`` x ``length``): the pair-weighted averaging pads only the pair, the transition runs on the padded rows (no pad copy, no
@@ -449,17 +472,28 @@ class EvoformerBlock(nn.Module):
 
 
 def run_msa_stack(
-    blocks: Sequence[nn.Module], msa: torch.Tensor, pair: torch.Tensor, msa_mask: torch.Tensor, pair_mask: torch.Tensor
+    blocks: Sequence[nn.Module],
+    msa: torch.Tensor,
+    pair: torch.Tensor,
+    msa_mask: torch.Tensor,
+    pair_mask: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """The MSA-stack blocks one after the other (``msa`` [S, L, d], ``msa_mask`` [S, L]). When the engine pads every block's pair-weighted averaging
     to whole tiles (a length off the 128 grid: a design model's tight extent), the MSA and its mask are padded ONCE here (zero MSA, False mask) and the
     blocks run on the padded MSA (:meth:`EvoformerBlock.run_padded`) in place of one pad copy and one cut copy per block: the same kernels at the
     same shapes, the real region's results the per-block padded call's. Returns the real-region MSA and the pair."""
     first = blocks[0] if len(blocks) else None
-    tile = first.tile_shape(msa) if isinstance(first, EvoformerBlock) and all(isinstance(b, EvoformerBlock) for b in blocks) else None
+    tile = (
+        first.tile_shape(msa)
+        if isinstance(first, EvoformerBlock)
+        and all(isinstance(b, EvoformerBlock) for b in blocks)
+        else None
+    )
     if tile is None:
         for block in blocks:
-            msa, pair = block(msa=msa, pair=pair, msa_mask=msa_mask, pair_mask=pair_mask)
+            msa, pair = block(
+                msa=msa, pair=pair, msa_mask=msa_mask, pair_mask=pair_mask
+            )
         return msa, pair
     rows, length = msa.shape[0], msa.shape[1]
     padding = (0, 0, 0, tile[1] - length, 0, tile[0] - rows)

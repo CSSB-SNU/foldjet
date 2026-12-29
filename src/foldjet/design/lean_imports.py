@@ -93,7 +93,7 @@ def _stub(
     )
     module.__foldjet_stub__ = True  # type: ignore[attr-defined]
 
-    def make(attribute: str):  # noqa: ANN202
+    def make(attribute: str):
         def touched(*args: object, **kwargs: object) -> None:
             TOUCHED.append((name, attribute))
             raise StubTouched(

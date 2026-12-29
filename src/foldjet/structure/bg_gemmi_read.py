@@ -13,9 +13,9 @@ import numpy as np
 from foldjet.structure import bg_cif
 from foldjet.structure.bg_gemmi import (
     Asu,
-    AtomCols,
     Atom,
     AtomAddress,
+    AtomCols,
     Chain,
     Connection,
     ConnectionType,
@@ -73,7 +73,9 @@ def _nullable(v: str) -> str:
 class Operator:
     __slots__ = ("name", "transform", "type")
 
-    def __init__(self, name: str, mat: np.ndarray, vec: np.ndarray, type_: str = "") -> None:
+    def __init__(
+        self, name: str, mat: np.ndarray, vec: np.ndarray, type_: str = ""
+    ) -> None:
         self.name = name
         self.type = type_
         self.transform = _Transform(mat, vec)
@@ -120,7 +122,7 @@ def _expand_oper_expression(expr: str) -> list[list[str]]:
         lists.append(names)
     out: list[list[str]] = [[]]
     for names in lists:
-        out = [prev + [n] for prev in out for n in names]
+        out = [[*prev, n] for prev in out for n in names]
     return out
 
 
@@ -138,12 +140,17 @@ def _read_assemblies(block) -> list[Assembly]:
     opers = {}
     oid = _col(block, "_pdbx_struct_oper_list.id")
     otype = _col(block, "_pdbx_struct_oper_list.type")
-    mats = [[_col(block, f"_pdbx_struct_oper_list.matrix[{i}][{j}]") for j in (1, 2, 3)] for i in (1, 2, 3)]
+    mats = [
+        [_col(block, f"_pdbx_struct_oper_list.matrix[{i}][{j}]") for j in (1, 2, 3)]
+        for i in (1, 2, 3)
+    ]
     vecs = [_col(block, f"_pdbx_struct_oper_list.vector[{i}]") for i in (1, 2, 3)]
     for k, name in enumerate(oid):
         m = np.array([[float(mats[i][j][k]) for j in range(3)] for i in range(3)])
         v = np.array([float(vecs[i][k]) for i in range(3)])
-        opers[bg_cif.unquote(name)] = Operator(bg_cif.unquote(name), m, v, _nullable(otype[k]) if k < len(otype) else "")
+        opers[bg_cif.unquote(name)] = Operator(
+            bg_cif.unquote(name), m, v, _nullable(otype[k]) if k < len(otype) else ""
+        )
     gen_asm = _col(block, "_pdbx_struct_assembly_gen.assembly_id")
     gen_expr = _col(block, "_pdbx_struct_assembly_gen.oper_expression")
     gen_asym = _col(block, "_pdbx_struct_assembly_gen.asym_id_list")
@@ -157,7 +164,9 @@ def _read_assemblies(block) -> list[Assembly]:
             if len(seq) == 1:
                 g.operators.append(opers[seq[0]])
             else:
-                raise NotImplementedInCompat("gemmi assembly operator products ((1-2)(3-4)) are not implemented")
+                raise NotImplementedInCompat(
+                    "gemmi assembly operator products ((1-2)(3-4)) are not implemented"
+                )
         asm.generators.append(g)
     return order
 
@@ -165,14 +174,16 @@ def _read_assemblies(block) -> list[Assembly]:
 # ------------------------------------------------------------------------------------ structure from block
 def make_structure_from_block(block) -> Structure:
     """``gemmi.make_structure_from_block`` for an mmCIF block."""
-    from foldjet.structure import bg_gemmi_pdb  # noqa: PLC0415
+    from foldjet.structure import bg_gemmi_pdb
 
     if isinstance(block, bg_gemmi_pdb.StructureBlock):
         return bg_gemmi_pdb.structure_from_block(block)
     st = Structure()
     st.name = block.name
     if not isinstance(block, bg_cif.NativeBlock):
-        raise NotImplementedInCompat("make_structure_from_block: only blocks read from a file")
+        raise NotImplementedInCompat(
+            "make_structure_from_block: only blocks read from a file"
+        )
     native = block._native
     # ---- entities
     ent_id = _col(block, "_entity.id")
@@ -180,7 +191,9 @@ def make_structure_from_block(block) -> Structure:
     entities: dict[str, Entity] = {}
     for i, eid in enumerate(ent_id):
         e = Entity(bg_cif.unquote(eid))
-        e.entity_type = _ENTITY_TYPES.get(bg_cif.unquote(ent_type[i]).lower(), EntityType.Unknown)
+        e.entity_type = _ENTITY_TYPES.get(
+            bg_cif.unquote(ent_type[i]).lower(), EntityType.Unknown
+        )
         entities[e.name] = e
         st.entities.append(e)
     poly_id = _col(block, "_entity_poly.entity_id")
@@ -188,7 +201,9 @@ def make_structure_from_block(block) -> Structure:
     for i, eid in enumerate(poly_id):
         e = entities.get(bg_cif.unquote(eid))
         if e is not None and i < len(poly_type):
-            e.polymer_type = _POLY_TYPES.get(bg_cif.unquote(poly_type[i]).lower(), PolymerType.Unknown)
+            e.polymer_type = _POLY_TYPES.get(
+                bg_cif.unquote(poly_type[i]).lower(), PolymerType.Unknown
+            )
     seq_e = _col(block, "_entity_poly_seq.entity_id")
     seq_m = _col(block, "_entity_poly_seq.mon_id")
     for eid, mon in zip(seq_e, seq_m, strict=False):
@@ -202,7 +217,9 @@ def make_structure_from_block(block) -> Structure:
         if e is not None:
             e.subchains.append(bg_cif.unquote(a))
     # ---- atoms
-    if "atom_site" in native.categories() or any(c.lower() == "atom_site" for c in native.categories()):
+    if "atom_site" in native.categories() or any(
+        c.lower() == "atom_site" for c in native.categories()
+    ):
         _read_atom_site(st, native, entities)
     # ---- connections
     _read_connections(st, block)
@@ -211,7 +228,7 @@ def make_structure_from_block(block) -> Structure:
 
 
 def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
-    from foldjet.structure.bg_native import intern_spans  # noqa: PLC0415
+    from foldjet.structure.bg_native import intern_spans
 
     cat = next(c for c in native.categories() if c.lower() == "atom_site")
     items = {x.lower(): x for x in native.items(cat)}
@@ -242,14 +259,32 @@ def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
     ch_ids, ch_tbl = first_of("auth_asym_id", "label_asym_id", default="")
     m_ids, m_tbl = interned("pdbx_PDB_model_num", "1")
     null_int = -(2**31)
-    label_seq = native.ints(cat, items["label_seq_id"], null=null_int) if "label_seq_id" in items else np.full(n, null_int, np.int32)
-    auth_seq = native.ints(cat, items["auth_seq_id"], null=null_int) if "auth_seq_id" in items else label_seq
+    label_seq = (
+        native.ints(cat, items["label_seq_id"], null=null_int)
+        if "label_seq_id" in items
+        else np.full(n, null_int, np.int32)
+    )
+    auth_seq = (
+        native.ints(cat, items["auth_seq_id"], null=null_int)
+        if "auth_seq_id" in items
+        else label_seq
+    )
     serial = native.ints(cat, items["id"]) if "id" in items else np.zeros(n, np.int32)
-    xs = (native.floats(cat, items["cartn_x"]) + 0.0).tolist()  # gemmi reads "-0.000" as +0.0
+    xs = (
+        native.floats(cat, items["cartn_x"]) + 0.0
+    ).tolist()  # gemmi reads "-0.000" as +0.0
     ys = (native.floats(cat, items["cartn_y"]) + 0.0).tolist()
     zs = (native.floats(cat, items["cartn_z"]) + 0.0).tolist()
-    occ = (native.floats(cat, items["occupancy"]) + 0.0).astype(np.float32).tolist() if "occupancy" in items else [1.0] * n
-    bf = (native.floats(cat, items["b_iso_or_equiv"]) + 0.0).astype(np.float32).tolist() if "b_iso_or_equiv" in items else [0.0] * n
+    occ = (
+        (native.floats(cat, items["occupancy"]) + 0.0).astype(np.float32).tolist()
+        if "occupancy" in items
+        else [1.0] * n
+    )
+    bf = (
+        (native.floats(cat, items["b_iso_or_equiv"]) + 0.0).astype(np.float32).tolist()
+        if "b_iso_or_equiv" in items
+        else [0.0] * n
+    )
     if "pdbx_formal_charge" in items:
         charge = native.ints(cat, items["pdbx_formal_charge"], null=0).tolist()
     else:
@@ -257,21 +292,85 @@ def _read_atom_site(st: Structure, native, entities: dict[str, Entity]) -> None:
 
     ent_type = {k: e.entity_type for k, e in entities.items()}
     _populate(
-        st, ent_type, n, g_ids, g_tbl, e_ids, e_tbl, n_ids, n_tbl, a_ids, a_tbl, c_ids, c_tbl, s_ids, s_tbl, t_ids, t_tbl, i_ids, i_tbl,
-        ch_ids, ch_tbl, m_ids, m_tbl, null_int, label_seq, auth_seq, serial, xs, ys, zs, occ, bf, charge,
+        st,
+        ent_type,
+        n,
+        g_ids,
+        g_tbl,
+        e_ids,
+        e_tbl,
+        n_ids,
+        n_tbl,
+        a_ids,
+        a_tbl,
+        c_ids,
+        c_tbl,
+        s_ids,
+        s_tbl,
+        t_ids,
+        t_tbl,
+        i_ids,
+        i_tbl,
+        ch_ids,
+        ch_tbl,
+        m_ids,
+        m_tbl,
+        null_int,
+        label_seq,
+        auth_seq,
+        serial,
+        xs,
+        ys,
+        zs,
+        occ,
+        bf,
+        charge,
     )
 
 
 def _populate(
-    st, ent_type, n, g_ids, g_tbl, e_ids, e_tbl, n_ids, n_tbl, a_ids, a_tbl, c_ids, c_tbl, s_ids, s_tbl, t_ids, t_tbl, i_ids, i_tbl,
-    ch_ids, ch_tbl, m_ids, m_tbl, null_int, label_seq, auth_seq, serial, xs, ys, zs, occ, bf, charge,
+    st,
+    ent_type,
+    n,
+    g_ids,
+    g_tbl,
+    e_ids,
+    e_tbl,
+    n_ids,
+    n_tbl,
+    a_ids,
+    a_tbl,
+    c_ids,
+    c_tbl,
+    s_ids,
+    s_tbl,
+    t_ids,
+    t_tbl,
+    i_ids,
+    i_tbl,
+    ch_ids,
+    ch_tbl,
+    m_ids,
+    m_tbl,
+    null_int,
+    label_seq,
+    auth_seq,
+    serial,
+    xs,
+    ys,
+    zs,
+    occ,
+    bf,
+    charge,
 ) -> None:
     """Chains, residues and (lazy) atoms from per-atom columns: ids into string tables plus numeric lists."""
     # per-atom Python values, one numpy take each
     elem_objs = np.array([Element(s) for s in e_tbl.tolist()], dtype=object)
     elements = elem_objs[e_ids].tolist()
     names = n_tbl[n_ids].tolist()
-    altlocs = np.array(["\0" if s in (".", "?") else s for s in a_tbl.tolist()], dtype=object)[a_ids].tolist()
+    altlocs = np.array(
+        ["\0" if s in (".", "?") else s for s in a_tbl.tolist()], dtype=object
+    )[a_ids].tolist()
     het = g_tbl[g_ids] == "HETATM"
     serial_l = serial.tolist()
     auth_l = auth_seq.tolist()
@@ -285,14 +384,19 @@ def _populate(
     new_res = new_chain | np.concatenate(
         (
             [True],
-            (auth_seq[1:] != auth_seq[:-1]) | (i_ids[1:] != i_ids[:-1]) | (c_ids[1:] != c_ids[:-1]) | (s_ids[1:] != s_ids[:-1]),
+            (auth_seq[1:] != auth_seq[:-1])
+            | (i_ids[1:] != i_ids[:-1])
+            | (c_ids[1:] != c_ids[:-1])
+            | (s_ids[1:] != s_ids[:-1]),
         )
     )
     starts = np.flatnonzero(new_res).tolist()
-    ends = starts[1:] + [n]
+    ends = [*starts[1:], n]
     chain_first = new_chain[starts].tolist()
     model_first = new_model[starts].tolist()
-    icode_l = np.array([" " if s in ("?", ".") else s for s in i_tbl.tolist()], dtype=object)[i_ids[starts]].tolist()
+    icode_l = np.array(
+        [" " if s in ("?", ".") else s for s in i_tbl.tolist()], dtype=object
+    )[i_ids[starts]].tolist()
     c_names = c_tbl[c_ids[starts]].tolist()
     sub_names = s_tbl[s_ids[starts]].tolist()
     ent_ids = t_tbl[t_ids[starts]].tolist()
@@ -300,8 +404,18 @@ def _populate(
     model_names = m_tbl[m_ids[starts]].tolist()
     cols = AtomCols()
     cols.names, cols.altlocs, cols.elements = names, altlocs, elements
-    cols.xs, cols.ys, cols.zs, cols.occ, cols.bf, cols.charge, cols.serial = xs, ys, zs, occ, bf, charge, serial_l
-    is_h = np.array([Element(s).atomic_number == 1 for s in e_tbl.tolist()], bool)[e_ids]
+    cols.xs, cols.ys, cols.zs, cols.occ, cols.bf, cols.charge, cols.serial = (
+        xs,
+        ys,
+        zs,
+        occ,
+        bf,
+        charge,
+        serial_l,
+    )
+    is_h = np.array([Element(s).atomic_number == 1 for s in e_tbl.tolist()], bool)[
+        e_ids
+    ]
     cols.h_prefix = np.concatenate(([0], np.cumsum(is_h))).tolist()
     has_alt = np.array([s not in (".", "?") for s in a_tbl.tolist()], bool)[a_ids]
     cols.alt_prefix = np.concatenate(([0], np.cumsum(has_alt))).tolist()
@@ -336,8 +450,10 @@ def _read_connections(st: Structure, block) -> None:
 
     def cols(p: str):
         return (
-            _col(block, f"_struct_conn.ptnr{p}_auth_asym_id") or _col(block, f"_struct_conn.ptnr{p}_label_asym_id"),
-            _col(block, f"_struct_conn.ptnr{p}_auth_seq_id") or _col(block, f"_struct_conn.ptnr{p}_label_seq_id"),
+            _col(block, f"_struct_conn.ptnr{p}_auth_asym_id")
+            or _col(block, f"_struct_conn.ptnr{p}_label_asym_id"),
+            _col(block, f"_struct_conn.ptnr{p}_auth_seq_id")
+            or _col(block, f"_struct_conn.ptnr{p}_label_seq_id"),
             _col(block, f"_struct_conn.pdbx_ptnr{p}_PDB_ins_code"),
             _col(block, f"_struct_conn.ptnr{p}_label_comp_id"),
             _col(block, f"_struct_conn.ptnr{p}_label_atom_id"),
@@ -350,20 +466,28 @@ def _read_connections(st: Structure, block) -> None:
     for i, cid in enumerate(ids):
         con = Connection()
         con.name = bg_cif.unquote(cid)
-        con.type = _CONN_TYPES.get(bg_cif.unquote(types[i]).lower(), ConnectionType.Unknown)
+        con.type = _CONN_TYPES.get(
+            bg_cif.unquote(types[i]).lower(), ConnectionType.Unknown
+        )
         for partner, cc in ((con.partner1, c1), (con.partner2, c2)):
             chain, seq, ins, comp, atom, altloc, _sym = cc
             partner.chain_name = bg_cif.unquote(chain[i]) if chain else ""
             num = seq[i] if seq else "?"
             icode = _nullable(ins[i]) if ins else ""
-            partner.res_id.seqid = SeqId(int(num) if num not in ("?", ".") else None, icode or " ")
+            partner.res_id.seqid = SeqId(
+                int(num) if num not in ("?", ".") else None, icode or " "
+            )
             partner.res_id.name = bg_cif.unquote(comp[i]) if comp else ""
             partner.atom_name = bg_cif.unquote(atom[i]) if atom else ""
             av = _nullable(altloc[i]) if altloc else ""
             partner.altloc = av[0] if av else "\0"
         s1 = c1[6][i] if c1[6] else "1_555"
         s2 = c2[6][i] if c2[6] else "1_555"
-        con.asu = Asu.Same if s1 in ("1_555", "?", ".") and s2 in ("1_555", "?", ".") else Asu.Different
+        con.asu = (
+            Asu.Same
+            if s1 in ("1_555", "?", ".") and s2 in ("1_555", "?", ".")
+            else Asu.Different
+        )
         if dist and dist[i] not in ("?", "."):
             con.reported_distance = float(dist[i])
         st.connections.append(con)
@@ -387,7 +511,9 @@ def merge_chain_parts(self: Structure, min_sep: int = 0) -> None:
 def remove_waters(self: Structure) -> None:
     for model in self.models:
         for ch in model.chains:
-            ch.residues = [r for r in ch.residues if not find_tabulated_residue(r.name).is_water()]
+            ch.residues = [
+                r for r in ch.residues if not find_tabulated_residue(r.name).is_water()
+            ]
 
 
 def remove_hydrogens(self: Structure) -> None:
@@ -418,7 +544,11 @@ def remove_alternative_conformations(self: Structure) -> None:
                     j += 1
                 # microheterogeneity: keep the first residue of a group of equal seqid
                 r = rs[i]
-                if r._atoms is None and r._src[0].alt_prefix[r._src[2]] == r._src[0].alt_prefix[r._src[1]]:
+                if (
+                    r._atoms is None
+                    and r._src[0].alt_prefix[r._src[2]]
+                    == r._src[0].alt_prefix[r._src[1]]
+                ):
                     kept.append(r)
                     i = j
                     continue
@@ -487,7 +617,9 @@ def _copy_residue(r: Residue, oper: Operator | None, suffix: str) -> Residue:
 def _name_copy(how, orig: str, n: int) -> str:
     if how == HowToNameCopiedChain.AddNumber:
         return orig + str(n)
-    raise NotImplementedInCompat(f"transform_to_assembly: naming {how} (BoltzGen uses AddNumber)")
+    raise NotImplementedInCompat(
+        f"transform_to_assembly: naming {how} (BoltzGen uses AddNumber)"
+    )
 
 
 #: An atom whose image under an operator lies within this distance of the same atom of an earlier copy sits on a
@@ -502,7 +634,9 @@ def _merge_special(c: Residue, key: tuple, placed: dict, counts: dict) -> None:
     for a in c.atoms:
         hit = None
         for b in placed.get((*key, a.name), ()):
-            if (a.pos.x - b.pos.x) ** 2 + (a.pos.y - b.pos.y) ** 2 + (a.pos.z - b.pos.z) ** 2 < tol2:
+            if (a.pos.x - b.pos.x) ** 2 + (a.pos.y - b.pos.y) ** 2 + (
+                a.pos.z - b.pos.z
+            ) ** 2 < tol2:
                 hit = b
                 break
         if hit is None:
@@ -510,7 +644,9 @@ def _merge_special(c: Residue, key: tuple, placed: dict, counts: dict) -> None:
             continue
         k = counts.get(id(hit), 1)
         hit.pos = Position(
-            (hit.pos.x * k + a.pos.x) / (k + 1), (hit.pos.y * k + a.pos.y) / (k + 1), (hit.pos.z * k + a.pos.z) / (k + 1)
+            (hit.pos.x * k + a.pos.x) / (k + 1),
+            (hit.pos.y * k + a.pos.y) / (k + 1),
+            (hit.pos.z * k + a.pos.z) / (k + 1),
         )
         hit.occ = float(np.float32(min(1.0, float(np.float32(hit.occ + a.occ)))))
         counts[id(hit)] = k + 1
@@ -567,8 +703,9 @@ def _lazy_copy(r: Residue, oper: Operator, suffix: str) -> Residue:
 
 
 def _slow_residues(gen: Generator, partial) -> set[int]:
-    """ids of source residues whose copies must go through the atom-level path: not lazy, or two images of an atom
-    lie within the special-position tolerance (checked on whole columns)."""
+    """Ids of source residues whose copies must go through the atom-level path: not lazy, or two images of an atom
+    lie within the special-position tolerance (checked on whole columns).
+    """
     ops = gen.operators
     slow: set[int] = set()
     lazy = []
@@ -588,7 +725,9 @@ def _slow_residues(gen: Generator, partial) -> set[int]:
         return slow | {id(r) for r in lazy}
     rid = np.repeat(np.arange(len(lazy)), [r._src[2] - r._src[1] for r in lazy])
     pts = cols.xyz()[idx]
-    images = [pts @ np.asarray(o.transform.mat).T + np.asarray(o.transform.vec) for o in ops]
+    images = [
+        pts @ np.asarray(o.transform.mat).T + np.asarray(o.transform.vec) for o in ops
+    ]
     tol2 = SPECIAL_POSITION_TOL * SPECIAL_POSITION_TOL
     hit = np.zeros(len(lazy), bool)
     for a in range(len(ops)):
@@ -599,7 +738,9 @@ def _slow_residues(gen: Generator, partial) -> set[int]:
     return slow | {id(lazy[i]) for i in np.flatnonzero(hit)}
 
 
-def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tuple[set[str], int]], set[str]]:
+def make_assembly(
+    assembly: Assembly, model: Model, how
+) -> tuple[Model, list[tuple[set[str], int]], set[str]]:
     new_model = Model(model.num)
     copies: list[tuple[set[str], int]] = []
     created: set[str] = set()
@@ -656,7 +797,9 @@ def make_assembly(assembly: Assembly, model: Model, how) -> tuple[Model, list[tu
     return new_model, copies, created
 
 
-def transform_to_assembly(self: Structure, assembly_name: str, how=HowToNameCopiedChain.Short, logger=None) -> None:
+def transform_to_assembly(
+    self: Structure, assembly_name: str, how=HowToNameCopiedChain.Short, logger=None
+) -> None:
     asm = next((a for a in self.assemblies if a.name == assembly_name), None)
     if asm is None:
         raise ValueError(f"no such assembly: {assembly_name}")
@@ -671,10 +814,19 @@ def transform_to_assembly(self: Structure, assembly_name: str, how=HowToNameCopi
     present = created if self.models else set()
     nmax = copies[-1][1] if copies else 0
     for e in self.entities:
-        e.subchains = [f"{s}{k}" for s in e.subchains for k in range(1, nmax + 1) if f"{s}{k}" in present]
+        e.subchains = [
+            f"{s}{k}"
+            for s in e.subchains
+            for k in range(1, nmax + 1)
+            if f"{s}{k}" in present
+        ]
     # connections: every copy gets the connections whose two partner chains were both put in it
     new_conns = []
-    exists = {(ch.name, r.seqid.num, r.seqid.icode, r.name) for ch in (self.models[0].chains if self.models else []) for r in ch.residues}
+    exists = {
+        (ch.name, r.seqid.num, r.seqid.icode, r.name)
+        for ch in (self.models[0].chains if self.models else [])
+        for r in ch.residues
+    }
     for c in conns:
         if c.asu == Asu.Different:
             continue
@@ -683,7 +835,13 @@ def transform_to_assembly(self: Structure, assembly_name: str, how=HowToNameCopi
                 c.partner1.chain_name in names
                 and c.partner2.chain_name in names
                 and all(
-                    (_name_copy(how, p.chain_name, n), p.res_id.seqid.num, p.res_id.seqid.icode, p.res_id.name) in exists
+                    (
+                        _name_copy(how, p.chain_name, n),
+                        p.res_id.seqid.num,
+                        p.res_id.seqid.icode,
+                        p.res_id.name,
+                    )
+                    in exists
                     for p in (c.partner1, c.partner2)
                 )
             ):
@@ -721,13 +879,18 @@ def read_structure(path, merge_chain_parts: bool = True, format=None) -> Structu
             st.merge_chain_parts()
         return st
     if low.endswith((".pdb", ".ent", ".pdb.gz")):
-        from foldjet.structure import bg_gemmi_pdb  # noqa: PLC0415
+        from foldjet.structure import bg_gemmi_pdb
 
         return bg_gemmi_pdb.read_structure_pdb(p)
-    raise NotImplementedInCompat(f"gemmi.read_structure({p!r}): only mmCIF and PDB files")
+    raise NotImplementedInCompat(
+        f"gemmi.read_structure({p!r}): only mmCIF and PDB files"
+    )
 
 
-from foldjet.structure.bg_gemmi_pdb import AlignmentScoring, align_sequence_to_polymer, make_mmcif_block, setup_entities  # noqa: E402
+from foldjet.structure.bg_gemmi_pdb import (
+    make_mmcif_block,
+    setup_entities,
+)
 
 Structure.setup_entities = setup_entities
 _orig_block = Structure.make_mmcif_block

@@ -1,8 +1,8 @@
-# ruff: noqa: E501
 """cal_sync.py STRUCTURE [--q 8]: every host<->device synchronisation inside one Caliby ``generate`` call (torch's sync debug mode), by source line.
 
 Random-init weights; the first call (graph capture) is run unrecorded. Prints each distinct sync with its call chain's innermost foldjet frames and
 how often it fired, so the part of a call that blocks the host before the next backbone's work is enqueued can be seen."""
+
 import argparse
 import collections
 import traceback
@@ -25,8 +25,17 @@ seen: collections.Counter = collections.Counter()
 
 
 def hook(message, category, filename, lineno, file=None, line=None):
-    frames = [f for f in traceback.extract_stack() if "foldjet" in f.filename and "cal_sync" not in f.filename]
-    seen[" <- ".join(f"{f.filename.split('foldjet/')[-1]}:{f.lineno}" for f in reversed(frames[-3:]))] += 1
+    frames = [
+        f
+        for f in traceback.extract_stack()
+        if "foldjet" in f.filename and "cal_sync" not in f.filename
+    ]
+    seen[
+        " <- ".join(
+            f"{f.filename.split('foldjet/')[-1]}:{f.lineno}"
+            for f in reversed(frames[-3:])
+        )
+    ] += 1
 
 
 warnings.showwarning = hook

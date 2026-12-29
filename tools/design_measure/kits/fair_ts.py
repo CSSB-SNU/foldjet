@@ -1,4 +1,3 @@
-# ruff: noqa: T201, S603, PLR0913, BLE001
 """k6fair: run a command under the 100 ms nvidia-smi sampler with EVERY output chunk time-stamped (epoch s, split at CR and LF).
 
 ``run_ts`` is ``common._run`` with the child's stdout/stderr read through a pipe: the log gets ``<epoch> <text>`` lines, so the
@@ -24,10 +23,22 @@ def run_ts(argv, *, cwd, env=None, wrapper=(), log, timeout=1500) -> C.Run:
     Path(log).parent.mkdir(parents=True, exist_ok=True)
     smi = str(log) + ".smi.csv"
     with open(smi, "w") as sf:
-        sampler = subprocess.Popen(["nvidia-smi", "--query-gpu=timestamp,utilization.gpu", "--format=csv,noheader,nounits", "-lms", "100"], stdout=sf, stderr=subprocess.DEVNULL)
+        sampler = subprocess.Popen(
+            [
+                "nvidia-smi",
+                "--query-gpu=timestamp,utilization.gpu",
+                "--format=csv,noheader,nounits",
+                "-lms",
+                "100",
+            ],
+            stdout=sf,
+            stderr=subprocess.DEVNULL,
+        )
         time.sleep(0.5)
         t0 = time.time()
-        proc = subprocess.Popen(cmd, cwd=cwd, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(
+            cmd, cwd=cwd, env=full_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+        )
         rc = None
         with open(log, "wb") as lf:
             buf = b""

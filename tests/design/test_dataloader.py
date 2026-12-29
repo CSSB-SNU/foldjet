@@ -63,7 +63,7 @@ def test_side_stream_prefetch_delegates_len_and_attrs() -> None:
         def __len__(self) -> int:
             return 3
 
-        def __iter__(self):  # noqa: ANN204
+        def __iter__(self):
             return iter(range(3))
 
     pref = dl.SideStreamPrefetch(_Sized(), lambda x: x, device=torch.device("cpu"))
@@ -92,7 +92,9 @@ def test_configured_loader_factory_sets_fork_only_with_workers() -> None:
     l0 = factory([1, 2, 3], num_workers=0, pin_memory=True)
     assert l0.pin_memory is False
     assert l0.multiprocessing_context is None
-    l2 = factory([1, 2, 3], num_workers=2, pin_memory=True, multiprocessing_context="spawn")
+    l2 = factory(
+        [1, 2, 3], num_workers=2, pin_memory=True, multiprocessing_context="spawn"
+    )
     assert l2.pin_memory is False
     assert l2.multiprocessing_context.get_start_method() == dl.FORK_CONTEXT
 
@@ -122,10 +124,14 @@ def test_parsed_structure_cache_copies_on_read_and_evicts(tmp_path) -> None:
     assert calls == 3
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="side-stream transfers need a card")
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="side-stream transfers need a card"
+)
 @pytest.mark.parametrize("threaded", [False, True])
 def test_side_stream_prefetch_keeps_order_and_values(threaded: bool) -> None:
     source = [{"x": torch.full((4,), float(i))} for i in range(9)]
-    pref = dl.SideStreamPrefetch(source, lambda b: {"x": b["x"].to("cuda")}, maxsize=2, threaded=threaded)
+    pref = dl.SideStreamPrefetch(
+        source, lambda b: {"x": b["x"].to("cuda")}, maxsize=2, threaded=threaded
+    )
     got = [float(b["x"][0]) for b in pref]
     assert got == [float(i) for i in range(9)]

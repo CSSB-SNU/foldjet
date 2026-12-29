@@ -1,4 +1,3 @@
-# ruff: noqa: T201, S603, S607, BLE001, DTZ005, PLR0913
 """Fair Caliby loop timing: kit (``off`` / ``fast``) and FoldJet, ONE process per arm, ``--calls`` consecutive design calls of ``--n`` sequences.
 
 Unit = one design call of N sequences of one backbone (500 sweeps, T 0.01, lcp, the defaults of both sides): the encoder / Potts-parameter pass plus the
@@ -29,8 +28,18 @@ from pathlib import Path
 
 
 def sampler_start(path: str) -> subprocess.Popen:
-    f = open(path, "w")  # noqa: SIM115
-    p = subprocess.Popen(["nvidia-smi", "--query-gpu=timestamp,utilization.gpu", "--format=csv,noheader,nounits", "-lms", "100"], stdout=f, stderr=subprocess.DEVNULL)
+    f = open(path, "w")
+    p = subprocess.Popen(
+        [
+            "nvidia-smi",
+            "--query-gpu=timestamp,utilization.gpu",
+            "--format=csv,noheader,nounits",
+            "-lms",
+            "100",
+        ],
+        stdout=f,
+        stderr=subprocess.DEVNULL,
+    )
     time.sleep(0.5)
     return p
 
@@ -51,27 +60,51 @@ def util_between(path: str, t0: float, t1: float) -> float | None:
 def summarize(times: list[float], drop: int, n: int) -> dict:
     kept = times[drop:]
     med = statistics.median(kept)
-    return {"calls_s": [round(t, 4) for t in times], "kept_s": [round(t, 4) for t in kept], "median_call_s": round(med, 4), "min_s": round(min(kept), 4),
-            "max_s": round(max(kept), 4), "per_seq_s": round(med / n, 5), "spread_pct": round(100 * (max(kept) - min(kept)) / med, 1)}
+    return {
+        "calls_s": [round(t, 4) for t in times],
+        "kept_s": [round(t, 4) for t in kept],
+        "median_call_s": round(med, 4),
+        "min_s": round(min(kept), 4),
+        "max_s": round(max(kept), 4),
+        "per_seq_s": round(med / n, 5),
+        "spread_pct": round(100 * (max(kept) - min(kept)) / med, 1),
+    }
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("arm", choices=["kit", "foldjet"])
     ap.add_argument("--input", required=True)
-    ap.add_argument("--mode", default="off", help="kit: off|fast (informational, the env decides); foldjet: label")
-    ap.add_argument("--precision", default="bf16", help="foldjet encoder precision: bf16 (the CLI default) | fp32")
+    ap.add_argument(
+        "--mode",
+        default="off",
+        help="kit: off|fast (informational, the env decides); foldjet: label",
+    )
+    ap.add_argument(
+        "--precision",
+        default="bf16",
+        help="foldjet encoder precision: bf16 (the CLI default) | fp32",
+    )
     ap.add_argument("--n", type=int, default=16)
     ap.add_argument("--calls", type=int, default=7)
     ap.add_argument("--drop", type=int, default=2)
     ap.add_argument("--seed", type=int, default=37)
     ap.add_argument("--checkpoint", default=None, help="foldjet: caliby.ckpt")
     ap.add_argument("--work", default=str(Path.home() / "kit-runs/fair_caliby"))
-    ap.add_argument("--nocif", action="store_true", help="kit: replace the sample-CIF serialiser by a no-op (the loop without the file writes)")
+    ap.add_argument(
+        "--nocif",
+        action="store_true",
+        help="kit: replace the sample-CIF serialiser by a no-op (the loop without the file writes)",
+    )
     ap.add_argument("--label", default="")
-    ap.add_argument("--results", default=str(Path.home() / "kit-results/fair_k6/caliby.jsonl"))
+    ap.add_argument(
+        "--results", default=str(Path.home() / "kit-results/fair_k6/caliby.jsonl")
+    )
     a = ap.parse_args()
-    work = Path(a.work) / f"{a.arm}_{a.mode}_{a.precision}_{Path(a.input).stem}_{os.getpid()}"
+    work = (
+        Path(a.work)
+        / f"{a.arm}_{a.mode}_{a.precision}_{Path(a.input).stem}_{os.getpid()}"
+    )
     work.mkdir(parents=True, exist_ok=True)
     Path(a.results).parent.mkdir(parents=True, exist_ok=True)
     smi = str(work / "smi.csv")
@@ -106,30 +139,70 @@ def main() -> int:
         n_out = 0
         for c in range(a.calls):
             L.seed_everything(a.seed + c)
-            res = timed(lambda c=c: model.sample(cleaned, out_dir=str(work / f"raw{c}"), num_seqs_per_pdb=a.n, batch_size=a.n))
+            res = timed(
+                lambda c=c: model.sample(
+                    cleaned,
+                    out_dir=str(work / f"raw{c}"),
+                    num_seqs_per_pdb=a.n,
+                    batch_size=a.n,
+                )
+            )
             n_out = len(res["seq"])
             print(f"[kit {a.mode}] call {c} {times[-1]:.3f}s n={n_out}", flush=True)
-        extra = {"n_out": n_out, "caliby_opt": os.environ.get("CALIBY_OPT", ""), "switches": {k: v for k, v in os.environ.items() if k.startswith("CALIBY_")}}
+        extra = {
+            "n_out": n_out,
+            "caliby_opt": os.environ.get("CALIBY_OPT", ""),
+            "switches": {
+                k: v for k, v in os.environ.items() if k.startswith("CALIBY_")
+            },
+        }
     else:
         from foldjet.design.caliby import generate
         from foldjet.design.structure import read_structure
 
         structure = read_structure(a.input)
-        model = generate.load_model(a.checkpoint, backend="auto", device="cuda", precision=a.precision)
+        model = generate.load_model(
+            a.checkpoint, backend="auto", device="cuda", precision=a.precision
+        )
         for c in range(a.calls):
-            ds = timed(lambda c=c: generate.generate(model, structure, sequences=a.n, seed=a.seed + c))
-            print(f"[foldjet {a.precision}] call {c} {times[-1]:.3f}s n={len(ds)}", flush=True)
-        extra = {"n_out": len(ds), "backend": model.backend, "residues": len(structure.sequence)}
+            ds = timed(
+                lambda c=c: generate.generate(
+                    model, structure, sequences=a.n, seed=a.seed + c
+                )
+            )
+            print(
+                f"[foldjet {a.precision}] call {c} {times[-1]:.3f}s n={len(ds)}",
+                flush=True,
+            )
+        extra = {
+            "n_out": len(ds),
+            "backend": model.backend,
+            "residues": len(structure.sequence),
+        }
     t_proc1 = time.time()
     time.sleep(0.3)
     sampler.terminate()
     sampler.wait()
     kept = marks[a.drop :]
     row = {
-        "kit": "caliby", "arm": a.arm, "mode": (a.mode + ("-nocif" if a.nocif else "")) if a.arm == "kit" else f"foldjet-{a.precision}", "input": Path(a.input).name, "n": a.n, "calls": a.calls, "drop": a.drop,
-        "gpu": torch.cuda.get_device_name(0), "host": os.uname().nodename, "slurm_job": os.environ.get("SLURM_JOB_ID", "-"), "torch": torch.__version__,
-        **summarize(times, a.drop, a.n), "steady_util": util_between(smi, kept[0][0], kept[-1][1]), "whole_util": util_between(smi, t_proc0, t_proc1),
-        "label": a.label, **extra,
+        "kit": "caliby",
+        "arm": a.arm,
+        "mode": (a.mode + ("-nocif" if a.nocif else ""))
+        if a.arm == "kit"
+        else f"foldjet-{a.precision}",
+        "input": Path(a.input).name,
+        "n": a.n,
+        "calls": a.calls,
+        "drop": a.drop,
+        "gpu": torch.cuda.get_device_name(0),
+        "host": os.uname().nodename,
+        "slurm_job": os.environ.get("SLURM_JOB_ID", "-"),
+        "torch": torch.__version__,
+        **summarize(times, a.drop, a.n),
+        "steady_util": util_between(smi, kept[0][0], kept[-1][1]),
+        "whole_util": util_between(smi, t_proc0, t_proc1),
+        "label": a.label,
+        **extra,
     }
     with open(a.results, "a") as f:
         f.write(json.dumps(row) + "\n")

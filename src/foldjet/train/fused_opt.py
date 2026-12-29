@@ -52,7 +52,7 @@ def foreach_clip_grad_norm(params: list[torch.Tensor], max_norm: float) -> torch
         return torch.zeros(())
     # fp32 masters on one device (the model's); _foreach_norm accumulates in fp32
     # whatever the gradient dtype
-    total = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))  # pyright: ignore[reportPrivateImportUsage]  # noqa: SLF001 - torch multi-tensor op, not re-exported in the stubs
+    total = torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads)))  # pyright: ignore[reportPrivateImportUsage]
     scale = (max_norm / (total + 1e-6)).clamp(max=1.0)
     torch._foreach_mul_(grads, scale)  # pyright: ignore[reportPrivateImportUsage]  # torch multi-tensor op, not re-exported in the stubs
     return total
@@ -73,7 +73,7 @@ class FusedEMA(optim.EMA):
     @torch.no_grad()
     def update(
         self,
-        model: nn.Module | None = None,  # noqa: ARG002 - signature of optim.EMA.update
+        model: nn.Module | None = None,
     ) -> None:
         """Lerp every shadow towards its cached parameter in one launch."""
         torch._foreach_lerp_(  # pyright: ignore[reportPrivateImportUsage]  # torch multi-tensor op, not re-exported in the stubs
@@ -179,7 +179,7 @@ class FusedOptimizer:
 
     def zero_grad(
         self,
-        set_to_none: bool = True,  # noqa: FBT001, FBT002 - torch Optimizer signature
+        set_to_none: bool = True,
     ) -> None:
         """Zero the gradients of the optimizer parameters (torch semantics)."""
         self.optimizer.zero_grad(set_to_none=set_to_none)
@@ -238,12 +238,12 @@ else:
     # the kernels (defined only when triton imported; in the ``else`` branch the type
     # checker sees ``triton`` / ``tl`` bound)
     @triton.jit
-    def _sumsq_kernel(  # noqa: ANN202 - Triton kernel signature
-        gptr,  # noqa: ANN001 - Triton kernel argument
-        numel,  # noqa: ANN001 - Triton kernel argument
-        chunk_t,  # noqa: ANN001 - Triton kernel argument
-        chunk_off,  # noqa: ANN001 - Triton kernel argument
-        part,  # noqa: ANN001 - Triton kernel argument
+    def _sumsq_kernel(
+        gptr,
+        numel,
+        chunk_t,
+        chunk_off,
+        part,
         BLOCK: tl.constexpr,  # noqa: N803 - Triton constexpr naming
     ):
         c = tl.program_id(0)
@@ -256,11 +256,11 @@ else:
         tl.store(part + c, tl.sum(x * x, axis=0))
 
     @triton.jit
-    def _norm_kernel(  # noqa: ANN202 - Triton kernel signature
-        part,  # noqa: ANN001 - Triton kernel argument
-        nchunks,  # noqa: ANN001 - Triton kernel argument
-        scal,  # noqa: ANN001 - Triton kernel argument
-        max_norm,  # noqa: ANN001 - Triton kernel argument
+    def _norm_kernel(
+        part,
+        nchunks,
+        scal,
+        max_norm,
         BLOCK: tl.constexpr,  # noqa: N803 - Triton constexpr naming
     ):
         acc = tl.zeros([BLOCK], tl.float32)
@@ -272,22 +272,22 @@ else:
         tl.store(scal + 1, tl.minimum(tl.div_rn(max_norm, total + 1e-6), 1.0))
 
     @triton.jit
-    def _update_kernel(  # noqa: ANN202 - Triton kernel signature
-        pptr,  # noqa: ANN001 - Triton kernel argument
-        gptr,  # noqa: ANN001 - Triton kernel argument
-        mptr,  # noqa: ANN001 - Triton kernel argument
-        vptr,  # noqa: ANN001 - Triton kernel argument
-        sptr,  # noqa: ANN001 - Triton kernel argument
-        numel,  # noqa: ANN001 - Triton kernel argument
-        chunk_t,  # noqa: ANN001 - Triton kernel argument
-        chunk_off,  # noqa: ANN001 - Triton kernel argument
-        step_size,  # noqa: ANN001 - Triton kernel argument
-        bc2s,  # noqa: ANN001 - Triton kernel argument
-        scal,  # noqa: ANN001 - Triton kernel argument
-        b1,  # noqa: ANN001 - Triton kernel argument
-        b2,  # noqa: ANN001 - Triton kernel argument
-        eps,  # noqa: ANN001 - Triton kernel argument
-        ema_w,  # noqa: ANN001 - Triton kernel argument
+    def _update_kernel(
+        pptr,
+        gptr,
+        mptr,
+        vptr,
+        sptr,
+        numel,
+        chunk_t,
+        chunk_off,
+        step_size,
+        bc2s,
+        scal,
+        b1,
+        b2,
+        eps,
+        ema_w,
         BLOCK: tl.constexpr,  # noqa: N803 - Triton constexpr naming
         HAS_EMA: tl.constexpr,  # noqa: N803 - Triton constexpr naming
     ):
@@ -297,10 +297,10 @@ else:
         n = tl.load(numel + t)
         idx = off + tl.arange(0, BLOCK)
         mask = idx < n
-        P = tl.load(pptr + t).to(tl.pointer_type(tl.float32))  # noqa: N806 - tile name
-        G = tl.load(gptr + t).to(tl.pointer_type(tl.float32))  # noqa: N806 - tile name
-        M = tl.load(mptr + t).to(tl.pointer_type(tl.float32))  # noqa: N806 - tile name
-        V = tl.load(vptr + t).to(tl.pointer_type(tl.float32))  # noqa: N806 - tile name
+        P = tl.load(pptr + t).to(tl.pointer_type(tl.float32))
+        G = tl.load(gptr + t).to(tl.pointer_type(tl.float32))
+        M = tl.load(mptr + t).to(tl.pointer_type(tl.float32))
+        V = tl.load(vptr + t).to(tl.pointer_type(tl.float32))
         coef = tl.load(scal + 1)
         ss = tl.load(step_size + t)
         bcs = tl.load(bc2s + t)
@@ -316,7 +316,7 @@ else:
         tl.store(V + idx, v, mask=mask)
         tl.store(P + idx, p, mask=mask)
         if HAS_EMA:
-            S = tl.load(sptr + t).to(tl.pointer_type(tl.float32))  # noqa: N806 - tile name
+            S = tl.load(sptr + t).to(tl.pointer_type(tl.float32))
             s = tl.load(S + idx, mask=mask, other=0.0)
             tl.store(S + idx, s + (p - s) * ema_w, mask=mask)
 
@@ -367,9 +367,7 @@ class TritonStep:
         self._sig = None
         self.ema = fo.ema
         self.shadow = (
-            [fo.ema.shadow[n] for n in fo._opt_names]  # noqa: SLF001 - owner's table
-            if fo.ema is not None
-            else None
+            [fo.ema.shadow[n] for n in fo._opt_names] if fo.ema is not None else None
         )
         self.hp = (
             float(cfg.betas[0]),
@@ -387,10 +385,10 @@ class TritonStep:
         self.act = torch.tensor(act, dtype=torch.int64, device=dev)
         ps = [self.params[i] for i in act]
         for p in ps:
-            assert p.dtype == torch.float32, "triton impl: fp32 contiguous"  # noqa: S101 - internal invariant
-            assert p.is_contiguous(), "triton impl: fp32 contiguous"  # noqa: S101 - internal invariant
-            assert p.grad.is_contiguous(), "triton impl: fp32 contiguous"  # noqa: S101 - internal invariant
-            assert p.grad.dtype == torch.float32, "triton impl: fp32 contiguous"  # noqa: S101 - internal invariant
+            assert p.dtype == torch.float32, "triton impl: fp32 contiguous"
+            assert p.is_contiguous(), "triton impl: fp32 contiguous"
+            assert p.grad.is_contiguous(), "triton impl: fp32 contiguous"
+            assert p.grad.dtype == torch.float32, "triton impl: fp32 contiguous"
         numel = torch.tensor([p.numel() for p in ps], dtype=torch.int64, device=dev)
         counts = (numel + _BLOCK - 1) // _BLOCK
         self.nchunks = int(counts.sum())

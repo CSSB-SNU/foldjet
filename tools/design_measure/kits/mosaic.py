@@ -25,8 +25,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
-import fjconf  # noqa: E402
+import fjconf
+from common import (
+    results_path,
+    run_foldjet_command,
+    run_kit_command,
+    write_row,
+)
 
 KIT = "mosaic"
 HOME = Path(os.environ["HOME"])
@@ -36,15 +41,26 @@ KROOT = KITENV / KIT
 
 def emit(row: dict) -> None:
     """One JSON line to ~/kit-results/<kit>.jsonl (common.write_row; arm = foldjet or kit)."""
-    write_row(results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row)
+    write_row(
+        results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row
+    )
+
 
 KDIR = KROOT / KIT
 WEIGHTS = KROOT / "weights"
-TARGET_PDB = KROOT / "inputs/1BRS.pdb"  # RCSB 1BRS, sha256 0076aae5... (the kit's pin); chain D = barstar
+TARGET_PDB = (
+    KROOT / "inputs/1BRS.pdb"
+)  # RCSB 1BRS, sha256 0076aae5... (the kit's pin); chain D = barstar
 FJ_WT = Path(os.environ.get("FJ_WT", HOME / "kw-kitC/foldjet"))
 ENGINE = Path(os.environ.get("FJ_ENGINE", HOME / "foldjet-engine"))
-PIXI = HOME / "foldjet/.pixi/envs/default"  # the FoldJet env of the kern rules (PYTHONPATH adds the worktree + engine sources)
-BOLTZ2_FJ_WEIGHTS = Path(os.environ.get("FJ_BOLTZ2_WEIGHTS", HOME / "kitenv/mosaic/fj_weights/boltz2.miniworld.pt"))  # converted privately: `foldjet weights download boltz2; convert boltz2`
+PIXI = (
+    HOME / "foldjet/.pixi/envs/default"
+)  # the FoldJet env of the kern rules (PYTHONPATH adds the worktree + engine sources)
+BOLTZ2_FJ_WEIGHTS = Path(
+    os.environ.get(
+        "FJ_BOLTZ2_WEIGHTS", HOME / "kitenv/mosaic/fj_weights/boltz2.miniworld.pt"
+    )
+)  # converted privately: `foldjet weights download boltz2; convert boltz2`
 LICENCE = "Boltz-2 weights: MIT; mosaic/joltz: MIT; ProteinMPNN: MIT; Anthropic kit: Apache-2.0"
 BINDER = 80
 
@@ -76,7 +92,23 @@ def fj_env() -> dict[str, str]:
 
 
 def kit_cmd(mode: str, seed: int, out: Path, tag: str) -> list[str]:
-    return ["bash", str(KDIR / "run.sh"), "design", "--config", "h100", "--mode", mode, "--out", str(out), "--tag", tag, "--seed", str(seed), "--binder-length", str(BINDER)]
+    return [
+        "bash",
+        str(KDIR / "run.sh"),
+        "design",
+        "--config",
+        "h100",
+        "--mode",
+        mode,
+        "--out",
+        str(out),
+        "--tag",
+        tag,
+        "--seed",
+        str(seed),
+        "--binder-length",
+        str(BINDER),
+    ]
 
 
 def read_results(out: Path, tag: str) -> dict:
@@ -93,15 +125,44 @@ def median_warm(values: list[float | None]) -> float | None:
 
 def run_kit(mode: str, n: int, work: Path) -> None:
     reps = []
-    for seed in range(int(os.environ.get("KIT_SEED0", "0")), int(os.environ.get("KIT_SEED0", "0")) + n):
+    for seed in range(
+        int(os.environ.get("KIT_SEED0", "0")), int(os.environ.get("KIT_SEED0", "0")) + n
+    ):
         tag = f"{mode}_s{seed}"
-        res = run_kit_command(kit_cmd(mode, seed, work / "runs", tag), env=kit_env(), log=work / f"{tag}.log", cwd=KDIR)
+        res = run_kit_command(
+            kit_cmd(mode, seed, work / "runs", tag),
+            env=kit_env(),
+            log=work / f"{tag}.log",
+            cwd=KDIR,
+        )
         text = res.text()
         run = read_results(work / "runs", tag).get("run", {})
-        secs = run.get("t_design_opt_s", float("nan")) + run.get("t_refold_s", 0.0) if run else None
-        active = next((ln for ln in text.splitlines() if "[mosaic-opt]" in ln and ("ACTIVE" in ln or "NOT ACTIVE" in ln)), "")
-        reps.append({"res": res, "secs": secs, "active": active.strip(), "steady_step": run.get("t_iter_stage1_steady_s"), "iptm": run.get("refold_iptm")})
-        print(f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s design+refold={secs} steady_util={res.stats['steady']} whole={res.stats['whole']}", flush=True)
+        secs = (
+            run.get("t_design_opt_s", float("nan")) + run.get("t_refold_s", 0.0)
+            if run
+            else None
+        )
+        active = next(
+            (
+                ln
+                for ln in text.splitlines()
+                if "[mosaic-opt]" in ln and ("ACTIVE" in ln or "NOT ACTIVE" in ln)
+            ),
+            "",
+        )
+        reps.append(
+            {
+                "res": res,
+                "secs": secs,
+                "active": active.strip(),
+                "steady_step": run.get("t_iter_stage1_steady_s"),
+                "iptm": run.get("refold_iptm"),
+            }
+        )
+        print(
+            f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s design+refold={secs} steady_util={res.stats['steady']} whole={res.stats['whole']}",
+            flush=True,
+        )
         emit({  # one row per kit command (a timeout later in the job keeps the finished reps)
             "kit": KIT, "mode": mode, "model": "mosaic(Boltz-2 via joltz, notebook recipe)", "input": f"1BRS chain D barstar, binder {BINDER}, single-seq, 75+50 steps",
             "n": 1, "wall_s": round(res.wall_s, 1), "per_design_s": secs, "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
@@ -126,7 +187,13 @@ def foldjet_present() -> bool:
 
 
 def run_foldjet(n: int, work: Path) -> None:
-    base = {"kit": KIT, "mode": "foldjet", "model": "mosaic(FoldJet native, Boltz-2 engine port)", "input": f"1BRS chain D barstar (87 resolved), binder {BINDER}, single-seq", "n": n}
+    base = {
+        "kit": KIT,
+        "mode": "foldjet",
+        "model": "mosaic(FoldJet native, Boltz-2 engine port)",
+        "input": f"1BRS chain D barstar (87 resolved), binder {BINDER}, single-seq",
+        "n": n,
+    }
     if not foldjet_present():
         emit({**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "",
                         "env": {"gpu": "H100"}, "notes": json.dumps({"status": "pending: FoldJet `design hallucinate mosaic` not present in this tree (agent kw-mos)"})})  # fmt: skip
@@ -160,7 +227,20 @@ def main() -> int:
     if not a.foldjet_only:
         modes = a.modes.split(",")
         if a.warm_exact and "exact" in modes:
-            res = run_kit_command(["bash", str(KDIR / "run.sh"), "warm", "--config", "h100", "--mode", "exact"], env=kit_env(), log=a.work / "warm_exact.log", cwd=KDIR)
+            res = run_kit_command(
+                [
+                    "bash",
+                    str(KDIR / "run.sh"),
+                    "warm",
+                    "--config",
+                    "h100",
+                    "--mode",
+                    "exact",
+                ],
+                env=kit_env(),
+                log=a.work / "warm_exact.log",
+                cwd=KDIR,
+            )
             print(f"[kit exact warm] rc={res.rc} wall={res.wall_s:.0f}s", flush=True)
         for mode in modes:
             run_kit(mode, a.n, a.work)

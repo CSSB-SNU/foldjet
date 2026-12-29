@@ -42,8 +42,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from foldjet.utils import seed as seeding
 from foldjet.design.structure import ALPHABET, nearest_ligand_atoms
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -117,7 +117,10 @@ def decoding_orders(
     one or sixteen are asked for (docs/guides/DESIGN_SEED.md section 3).
     """
     noise = seeding.sample_noise(
-        seed, range(orders) if indices is None else indices, (counted.numel(),), stream="order"
+        seed,
+        range(orders) if indices is None else indices,
+        (counted.numel(),),
+        stream="order",
     ).abs()
     return torch.argsort((counted.float().cpu() + 0.0001) * noise).to(counted.device)
 
@@ -136,7 +139,7 @@ def ligand_inputs(
     model: torch.nn.Module, structure: Structure, device: torch.device
 ) -> dict[str, torch.Tensor]:
     """Pick the nearest ligand atoms a LigandMPNN needs; nothing for a ProteinMPNN."""
-    from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
+    from foldjet_engine.modules.mpnn import LigandMPNN
 
     if not isinstance(model, LigandMPNN):
         return {}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -44,7 +45,9 @@ def encode_ss8(secondary_structure: str) -> np.ndarray:
         elif char in _SS8_INDEX:
             ids.append(_SS8_INDEX[char])
         else:
-            message = f"secondary structure character {char!r} is not one of {C.SS8_VOCAB}"
+            message = (
+                f"secondary structure character {char!r} is not one of {C.SS8_VOCAB}"
+            )
             raise ValueError(message)
     ids.append(C.SS8_PAD)
     return np.asarray(ids, np.int64)
@@ -65,9 +68,16 @@ def encode_sasa(values: list[float | None]) -> np.ndarray:
             ids.append(C.SASA_PAD)
         else:
             if math.isnan(value):
-                message = "a NaN SASA value cannot be tokenized; use None to mask a position"
+                message = (
+                    "a NaN SASA value cannot be tokenized; use None to mask a position"
+                )
                 raise ValueError(message)
-            ids.append(3 + int(np.searchsorted(np.asarray(C.SASA_BOUNDARIES), value, side="left")))
+            ids.append(
+                3
+                + int(
+                    np.searchsorted(np.asarray(C.SASA_BOUNDARIES), value, side="left")
+                )
+            )
     ids.append(C.SASA_PAD)
     return np.asarray(ids, np.int64)
 
@@ -75,10 +85,13 @@ def encode_sasa(values: list[float | None]) -> np.ndarray:
 def sasa_midpoints() -> np.ndarray:
     """Midpoint of each SASA token's range (NaN for the three specials)."""
     edges = [0.0, *C.SASA_BOUNDARIES, C.SASA_BOUNDARIES[-1] * 2]
-    mid = [(high + low) / 2 for low, high in zip(edges[:-1], edges[1:], strict=True)]
+    mid = [(high + low) / 2 for low, high in itertools.pairwise(edges)]
     return np.asarray([math.nan] * 3 + mid, np.float64)
 
 
 def decode_sasa(tokens: np.ndarray) -> list[float | None]:
     mid = sasa_midpoints()
-    return [None if token < 3 else float(mid[token]) for token in np.asarray(tokens).tolist()[1:-1]]
+    return [
+        None if token < 3 else float(mid[token])
+        for token in np.asarray(tokens).tolist()[1:-1]
+    ]

@@ -1,4 +1,3 @@
-# ruff: noqa: E501, D401
 """``foldjet design <capability> <model>``: the command line of ``foldjet design``.
 
 The shape is ``docs/guides/DESIGN_SEED.md`` section 5. ``foldjet.design.commands`` holds the commands; every
@@ -30,8 +29,6 @@ model allows (``docs/guides/DESIGN_SEED.md`` section 2). What a wrapper does wit
 It is the ``foldjet design`` of the console (``foldjet.cli`` adds ``design_group``); ``python -m foldjet.design.cli``
 runs it without the rest of the CLI.
 """
-
-# ruff: noqa: PLC0415 - optional commands remain lazy
 
 from __future__ import annotations
 

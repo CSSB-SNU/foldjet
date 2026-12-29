@@ -175,7 +175,7 @@ class EulerSampler:
         **step_options: Any,
     ) -> Any:
         """Integrate an existing iterate; this is the sole reverse-time loop."""
-        if sigmas.ndim != 1 or len(sigmas) < 2:  # noqa: PLR2004 - two levels per step
+        if sigmas.ndim != 1 or len(sigmas) < 2:
             msg = "A noise schedule must contain at least two scalar levels"
             raise ValueError(msg)
         trajectory, denoised_trajectory = ([], [])
@@ -214,7 +214,7 @@ class EulerSampler:
         **step_options: Any,
     ) -> Any:
         """Draw initial noise and integrate sample chunks with a stable RNG order."""
-        if len(shape) < coordinate_dims + 2 or shape[-1] != 3:  # noqa: PLR2004 - xyz
+        if len(shape) < coordinate_dims + 2 or shape[-1] != 3:
             msg = "Coordinates require a sample axis followed by atom axes and xyz"
             raise ValueError(msg)
         sample_axis = -(coordinate_dims + 2)

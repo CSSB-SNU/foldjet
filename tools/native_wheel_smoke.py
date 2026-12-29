@@ -12,8 +12,7 @@ from pathlib import Path
 import numpy as np
 
 import foldjet.structure._lib as L
-from foldjet.structure import geom, read_cif, read_pdb, write_cif, write_pdb
-from foldjet.structure import cifdict
+from foldjet.structure import cifdict, geom, read_cif, read_pdb, write_cif, write_pdb
 
 CIF = """data_x
 #
@@ -48,10 +47,18 @@ def main() -> None:
     root = Path(L.__file__).resolve().parent
     assert "site-packages" in str(root), root
     for arg in sys.argv[1:]:
-        assert not root.is_relative_to(Path(arg).resolve()), f"loaded from the source tree {arg}"
+        assert not root.is_relative_to(Path(arg).resolve()), (
+            f"loaded from the source tree {arg}"
+        )
     level = L.native_level()
     maps = Path("/proc/self/maps").read_text()
-    loaded = sorted({line.split()[-1] for line in maps.splitlines() if "libfj" in line or "/_native/lib" in line})
+    loaded = sorted(
+        {
+            line.split()[-1]
+            for line in maps.splitlines()
+            if "libfj" in line or "/_native/lib" in line
+        }
+    )
     assert loaded and all(str(root / "_native") in p for p in loaded), loaded
     print("foldjet.structure._lib:", L.__file__)
     print("level:", level, "| io.native_level honoured via _order()")
@@ -77,12 +84,12 @@ def main() -> None:
     cl = geom.CellList(xyz, 4.0)
     a = cl.get_atoms(xyz[:10], 4.0)
     brute = [np.flatnonzero(((xyz - xyz[i]) ** 2).sum(1) <= 16.0) for i in range(10)]
-    for row, ref in zip(a, brute):
+    for row, ref in zip(a, brute, strict=False):
         assert np.array_equal(np.sort(row[row >= 0]), ref)
     kd = geom.KDTree(xyz)
     r = kd.query_radius(xyz[:10], 4.0)
-    assert all(np.array_equal(np.sort(x), y) for x, y in zip(r, brute))
-    print("geom CellList / KDTree equal to brute force, lib:", geom._lib()._name)  # noqa: SLF001
+    assert all(np.array_equal(np.sort(x), y) for x, y in zip(r, brute, strict=False))
+    print("geom CellList / KDTree equal to brute force, lib:", geom._lib()._name)
 
 
 if __name__ == "__main__":

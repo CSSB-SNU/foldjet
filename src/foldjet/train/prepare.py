@@ -34,7 +34,7 @@ def enable_training(model: nn.Module, cfg: TrainConfig) -> dict[str, object]:
     """
     cleared = clear_dead(model)
     model.train()
-    model.requires_grad_(True)  # noqa: FBT003 - torch API positional flag
+    model.requires_grad_(True)
     frozen = freeze.apply(model, cfg.loss)
     # No per-shape inference sampler graph in training (static_weights / refresh
     # would go stale); rollout="graph" sets its own inline scope
@@ -152,7 +152,7 @@ def enable_activation_checkpointing(model: nn.Module, policy: str = "all") -> in
     number of blocks wrapped. Training only: ``torch.is_grad_enabled()`` is the
     guard.
     """
-    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415 - lazy, training only
+    from torch.utils.checkpoint import checkpoint
 
     blocks: dict[str, nn.Module] = {}
     groups: dict[str, list[str]] = {}
@@ -178,6 +178,6 @@ def enable_activation_checkpointing(model: nn.Module, policy: str = "all") -> in
             return _forward(*args, **kwargs)
 
         module.forward = wrapped
-        module._ff_checkpointed = True  # noqa: SLF001 - marker on the wrapped block  # pyright: ignore[reportArgumentType]
+        module._ff_checkpointed = True
         count += 1
     return count

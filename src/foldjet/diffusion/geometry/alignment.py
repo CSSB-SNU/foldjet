@@ -19,10 +19,10 @@ def weighted_align(
             "weight must have the same shape as x and y except for the last dimension."
         )
         raise ValueError(msg)
-    if x.ndim < 2:  # noqa: PLR2004 - (..., L, 3)
+    if x.ndim < 2:
         msg = "x and y must have at least 2 dimensions."
         raise ValueError(msg)
-    if x.shape[-1] != 3:  # noqa: PLR2004 - xyz
+    if x.shape[-1] != 3:
         msg = "Last dimension of x and y must be of size 3."
         raise ValueError(msg)
 
@@ -87,7 +87,7 @@ def kabsch_rmsd(coords: np.ndarray, mask: np.ndarray) -> np.ndarray:
     _n, _l, _ = coords.shape
 
     # ensure mask shape
-    if mask.ndim == 3:  # noqa: PLR2004 - (N, L, 1)
+    if mask.ndim == 3:
         mask = mask.squeeze(-1)
     mask = mask.astype(bool)  # (N, L)
 
@@ -157,7 +157,7 @@ def kabsch_rmsd_ref(
     - No Python loops; uses PyTorch batched ops internally for stability.
     """
     # --- to torch (float64 for stable SVD) ---
-    if mask.ndim == 3:  # noqa: PLR2004 - (N, L, 1)
+    if mask.ndim == 3:
         mask = np.squeeze(mask, axis=-1)
     tC = torch.from_numpy(coords).to(torch.float64)
     tM = torch.from_numpy(mask.astype(bool))
@@ -201,7 +201,7 @@ def kabsch_rmsd_ref(
         R = Vh_fix.transpose(-2, -1) @ U.transpose(-2, -1)
 
     # --- handle degenerate intersections (<3 common atoms): fall back to I ---
-    valid = inter.sum(dim=1) >= 3  # noqa: PLR2004 - (N,); three atoms fix a rotation
+    valid = inter.sum(dim=1) >= 3
     I3 = torch.eye(3, dtype=R.dtype, device=device).expand(N, 3, 3)
     R = torch.where(valid[:, None, None], R, I3)
 

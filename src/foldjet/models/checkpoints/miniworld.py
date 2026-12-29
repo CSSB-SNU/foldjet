@@ -180,7 +180,7 @@ def upgrade_chai1(native: Path, release: Path, out: Path) -> dict[str, Any]:
     (:func:`~foldjet.models.checkpoints.converters.chai1.bond_and_structure_pair`);
     every other tensor is copied unchanged.
     """
-    from foldjet.models.checkpoints.converters.chai1 import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.converters.chai1 import (
         BOND_FILE,
         bond_and_structure_pair,
         release_dir,
@@ -229,10 +229,10 @@ def _adopt_dense_atom_stacks(model: nn.Module, state: dict[str, torch.Tensor]) -
     are engine ``AtomDiT("esmfold2_pair")`` blocks (``blocks.i.*``): the same conversion
     as at convert time, in place. A file already in the block layout is left as it is.
     """
-    from foldjet.models.checkpoints.legacy import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.legacy import (
         released,
     )
-    from foldjet.modules.engine.transformers import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.modules.engine.transformers import (
         AtomDiTStack,
     )
 
@@ -261,24 +261,24 @@ def _adopt_dense_atom_stacks(model: nn.Module, state: dict[str, torch.Tensor]) -
 
 
 # --------------------------------------------------------------------------- converting
-def _converters(engine_model: nn.Module) -> list[tuple[str, Any, nn.Module]]:  # noqa: C901 - one flat dispatch over the engine classes
+def _converters(engine_model: nn.Module) -> list[tuple[str, Any, nn.Module]]:
     """``(prefix, function, module)`` of every engine-class module of ``engine_model``.
 
     ``function(tracked_state, prefix) -> {relative engine key: tensor}``; outermost
     modules only: parts of a converted module are converted with it.
     """
-    from foldjet_engine.modules import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet_engine.modules import (
         PairformerBlock,
         Transition,
     )
 
-    from foldjet.models.checkpoints.legacy import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.legacy import (
         released,
     )
-    from foldjet.modules.engine.graph import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.modules.engine.graph import (
         EvoformerBlock,
     )
-    from foldjet.modules.engine.transformers import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.modules.engine.transformers import (
         AtomDiTStack,
         TokenDiTStack,
     )
@@ -402,7 +402,7 @@ def convert_state(
     other released key is a key of the engine graph, and the result has the engine
     graph's keys (the Fourier buffers aside) with their shapes.
     """
-    from foldjet.models.checkpoints.legacy import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.legacy import (
         released,
     )
 
@@ -482,19 +482,19 @@ def convert_haiku(
     its records already in memory (emptied here, to bound peak memory) with ``source``
     naming the blob they are. Returns a report.
     """
-    from foldjet.models.architectures.af3 import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.architectures.af3 import (
         AlphaFold3,
     )
-    from foldjet.models.checkpoints.legacy import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.legacy import (
         dense_model,
     )
-    from foldjet.models.checkpoints.legacy.haiku import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.legacy.haiku import (
         import_jax_weights_,
     )
-    from foldjet.modules.dense.spec import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.modules.dense.spec import (
         spec_for,
     )
-    from foldjet.modules.engine.install import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.modules.engine.install import (
         skip_engine_init,
     )
 
@@ -553,7 +553,7 @@ def save(blob: dict[str, Any], out: Path) -> None:
     caller may delete what it was converted from). Its SHA-256 is recorded beside it
     for ``foldjet checkpoints verify``.
     """
-    from foldjet.models.checkpoints.lock import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints.lock import (
         sha256,
     )
 
@@ -587,10 +587,10 @@ def convert_model(
     ``blob`` defaults to the model's checkpoint directory, ``out`` to the file next to
     the blob.
     """
-    from foldjet.models import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models import (
         entry,
     )
-    from foldjet.models.checkpoints import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints import (
         DEFAULT_FILES,
         resolve,
     )
@@ -606,7 +606,7 @@ def resolve_native(model: str) -> Path:
     Never converts: a missing file raises with the exact command that makes it (the
     conversion is an offline, one-time step).
     """
-    from foldjet.models.checkpoints import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.checkpoints import (
         DEFAULT_FILES,
         resolve,
     )
@@ -623,7 +623,7 @@ def resolve_native(model: str) -> Path:
         try:
             resolve(model, DEFAULT_FILES[model])
         except FileNotFoundError:
-            from foldjet.models.checkpoints.download import (  # noqa: PLC0415 - deferred until called (import time)
+            from foldjet.models.checkpoints.download import (
                 manual_instructions,
                 manual_models,
             )
@@ -687,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
         report = convert_model(
             arguments.model, blob=arguments.blob, out=arguments.out, mode=arguments.mode
         )
-    print(report)  # noqa: T201 - CLI output
+    print(report)
     return 0
 
 

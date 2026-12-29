@@ -83,7 +83,7 @@ def test_detect_without_a_driver(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_developed_cards(
     name: str,
     capability: tuple[int, int],
-    expected: bool,  # noqa: FBT001 - pytest parameter
+    expected: bool,
 ) -> None:
     assert gpu.developed(Gpu(0, name, capability, 80.0, 80.0)) is expected
 

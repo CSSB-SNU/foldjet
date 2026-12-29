@@ -12,8 +12,8 @@ import torch
 from test_bindcraft import DEFAULT_4STAGE, make_loop
 
 from foldjet.design import bindcraft as bc
-from foldjet.utils import seed as seeding
 from foldjet.design.hallucination import designs
+from foldjet.utils import seed as seeding
 
 #: ``foldjet.design.af2`` imports openfold's config, which imports ``ml_collections``:
 #: a dependency of the AlphaFold environment, not of FoldJet. The one test below that
@@ -60,7 +60,10 @@ def test_n_designs_write_n_complete_sets_of_files(tmp_path):
     table = list(csv.DictReader((tmp_path / "summary.csv").open()))
     assert [int(r["design"]) for r in table] == [0, 1, 2]
     assert [r["sequence"] for r in table] == [r["sequence"] for r in rows]
-    assert json.loads((tmp_path / "summary.json").read_text())[0]["steps"] == rows[0]["steps"]
+    assert (
+        json.loads((tmp_path / "summary.json").read_text())[0]["steps"]
+        == rows[0]["steps"]
+    )
     with np.load(tmp_path / "design_00001.npz") as data:
         assert str(data["sequence"]) == rows[1]["sequence"]
     assert (tmp_path / "design_00000.pdb").read_text().startswith("ATOM")
@@ -78,7 +81,7 @@ def test_a_design_seed_is_the_contracts_and_does_not_depend_on_the_count(tmp_pat
 
 def test_the_writer_reports_a_missing_design_as_bad(tmp_path):
     writer = designs.DesignWriter(tmp_path)
-    writer._queue.put((0, {"design": 0, "sequence": "AC", "positions": None}))  # noqa: SLF001
+    writer._queue.put((0, {"design": 0, "sequence": "AC", "positions": None}))
     report = writer.close()
     assert report["designs"] == 1
     assert report["bad"] == []
@@ -103,7 +106,9 @@ def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
-    result = CliRunner().invoke(design, ["hallucinate", "bindcraft", "--target", str(target)])
+    result = CliRunner().invoke(
+        design, ["hallucinate", "bindcraft", "--target", str(target)]
+    )
     assert result.exit_code == 2
     assert "--out" in result.output
 
@@ -136,7 +141,10 @@ def test_a_released_parameter_file_names_its_model(tmp_path):
 
     from foldjet.design.hallucination import targets
 
-    assert targets._model_name(Path("x/params_model_3_multimer_v3.npz")) == "model_3_multimer_v3"
+    assert (
+        targets._model_name(Path("x/params_model_3_multimer_v3.npz"))
+        == "model_3_multimer_v3"
+    )
 
 
 def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
@@ -147,7 +155,10 @@ def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
     (tmp_path / "a" / "config.json").write_text("{}")
     single = tmp_path / "w.npz"
     single.write_bytes(b"y")
-    assert _weight_files((tmp_path / "a", single)) == [tmp_path / "a" / "model.safetensors", single]
+    assert _weight_files((tmp_path / "a", single)) == [
+        tmp_path / "a" / "model.safetensors",
+        single,
+    ]
 
 
 def test_ef2inv_names_what_it_needs_on_the_command_line():
@@ -208,7 +219,8 @@ def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
 
     rng = np.random.default_rng(0)
     saved = {
-        f"layer{i}//w": rng.standard_normal((3, 4 + i)).astype(np.float32) for i in range(5)
+        f"layer{i}//w": rng.standard_normal((3, 4 + i)).astype(np.float32)
+        for i in range(5)
     }
     path = tmp_path / "params_model_1_multimer_v3.npz"
     np.savez(path, **saved)
@@ -242,8 +254,10 @@ def test_the_runner_checks_each_models_required_options(tmp_path):
 
     base = {"target": tmp_path / "t.pdb", "out": tmp_path / "o"}
     for model, needle in {
-        "bindcraft": "--weights", "bindcraft2": "--weights",
-        "boltzdesign1": "--ccd", "ef2inv": "--ccd",
+        "bindcraft": "--weights",
+        "bindcraft2": "--weights",
+        "boltzdesign1": "--ccd",
+        "ef2inv": "--ccd",
     }.items():
         with pytest.raises(click.UsageError, match=needle):
             runner.check(runner.Options(model=model, **base))
@@ -251,22 +265,35 @@ def test_the_runner_checks_each_models_required_options(tmp_path):
         runner.check(runner.Options(model="bindcraft", target=base["target"]))
     with pytest.raises(click.UsageError, match="validation"):
         runner.check(
-            runner.Options(model="bindcraft2", weights=(tmp_path / "w.npz",),
-                           mpnn_weights=tmp_path / "m.npz", **base)
+            runner.Options(
+                model="bindcraft2",
+                weights=(tmp_path / "w.npz",),
+                mpnn_weights=tmp_path / "m.npz",
+                **base,
+            )
         )
 
 
 @pytest.mark.parametrize("model", ["bindcraft", "bindcraft2"])
-def test_both_bindcraft_versions_take_the_length_bucket_and_the_lane_checkpointing(model, tmp_path, monkeypatch):
+def test_both_bindcraft_versions_take_the_length_bucket_and_the_lane_checkpointing(
+    model, tmp_path, monkeypatch
+):
     """One bucket path for BindCraft v1 and v2: the design bucket (64) reaches ``bindcraft_setup`` for both, as the AF2 trunk's padded
     shape, and a second lane keeps activation checkpointing on."""
     from foldjet.design.hallucination import runner, targets
 
     seen = {}
-    monkeypatch.setattr(targets, "bindcraft_setup", lambda **kw: seen.update(kw) or "setup")
+    monkeypatch.setattr(
+        targets, "bindcraft_setup", lambda **kw: seen.update(kw) or "setup"
+    )
     for lane, lanes, bucket in ((0, 1, 64), (1, 2, 64), (0, 1, 0)):
         options = runner.Options(
-            model=model, target=tmp_path / "t.pdb", weights=(tmp_path / "w.npz",), out=tmp_path / "o", lanes=lanes, length_bucket=bucket,
+            model=model,
+            target=tmp_path / "t.pdb",
+            weights=(tmp_path / "w.npz",),
+            out=tmp_path / "o",
+            lanes=lanes,
+            length_bucket=bucket,
             **({"hotspots": "5"} if model == "bindcraft2" else {}),
         )
         assert runner.SETUPS[model].build(options, "cpu", lane) == "setup"

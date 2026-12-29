@@ -70,10 +70,10 @@ class GridSelfAttention(nn.Module):
         self,
         c_pair: int = 128,
         num_head: int = 4,
-        transpose: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        transpose: bool = False,
         spec: DenseSpec = ALPHAFOLD3,
         qkv_dim: int | None = None,
-        dual_output: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        dual_output: bool = False,
     ) -> None:
         super().__init__()
         #: A second output projection per direction, combined as

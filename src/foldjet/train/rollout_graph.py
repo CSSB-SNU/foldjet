@@ -137,10 +137,10 @@ def rollout_body(
     )
     try:
         with torch.no_grad():
-            return model._sample_diffusion(batch, embeddings)["atom_positions"][0]  # noqa: SLF001
+            return model._sample_diffusion(batch, embeddings)["atom_positions"][0]
     finally:
         model.num_samples, model.diffusion_steps, model.foldjet_sampler_scope = saved
-        head._fold = None  # noqa: SLF001 - the rollout's fold-scoped conditioning
+        head._fold = None
         head.train()
 
 
@@ -228,7 +228,7 @@ class _Entry:
             msg = f"{len(leaves)} tensors for {len(self.leaves)} static buffers"
             raise RuntimeError(msg)
         for dst, src in zip(self.leaves, leaves, strict=True):
-            keep = sampler_graph._unique_part(dst)  # noqa: SLF001
+            keep = sampler_graph._unique_part(dst)
             if keep is None:
                 dst.copy_(src)
             else:  # an expanded (stride 0) leaf: its storage is the unique part
@@ -314,7 +314,7 @@ class RolloutGraph:
     def __call__(
         self,
         model: Any,
-        features: Any,  # noqa: ARG002 - signature of step.mini_rollout
+        features: Any,
         batch_data: Any,
         detached: dict[str, torch.Tensor],
         steps: int,
@@ -373,7 +373,7 @@ class RolloutGraph:
         """
         t0 = time.time()
         marks = engine_capture.cache_marks()
-        static = cast("dict[str, Any]", _map(tree, sampler_graph._static_clone))  # noqa: SLF001
+        static = cast("dict[str, Any]", _map(tree, sampler_graph._static_clone))
         _, leaves = _flatten(static)
         batch, embeddings = static["batch"], static["emb"]
         device = torch.cuda.current_device()

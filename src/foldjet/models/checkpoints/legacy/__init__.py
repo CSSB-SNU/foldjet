@@ -28,7 +28,7 @@ class _DenseBlocks:
     """:class:`foldjet.modules.engine.graph.DenseBlocks` of the released layout."""
 
     def pairformer_block(self, spec: DenseSpec, **o: Any) -> nn.Module:
-        from foldjet.models.checkpoints.legacy.pairformer import (  # noqa: PLC0415 - deferred until called (import time)
+        from foldjet.models.checkpoints.legacy.pairformer import (
             PairformerBlock,
         )
 
@@ -50,7 +50,7 @@ class _DenseBlocks:
     def evoformer_block(
         self, spec: DenseSpec, c_msa: int, c_pair: int, n_heads_pair: int
     ) -> nn.Module:
-        from foldjet.models.checkpoints.legacy.pairformer import (  # noqa: PLC0415 - deferred until called (import time)
+        from foldjet.models.checkpoints.legacy.pairformer import (
             EvoformerBlock,
         )
 
@@ -66,7 +66,7 @@ class _DenseBlocks:
         c_pair_cond: int,
         num_blocks: int,
     ) -> nn.Module:
-        from foldjet.models.checkpoints.legacy.transformer import (  # noqa: PLC0415 - deferred until called (import time)
+        from foldjet.models.checkpoints.legacy.transformer import (
             DiffusionTransformer,
         )
 
@@ -79,7 +79,7 @@ class _DenseBlocks:
         )
 
     def conditioning_transition(self, width: int) -> nn.Module:
-        from foldjet.modules.dense.diffusion_transformer import (  # noqa: PLC0415 - deferred until called (import time)
+        from foldjet.modules.dense.diffusion_transformer import (
             DiffusionTransition,
         )
 
@@ -91,10 +91,10 @@ def dense_model(spec: DenseSpec, **kwargs: Any) -> nn.Module:
 
     The parameters are named as the Haiku blob's records.
     """
-    from foldjet.models.architectures.af3 import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.models.architectures.af3 import (
         AlphaFold3,
     )
-    from foldjet.modules.engine import (  # noqa: PLC0415 - deferred until called (import time)
+    from foldjet.modules.engine import (
         graph as engine_graph,
     )
 

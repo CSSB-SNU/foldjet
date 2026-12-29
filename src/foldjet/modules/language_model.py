@@ -673,7 +673,9 @@ def _prepare_esmc_norms(model: torch.nn.Module) -> None:
             _prepare_esmc_norms(child)
 
 
-def _esmc_from_port(state: dict[str, torch.Tensor], *, head: bool = False) -> dict[str, torch.Tensor]:
+def _esmc_from_port(
+    state: dict[str, torch.Tensor], *, head: bool = False
+) -> dict[str, torch.Tensor]:
     """The Transformers-port layout (``esmc.layers.{i}.self_attn.q_proj`` ...: the ``biohub/ESMC-*`` repos since transformers 5.x) in the
     vendored model's names (``transformer.blocks.{i}.attn.layernorm_qkv`` ...): q / k / v stack into the fused qkv projection and
     gate / up into ``fc1`` (the order the model's ``chunk`` reads them back). Other entries (the masked-LM head) are dropped."""
@@ -710,11 +712,15 @@ def _esmc_from_port(state: dict[str, torch.Tensor], *, head: bool = False) -> di
         for port, ours in (("dense", "0"), ("layer_norm", "2"), ("decoder", "3")):
             for kind in ("weight", "bias"):
                 out[f"lm_head.{ours}.{kind}"] = state[f"lm_head.{port}.{kind}"]
-        out = {(k if k.startswith("lm_head.") else "esmc." + k): v for k, v in out.items()}
+        out = {
+            (k if k.startswith("lm_head.") else "esmc." + k): v for k, v in out.items()
+        }
     return out
 
 
-def _load_esmc_weights(model_class: type, path: str, *, head: bool = False) -> nn.Module:
+def _load_esmc_weights(
+    model_class: type, path: str, *, head: bool = False
+) -> nn.Module:
     """``model_class`` with the released weights of ``path`` (a local checkpoint directory), whichever layout its safetensors carry.
 
     Single-file and sharded safetensors, in the layout of the retired Biohub Transformers fork (the vendored model's names) or
@@ -779,7 +785,12 @@ def _load_esmc_weights(model_class: type, path: str, *, head: bool = False) -> n
 
 
 def _load_esmc_weights_on(
-    model_class: type, path: str, device: torch.device, dtype: torch.dtype, *, head: bool = False
+    model_class: type,
+    path: str,
+    device: torch.device,
+    dtype: torch.dtype,
+    *,
+    head: bool = False,
 ) -> nn.Module | None:
     """:func:`_load_esmc_weights` straight onto ``device`` in ``dtype``: the shards are read to the card, the fused projections are stacked there,
     and the model is built on the meta device with those tensors assigned (no random initialisation of 6 B parameters, no host copy).
@@ -796,7 +807,9 @@ def _load_esmc_weights_on(
         """The shards' tensors read to the card one by one when asked for (so the stacked projections never coexist with all their sources)."""
 
         def __init__(self) -> None:
-            self.handles = [safe_open(str(s), framework="pt", device=str(device)) for s in shards]
+            self.handles = [
+                safe_open(str(s), framework="pt", device=str(device)) for s in shards
+            ]
             self.where = {k: h for h in self.handles for k in h.keys()}  # noqa: SIM118
 
         def __contains__(self, key: str) -> bool:
@@ -826,17 +839,23 @@ def _load_esmc_weights_on(
     return model.eval()
 
 
-def load_esmc_masked_lm(path: str, device: torch.device | None = None, dtype: torch.dtype = torch.bfloat16) -> nn.Module:
+def load_esmc_masked_lm(
+    path: str, device: torch.device | None = None, dtype: torch.dtype = torch.bfloat16
+) -> nn.Module:
     """The vendored ``ESMCForMaskedLM`` with the released weights of ``path`` (tower and masked-LM head, strict), eval mode."""
     from foldjet.modules.esmc.modeling import ESMCForMaskedLM
 
     model = None
     if device is not None and torch.device(device).type == "cuda":
-        model = _load_esmc_weights_on(ESMCForMaskedLM, path, torch.device(device), dtype, head=True)
+        model = _load_esmc_weights_on(
+            ESMCForMaskedLM, path, torch.device(device), dtype, head=True
+        )
         torch.cuda.empty_cache()  # the shards and the stacked copies were transient: hand their blocks back before the first fold
     if model is None:
         model = _load_esmc_weights(ESMCForMaskedLM, path, head=True)
-    model = model.to(device=device, dtype=dtype) if device is not None else model.to(dtype)
+    model = (
+        model.to(device=device, dtype=dtype) if device is not None else model.to(dtype)
+    )
     return model.eval().requires_grad_(False)
 
 
@@ -922,7 +941,9 @@ def _esmc_norm_values(path: str | Path) -> dict[str, torch.Tensor]:
     for shard in sorted(Path(path).glob("*.safetensors")):
         with safe_open(str(shard), framework="pt") as handle:
             for key in handle.keys():  # noqa: SIM118
-                if key.startswith("transformer.") and ("norm" in key or "_ln" in key or "layer_norm" in key):
+                if key.startswith("transformer.") and (
+                    "norm" in key or "_ln" in key or "layer_norm" in key
+                ):
                     legacy[key] = handle.get_tensor(key)
                     continue
                 name = wanted.get(key)
@@ -948,14 +969,19 @@ def same_esmc_weights(left: str | Path, right: str | Path) -> bool:
     from pathlib import Path
 
     def shards(path: str | Path) -> list[tuple[str, int]]:
-        return [(p.name, p.stat().st_size) for p in sorted(Path(path).glob("*.safetensors"))]
+        return [
+            (p.name, p.stat().st_size) for p in sorted(Path(path).glob("*.safetensors"))
+        ]
 
     one = shards(left)
     return bool(one) and one == shards(right)
 
 
 def load_esmc_sharing(
-    masked_lm: nn.Module, path: str | Path, device: torch.device, dtype: torch.dtype = torch.bfloat16
+    masked_lm: nn.Module,
+    path: str | Path,
+    device: torch.device,
+    dtype: torch.dtype = torch.bfloat16,
 ) -> LanguageModel:
     """The folding tower (:func:`load_esmc`) built on the weights of an already loaded masked LM (:func:`load_esmc_masked_lm`).
 

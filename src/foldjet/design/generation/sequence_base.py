@@ -22,12 +22,18 @@ import csv
 import os
 from typing import TYPE_CHECKING
 
-from foldjet.design.generation.sampler_base import BUCKET, announce_backends, round_up, sample_streams, tight_rows
+from foldjet.design.generation.sampler_base import (
+    BUCKET,
+    announce_backends,
+    round_up,
+    sample_streams,
+    tight_rows,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
-    from typing import IO
     from pathlib import Path
+    from typing import IO
 
     import numpy as np
 
@@ -45,7 +51,9 @@ __all__ = [
 ]
 
 
-def require_positive_temperature(temperature: float, *, name: str | None = None) -> None:
+def require_positive_temperature(
+    temperature: float, *, name: str | None = None
+) -> None:
     """Raise ``ValueError`` unless ``temperature > 0`` (sampling from ``softmax(logits / T)`` needs it); ``name`` prefixes the message."""
     if temperature <= 0:
         prefix = f"{name}: " if name else ""
@@ -54,23 +62,31 @@ def require_positive_temperature(temperature: float, *, name: str | None = None)
 
 
 def fasta_text(records: Iterable[tuple[str, str]]) -> str:
-    """``(header, sequence)`` records as FASTA: ``>header`` and the sequence on the next line, every line ending in ``\\n``."""
+    r"""``(header, sequence)`` records as FASTA: ``>header`` and the sequence on the next line, every line ending in ``\\n``."""
     return "".join(f">{header}\n{sequence}\n" for header, sequence in records)
 
 
-def announce_backend(model: str, parts: dict[str, str], *, detail: str, triton_detail: str | None = None) -> None:
+def announce_backend(
+    model: str, parts: dict[str, str], *, detail: str, triton_detail: str | None = None
+) -> None:
     """``<model>: backends: part=backend (<detail>; Triton: ...)`` once per command; ``parts``: engine module -> backend."""
     announce_backends(model, parts, detail=detail, triton_detail=triton_detail)
 
 
-def chain_fasta(chain_index: np.ndarray, native: str, designs: Iterable[tuple[str, str]], *, native_header: str) -> str:
+def chain_fasta(
+    chain_index: np.ndarray,
+    native: str,
+    designs: Iterable[tuple[str, str]],
+    *,
+    native_header: str,
+) -> str:
     """The FASTA of one backbone's designs, chains split by ``/`` as the originals write them.
 
     ``chain_index`` is the structure's per-residue chain number, ``native`` its own sequence (record 0, headed
     ``native_header``) and ``designs`` the ``(header, sequence)`` pairs after it. One place for the layout ProteinMPNN,
     LigandMPNN and Caliby share; each model supplies only its header text (score / energy).
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     breaks = np.flatnonzero(np.diff(chain_index)) + 1
 
@@ -81,7 +97,12 @@ def chain_fasta(chain_index: np.ndarray, native: str, designs: Iterable[tuple[st
             start = stop
         return "/".join(parts)
 
-    return fasta_text([(native_header, chained(native)), *((header, chained(sequence)) for header, sequence in designs)])
+    return fasta_text(
+        [
+            (native_header, chained(native)),
+            *((header, chained(sequence)) for header, sequence in designs),
+        ]
+    )
 
 
 class SummaryTable:
@@ -90,7 +111,9 @@ class SummaryTable:
     def __init__(self, path: Path, columns: tuple[str, ...], *, append: bool) -> None:
         fresh = not (append and path.exists() and path.stat().st_size)
         self.file = path.open("a" if append else "w", newline="")
-        self.writer = csv.DictWriter(self.file, columns, delimiter="\t", restval="", extrasaction="ignore")
+        self.writer = csv.DictWriter(
+            self.file, columns, delimiter="\t", restval="", extrasaction="ignore"
+        )
         if fresh:
             self.writer.writeheader()
         self.rows = 0
@@ -104,7 +127,7 @@ class SummaryTable:
         self.file.close()
 
 
-def run_record(  # noqa: PLR0913
+def run_record(
     *,
     model: str,
     backend: str,
@@ -147,5 +170,9 @@ def reader_workers(asked: int, *, most: int = 8) -> int:
     """``--read-workers``: 0 means half the cores this process may use, at least 2 and at most ``most``."""
     if asked:
         return asked
-    usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 4)
+    usable = (
+        len(os.sched_getaffinity(0))
+        if hasattr(os, "sched_getaffinity")
+        else (os.cpu_count() or 4)
+    )
     return min(most, max(2, usable // 2))

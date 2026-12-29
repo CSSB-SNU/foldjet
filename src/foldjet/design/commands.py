@@ -1,5 +1,4 @@
 """``foldjet design ...``. Torch and the engine load only when a command runs."""
-# ruff: noqa: PLC0415 - optional commands remain lazy
 
 from __future__ import annotations
 
@@ -80,7 +79,9 @@ def _dispatching(delegates: dict[str, click.Command]) -> type[click.Command]:
             if target is None:
                 return super().invoke(ctx)
             command, rest = target
-            sub = command.make_context(f"{self.name} {command.name}", list(rest), parent=ctx)
+            sub = command.make_context(
+                f"{self.name} {command.name}", list(rest), parent=ctx
+            )
             with sub:
                 return command.invoke(sub)
 
@@ -94,77 +95,77 @@ def _dispatching(delegates: dict[str, click.Command]) -> type[click.Command]:
     return Dispatching
 
 
-def _many_options(function):  # noqa: ANN001, ANN202
+def _many_options(function):
     """The options both commands take for a run over many backbones."""
     return shared.apply(
         function,
-            click.option(
-                "--input",
-                "inputs",
-                multiple=True,
-                help="A structure, directory or glob; repeatable. "
-                "Adds to the STRUCTURE arguments.",
-            ),
-            click.option(
-                "--list",
-                "listings",
-                multiple=True,
-                type=click.Path(exists=True, dir_okay=False, path_type=Path),
-                help="Text file, one structure path per line ('#' starts a comment).",
-            ),
-            click.option(
-                "--manifest",
-                "manifests",
-                multiple=True,
-                type=click.Path(exists=True, dir_okay=False, path_type=Path),
-                help="JSON / JSONL with one record per backbone (path, name, chains, "
-                "fixed, redesigned, omit, bias, num, temperature, orders, seed, ligand; "
-                "the official ProteinMPNN / LigandMPNN spellings are accepted).",
-            ),
-            click.option(
-                "--exact",
-                is_flag=True,
-                help="One backbone per batch: bit-for-bit the single-structure call at "
-                "the backbone's seed (slower; the default batches backbones and may "
-                "differ by bf16 near-tie flips).",
-            ),
-            click.option(
-                "--out-dir",
-                type=click.Path(file_okay=False, path_type=Path),
-                help="Write every backbone's files here (<name>.fa, summary.tsv). "
-                "Required for more than one structure.",
-            ),
-            click.option(
-                "--tables-dir",
-                type=click.Path(file_okay=False, path_type=Path),
-                help="Also write each backbone's per-position tables (<name>.npz) here.",
-            ),
-            click.option(
-                "--summary",
-                type=click.Path(dir_okay=False, path_type=Path),
-                help="The summary table (default OUT_DIR/summary.tsv).",
-            ),
-            click.option(
-                "--batch-size",
-                default=0,
-                show_default=True,
-                type=click.IntRange(min=0),
-                help="Backbones of one 64-residue length bucket run together "
-                "(0: about 256 sequences' worth).",
-            ),
-            click.option(
-                "--read-workers",
-                default=0,
-                show_default="half the usable cores, 2 to 8",
-                type=click.IntRange(min=0),
-                help="Forked helpers reading structures ahead of the card.",
-            ),
-            click.option(
-                "--skip-existing/--no-skip-existing",
-                default=False,
-                show_default=True,
-                help="Resume: leave out the backbones whose output already exists.",
-            ),
+        click.option(
+            "--input",
+            "inputs",
+            multiple=True,
+            help="A structure, directory or glob; repeatable. "
+            "Adds to the STRUCTURE arguments.",
+        ),
+        click.option(
+            "--list",
+            "listings",
+            multiple=True,
+            type=click.Path(exists=True, dir_okay=False, path_type=Path),
+            help="Text file, one structure path per line ('#' starts a comment).",
+        ),
+        click.option(
+            "--manifest",
+            "manifests",
+            multiple=True,
+            type=click.Path(exists=True, dir_okay=False, path_type=Path),
+            help="JSON / JSONL with one record per backbone (path, name, chains, "
+            "fixed, redesigned, omit, bias, num, temperature, orders, seed, ligand; "
+            "the official ProteinMPNN / LigandMPNN spellings are accepted).",
+        ),
+        click.option(
+            "--exact",
+            is_flag=True,
+            help="One backbone per batch: bit-for-bit the single-structure call at "
+            "the backbone's seed (slower; the default batches backbones and may "
+            "differ by bf16 near-tie flips).",
+        ),
+        click.option(
+            "--out-dir",
+            type=click.Path(file_okay=False, path_type=Path),
+            help="Write every backbone's files here (<name>.fa, summary.tsv). "
+            "Required for more than one structure.",
+        ),
+        click.option(
+            "--tables-dir",
+            type=click.Path(file_okay=False, path_type=Path),
+            help="Also write each backbone's per-position tables (<name>.npz) here.",
+        ),
+        click.option(
+            "--summary",
+            type=click.Path(dir_okay=False, path_type=Path),
+            help="The summary table (default OUT_DIR/summary.tsv).",
+        ),
+        click.option(
+            "--batch-size",
+            default=0,
+            show_default=True,
+            type=click.IntRange(min=0),
+            help="Backbones of one 64-residue length bucket run together "
+            "(0: about 256 sequences' worth).",
+        ),
+        click.option(
+            "--read-workers",
+            default=0,
+            show_default="half the usable cores, 2 to 8",
+            type=click.IntRange(min=0),
+            help="Forked helpers reading structures ahead of the card.",
+        ),
+        click.option(
+            "--skip-existing/--no-skip-existing",
+            default=False,
+            show_default=True,
+            help="Resume: leave out the backbones whose output already exists.",
+        ),
     )
 
 
@@ -356,8 +357,8 @@ def score_command(
     return 0
 
 
-def _caliby_sample(  # noqa: PLR0913
-    resolved: Any,  # noqa: ANN401
+def _caliby_sample(
+    resolved: Any,
     *,
     structures: tuple[Path, ...],
     inputs: tuple[str, ...],
@@ -378,12 +379,23 @@ def _caliby_sample(  # noqa: PLR0913
         raise click.UsageError(message)
     ensemble = tuple(Path(p) for p in resolved.ensemble)
     plan = caliby_run.Plan(
-        seed=resolved.seed or 0, per_backbone_seed=True, num=resolved.num, temperature=resolved.temperature,
-        sweeps=resolved.sweeps or caliby_generate.DEFAULT_SWEEPS, regularize=resolved.regularize or "lcp", chains=resolved.chains,
-        fixed=resolved.fix, redesign=resolved.redesign, fix_interface=resolved.fix_interface, omit=resolved.omit, bias=dict(resolved.bias),
+        seed=resolved.seed or 0,
+        per_backbone_seed=True,
+        num=resolved.num,
+        temperature=resolved.temperature,
+        sweeps=resolved.sweeps or caliby_generate.DEFAULT_SWEEPS,
+        regularize=resolved.regularize or "lcp",
+        chains=resolved.chains,
+        fixed=resolved.fix,
+        redesign=resolved.redesign,
+        fix_interface=resolved.fix_interface,
+        omit=resolved.omit,
+        bias=dict(resolved.bias),
         graph=resolved.graph,
     )
-    backend = "auto" if resolved.sources.get("backend") == "default" else resolved.backend
+    backend = (
+        "auto" if resolved.sources.get("backend") == "default" else resolved.backend
+    )
     paths = _backbones(structures, inputs, listings, resolved.out, manifests)
     with shared.user_errors():
         if paths is not None:
@@ -401,24 +413,51 @@ def _caliby_sample(  # noqa: PLR0913
 
         structure = read_structure(structures[0])
         members = tuple(read_structure(p) for p in ensemble)
-        model = caliby_generate.load_model(resolved.checkpoint, backend=backend, device=resolved.device, precision=resolved.precision)
+        model = caliby_generate.load_model(
+            resolved.checkpoint,
+            backend=backend,
+            device=resolved.device,
+            precision=resolved.precision,
+        )
         name = structures[0].stem
-        designs, heat, _ = caliby_run.design_one(model, structure, name, Options(), dataclasses.replace(plan, per_backbone_seed=False), members)
+        designs, heat, _ = caliby_run.design_one(
+            model,
+            structure,
+            name,
+            Options(),
+            dataclasses.replace(plan, per_backbone_seed=False),
+            members,
+        )
     if out is not None:
-        out.write_text(caliby_generate.fasta(structure, designs, name=name, temperature=heat))
+        out.write_text(
+            caliby_generate.fasta(structure, designs, name=name, temperature=heat)
+        )
     click.echo(
         json.dumps(
             {
-                "model": "caliby", "backend": model.backend, "residues": len(structure.sequence),
-                "designed_residues": int(designs[0].designed.sum()), "ensemble": len(members) + 1, "temperature": heat, "sweeps": plan.sweeps,
-                "designs": [{"sequence": d.sequence, "energy": d.energy, "sequence_recovery": d.recovery} for d in designs],
+                "model": "caliby",
+                "backend": model.backend,
+                "residues": len(structure.sequence),
+                "designed_residues": int(designs[0].designed.sum()),
+                "ensemble": len(members) + 1,
+                "temperature": heat,
+                "sweeps": plan.sweeps,
+                "designs": [
+                    {
+                        "sequence": d.sequence,
+                        "energy": d.energy,
+                        "sequence_recovery": d.recovery,
+                    }
+                    for d in designs
+                ],
             },
             indent=2,
         )
     )
     return 0
 
-def _sample_settings(function):  # noqa: ANN001, ANN202
+
+def _sample_settings(function):
     """Add the MPNN settings as options of `design sample`.
 
     The table is that of :mod:`foldjet.design.mpnn.settings`, shared with
@@ -517,13 +556,22 @@ def sample_command(
     )
     if resolved.model == "caliby":
         return _caliby_sample(
-            resolved, structures=structures, inputs=inputs, listings=listings, manifests=manifests, out=out, probs=probs,
-            read_workers=read_workers, skip_existing=skip_existing,
+            resolved,
+            structures=structures,
+            inputs=inputs,
+            listings=listings,
+            manifests=manifests,
+            out=out,
+            probs=probs,
+            read_workers=read_workers,
+            skip_existing=skip_existing,
         )
     paths = _backbones(structures, inputs, listings, out_dir, manifests)
     if paths is not None:
         if out or probs:
-            message = "--out and --probs are for one structure; use --out-dir / --tables-dir"
+            message = (
+                "--out and --probs are for one structure; use --out-dir / --tables-dir"
+            )
             raise click.UsageError(message)
         from foldjet.design.loading import warm_first_step
         from foldjet.design.mpnn import run as mpnn_run
@@ -643,44 +691,51 @@ def sample_command(
     return 0
 
 
-def _esmif1_options(function):  # noqa: ANN001, ANN202
+def _esmif1_options(function):
     """Add the options of every ``esmif1`` spelling (``design sample esmif1``, ``design score esmif1``, ``design esmif1``)."""
     return shared.apply(
         function,
-            click.argument("structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)),
-            click.option(
-                "--checkpoint",
-                required=True,
-                type=click.Path(exists=True, dir_okay=False, path_type=Path),
-                help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its licence notice is shown on load).",
-            ),
-            click.option(
-                "--chain",
-                "chains",
-                required=True,
-                multiple=True,
-                help="The chain to design / score; the other chains of the file are context. Repeat it to design several chains of the file in one run "
-                "(sampling only; the batches of all chains are pipelined on the card).",
-            ),
-            shared.num("Sequences to sample (per chain)."),
-            click.option(
-                "--batch",
-                default=256,
-                show_default=True,
-                type=click.IntRange(min=1),
-                help="Samples of one chain per decoding batch: --num above it runs as several batches, each enqueued behind the one before "
-                "(a sample is a function of the seed and its index, whatever the batching).",
-            ),
-            click.option("--temperature", default=1.0, show_default=True, type=click.FloatRange(min=0, min_open=True)),
-            click.option(
-                "--sequence",
-                "sequences",
-                multiple=True,
-                help="Score this sequence (one letter per residue of CHAIN); repeatable. Required by `score`, refused by `sample`.",
-            ),
-            shared.seed(),
-            shared.precision(),
-            shared.device(),
+        click.argument(
+            "structure", type=click.Path(exists=True, dir_okay=False, path_type=Path)
+        ),
+        click.option(
+            "--checkpoint",
+            required=True,
+            type=click.Path(exists=True, dir_okay=False, path_type=Path),
+            help="Released esm_if1_gvp4_t16_142M_UR50.pt (Meta; download it yourself, its licence notice is shown on load).",
+        ),
+        click.option(
+            "--chain",
+            "chains",
+            required=True,
+            multiple=True,
+            help="The chain to design / score; the other chains of the file are context. Repeat it to design several chains of the file in one run "
+            "(sampling only; the batches of all chains are pipelined on the card).",
+        ),
+        shared.num("Sequences to sample (per chain)."),
+        click.option(
+            "--batch",
+            default=256,
+            show_default=True,
+            type=click.IntRange(min=1),
+            help="Samples of one chain per decoding batch: --num above it runs as several batches, each enqueued behind the one before "
+            "(a sample is a function of the seed and its index, whatever the batching).",
+        ),
+        click.option(
+            "--temperature",
+            default=1.0,
+            show_default=True,
+            type=click.FloatRange(min=0, min_open=True),
+        ),
+        click.option(
+            "--sequence",
+            "sequences",
+            multiple=True,
+            help="Score this sequence (one letter per residue of CHAIN); repeatable. Required by `score`, refused by `sample`.",
+        ),
+        shared.seed(),
+        shared.precision(),
+        shared.device(),
     )
 
 
@@ -712,26 +767,46 @@ def _esmif1(
 
     from foldjet.design.prefetch import prefetch
 
-    prefetch(checkpoint)  # the checkpoint is read into the page cache while torch / CUDA start up (the load then maps warm pages)
+    prefetch(
+        checkpoint
+    )  # the checkpoint is read into the page cache while torch / CUDA start up (the load then maps warm pages)
 
     from foldjet.design import esmif1
 
     with shared.user_errors(*shared.RUN_ERRORS, KeyError):
         model = esmif1.load_model(checkpoint, device=device)
         every = esmif1.read_chains(structure)
-        backbones = [esmif1.backbone_of(every, chain, structure.stem) for chain in chains]
+        backbones = [
+            esmif1.backbone_of(every, chain, structure.stem) for chain in chains
+        ]
         if scoring:
             rows = [
                 [
-                    {"sequence": s, "ll_fullseq": r.ll_fullseq, "ll_withcoord": r.ll_withcoord}
-                    for s, r in zip(sequences, esmif1.score(model, backbones[0], list(sequences), precision=precision), strict=True)
+                    {
+                        "sequence": s,
+                        "ll_fullseq": r.ll_fullseq,
+                        "ll_withcoord": r.ll_withcoord,
+                    }
+                    for s, r in zip(
+                        sequences,
+                        esmif1.score(
+                            model, backbones[0], list(sequences), precision=precision
+                        ),
+                        strict=True,
+                    )
                 ]
             ]
         else:
             sampler = esmif1.Sampler(model, precision=precision)
             # every batch of every chain is one call, enqueued behind the one before while its designs are built; sample index = position in the chain's run
             calls = [
-                {"backbones": [backbone], "num": min(batch, num - first), "first": first, "temperature": temperature, "seed": seed}
+                {
+                    "backbones": [backbone],
+                    "num": min(batch, num - first),
+                    "first": first,
+                    "temperature": temperature,
+                    "seed": seed,
+                }
                 for backbone in backbones
                 for first in range(0, num, batch)
             ]
@@ -740,15 +815,31 @@ def _esmif1(
             for _ in backbones:
                 designs = [d for _ in range(0, num, batch) for d in next(results)[0]]
                 rows.append(
-                    [{"sequence": d.sequence, "negative_log_likelihood": d.negative_log_likelihood, "sequence_recovery": d.recovery} for d in designs]
+                    [
+                        {
+                            "sequence": d.sequence,
+                            "negative_log_likelihood": d.negative_log_likelihood,
+                            "sequence_recovery": d.recovery,
+                        }
+                        for d in designs
+                    ]
                 )
-    chain_rows = [{"chain": c, "residues": b.target_length, "results": r} for c, b, r in zip(chains, backbones, rows, strict=True)]
-    document = {"model": "esm_if1_gvp4_t16_142M_UR50", **chain_rows[0]} if len(chains) == 1 else {"model": "esm_if1_gvp4_t16_142M_UR50", "chains": chain_rows}
+    chain_rows = [
+        {"chain": c, "residues": b.target_length, "results": r}
+        for c, b, r in zip(chains, backbones, rows, strict=True)
+    ]
+    document = (
+        {"model": "esm_if1_gvp4_t16_142M_UR50", **chain_rows[0]}
+        if len(chains) == 1
+        else {"model": "esm_if1_gvp4_t16_142M_UR50", "chains": chain_rows}
+    )
     click.echo(json.dumps(document, indent=2))
     return 0
 
 
-@click.command("esmif1", short_help="ESM-IF1 inverse folding: sequences for a chain's backbone.")
+@click.command(
+    "esmif1", short_help="ESM-IF1 inverse folding: sequences for a chain's backbone."
+)
 @_esmif1_options
 def esmif1_sample_command(**options: Any) -> int:
     """``design sample esmif1 STRUCTURE --checkpoint W --chain A [--num N]``: design sequences for a backbone.
@@ -759,7 +850,9 @@ def esmif1_sample_command(**options: Any) -> int:
     return _esmif1(mode="sample", **options)
 
 
-@click.command("esmif1", short_help="ESM-IF1 likelihoods of given sequences on a backbone.")
+@click.command(
+    "esmif1", short_help="ESM-IF1 likelihoods of given sequences on a backbone."
+)
 @_esmif1_options
 def esmif1_score_command(**options: Any) -> int:
     """``design score esmif1 STRUCTURE --checkpoint W --chain A --sequence S``: the likelihood of sequences on a backbone.
@@ -781,7 +874,17 @@ def esmif1_command(**options: Any) -> int:
     "--model",
     default="flow",
     show_default=True,
-    type=click.Choice(["flow", "autoencoder", "boltzgen", "pxdesign", "apnovo", "proteinmpnn", "ligandmpnn"]),
+    type=click.Choice(
+        [
+            "flow",
+            "autoencoder",
+            "boltzgen",
+            "pxdesign",
+            "apnovo",
+            "proteinmpnn",
+            "ligandmpnn",
+        ]
+    ),
     help="Which model to train: RFD4-Proteina's flow model or autoencoder, BoltzGen, ProteinMPNN / LigandMPNN "
     "(--data: the cache of `mpnn-prepare`; --init: a released .pt or a checkpoint; hyper-parameters through --set), or PXDesign-d "
     "(--data: a set built by `foldjet design pxdesign-smoke-data`), or AlphaProtein Novo "
@@ -890,7 +993,7 @@ def esmif1_command(**options: Any) -> int:
     metavar="KEY=VALUE",
     help="Further rfd4-train override; repeatable.",
 )
-def train_command(  # noqa: PLR0913
+def train_command(
     *,
     gpus: int,
     nodes: int,
@@ -915,9 +1018,24 @@ def train_command(  # noqa: PLR0913
     from foldjet.design.training import cli as training_cli
 
     request = training_cli.Request(
-        model=model, out=out, seed=seed, graph=graph, overrides=overrides, data=data, weights=weights, init=init,
-        steps=steps, gpus=gpus, nodes=nodes, engine=engine, dtype=dtype, smoke_data=smoke_data,
-        accept_terms=accept_terms, boltzgen_config=boltzgen_config, experiment=experiment, recipe=recipe,
+        model=model,
+        out=out,
+        seed=seed,
+        graph=graph,
+        overrides=overrides,
+        data=data,
+        weights=weights,
+        init=init,
+        steps=steps,
+        gpus=gpus,
+        nodes=nodes,
+        engine=engine,
+        dtype=dtype,
+        smoke_data=smoke_data,
+        accept_terms=accept_terms,
+        boltzgen_config=boltzgen_config,
+        experiment=experiment,
+        recipe=recipe,
     )
     with shared.user_errors(*shared.BUILD_ERRORS):
         return training_cli.run(request)
@@ -927,7 +1045,12 @@ def train_command(  # noqa: PLR0913
     "apnovo-train-data",
     help="Write protein structures (.cif / .cif.gz) as atom37 .npz shards for `design train --model apnovo --data DIR`.",
 )
-@click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument(
+    "cif",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
 @shared.out_dir(required=True)
 def apnovo_train_data_command(cif: tuple[Path, ...], out: Path) -> int:
     """``foldjet design apnovo-train-data a.cif b.cif --out DIR``."""
@@ -943,27 +1066,50 @@ def apnovo_train_data_command(cif: tuple[Path, ...], out: Path) -> int:
     "pxdesign-build-data",
     help="Featurize PDB complexes (a directory of .cif / .cif.gz) into PXDesign training shards.",
 )
-@click.argument("cif_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
+@click.argument(
+    "cif_dir", type=click.Path(exists=True, file_okay=False, path_type=Path)
+)
 @shared.out_dir(required=True)
-@click.option("--count", default=200, show_default=True, type=int, help="Entries to try (first by name).")
+@click.option(
+    "--count",
+    default=200,
+    show_default=True,
+    type=int,
+    help="Entries to try (first by name).",
+)
 @click.option("--crop", default=640, show_default=True, type=int)
 @shared.seed()
 @click.option("--workers", default=12, show_default=True, type=int)
-def pxdesign_build_data_command(cif_dir: Path, out: Path, count: int, crop: int, seed: int, workers: int) -> int:
+def pxdesign_build_data_command(
+    cif_dir: Path, out: Path, count: int, crop: int, seed: int, workers: int
+) -> int:
     """``foldjet design pxdesign-build-data ~/data/cif_raw --out SHARDS --count 200``."""
     with shared.user_errors(*shared.BUILD_ERRORS):
         from foldjet.design.pxdesign import data as pxdesign_data
 
-        names = pxdesign_data.build_real(pxdesign_data.plain_cifs(cif_dir, count, out, seed), out, seed=seed, crop=crop, workers=workers)
+        names = pxdesign_data.build_real(
+            pxdesign_data.plain_cifs(cif_dir, count, out, seed),
+            out,
+            seed=seed,
+            crop=crop,
+            workers=workers,
+        )
     click.echo(f"{len(names)} shards under {out}")
     return 0
+
 
 @design.command(
     "pxdesign-smoke-data",
     help="Build a few-complex PXDesign training set (upstream's featurizer) for smoke runs and timing.",
 )
 @click.argument("cif", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-@click.option("--pair", "pairs", multiple=True, required=True, help="TARGET:BINDER[:CROP] chains of CIF; repeatable.")
+@click.option(
+    "--pair",
+    "pairs",
+    multiple=True,
+    required=True,
+    help="TARGET:BINDER[:CROP] chains of CIF; repeatable.",
+)
 @shared.out_dir(required=True)
 def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) -> int:
     """``foldjet design pxdesign-smoke-data 5o45.cif --pair A:B:1-116 --out DIR``."""
@@ -980,7 +1126,12 @@ def pxdesign_smoke_data_command(cif: Path, pairs: tuple[str, ...], out: Path) ->
     "train-smoke-data",
     help="Build a few-structure BoltzGen training set (upstream's parser) for smoke runs and timing.",
 )
-@click.argument("cif", nargs=-1, required=True, type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument(
+    "cif",
+    nargs=-1,
+    required=True,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
 @shared.out_dir(required=True)
 @click.option(
     "--mols-zip",
@@ -998,7 +1149,9 @@ def train_smoke_data_command(cif: tuple[Path, ...], out: Path, mols_zip: Path) -
     return 0
 
 
-def _read_rfd4_checkpoint_ahead(model: str, weights: Path | None, arguments: tuple[str, ...]) -> None:
+def _read_rfd4_checkpoint_ahead(
+    model: str, weights: Path | None, arguments: tuple[str, ...]
+) -> None:
     """Start reading the native RFD4 checkpoint: it needs neither Python nor the GPU, so it runs behind the imports that follow."""
     if model == "rfd4" and weights is not None and not arguments:
         from foldjet.design.prefetch import prefetch
@@ -1047,7 +1200,7 @@ def _sequence_stage(settings: dict | None) -> object | None:
 
 def _mpnn_stage(
     model: str,
-    wanted: bool,  # noqa: FBT001
+    wanted: bool,
     config: Path | None,
     out: Path | None,
     seed: int,
@@ -1096,7 +1249,7 @@ def _mpnn_stage(
         )
         if resolved.out is None:
             if out is None:
-                raise mpnn_settings.SettingsError(  # noqa: TRY301
+                raise mpnn_settings.SettingsError(
                     ["--mpnn needs --out (or --mpnn-out DIR) for the sequences"]
                 )
             resolved = dataclasses.replace(resolved, out=out / "sequences")
@@ -1115,7 +1268,7 @@ def _mpnn_given() -> bool:
     return bool(mpnn_settings.given(fused=True))
 
 
-def _mpnn_settings(function):  # noqa: ANN001, ANN202
+def _mpnn_settings(function):
     """Add the MPNN settings as ``--mpnn-*`` options of `design generate`.
 
     The table is the one `design sample` shares.
@@ -1138,7 +1291,9 @@ def _mpnn_settings(function):  # noqa: ANN001, ANN202
     help="rfd4: an rfd4-proteina input YAML.",
 )
 @shared.weights_dir("rfd4: downloaded nvidia/RFD4-Proteina directory.")
-@shared.out_dir(help="rfd4: output directory. Designs already there are not generated again.")
+@shared.out_dir(
+    help="rfd4: output directory. Designs already there are not generated again."
+)
 @shared.num("rfd4: designs per entry of --spec.")
 @shared.seed()
 @shared.deterministic(
@@ -1273,8 +1428,16 @@ def generate_command(
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
 
     # Native generation path (--spec/--weights/--out, no passthrough arguments)
-    native = model in generation.NATIVE_MODELS and not arguments and (stage is None or _calpha_stage(model, stage))
-    if model in generation.NOT_NATIVE and not arguments and (spec_file is not None or weights is not None):
+    native = (
+        model in generation.NATIVE_MODELS
+        and not arguments
+        and (stage is None or _calpha_stage(model, stage))
+    )
+    if (
+        model in generation.NOT_NATIVE
+        and not arguments
+        and (spec_file is not None or weights is not None)
+    ):
         msg = (
             f"{model} has no native generation path: {generation.NOT_NATIVE[model]}. "
             f"Use: foldjet design generate {model} -- <its own command line>"
@@ -1291,7 +1454,9 @@ def generate_command(
                 seed=seed,
             )
             native_stage = _sequence_stage(stage)
-            paths = generation.run_native_generation(task, device="cuda", stage=native_stage)
+            paths = generation.run_native_generation(
+                task, device="cuda", stage=native_stage
+            )
             if native_stage is not None:
                 click.echo(f"sequences: {json.dumps(native_stage.report())}", err=True)
         click.echo(f"native {model}: wrote {len(paths)} CIF(s) to {out}", err=True)
@@ -1367,23 +1532,47 @@ def generate_command(
     return generation.leave(0)
 
 
-@design.command("esm3", hidden=True, short_help="ESM3-open masked decoding (sequence, structure, SS8, SASA, function).")
+@design.command(
+    "esm3",
+    hidden=True,
+    short_help="ESM3-open masked decoding (sequence, structure, SS8, SASA, function).",
+)
 @shared.weights_dir(
-    "The directory you downloaded biohub/esm3-sm-open-v1 into (data/weights/*.pth). FoldJet ships no weights.", required=True
+    "The directory you downloaded biohub/esm3-sm-open-v1 into (data/weights/*.pth). FoldJet ships no weights.",
+    required=True,
 )
 @shared.out_dir(required=True)
 @click.option(
     "--generate",
     "generate_tracks",
     multiple=True,
-    type=click.Choice(["sequence", "structure", "secondary_structure", "sasa", "function"]),
+    type=click.Choice(
+        ["sequence", "structure", "secondary_structure", "sasa", "function"]
+    ),
     help="Track to decode, in order; repeatable. Default: sequence when --structure is given, else sequence then structure.",
 )
-@click.option("--structure", type=click.Path(exists=True, dir_okay=False, path_type=Path), help="A PDB / mmCIF backbone to condition on (first chain, or --chain).")
-@click.option("--chain", help="Chain(s) of --structure: A, A,B (a complex, in that order) or all. Default: the first chain.")
-@click.option("--sequence", help="Sequence prompt, `_` for a position to decode (e.g. MK____LL).")
-@click.option("--length", type=click.IntRange(min=1), help="Residues, when neither --structure nor --sequence says.")
-@click.option("--secondary-structure", "secondary_structure", help="Secondary-structure prompt, 8-class GHITEBSC, `_` free.")
+@click.option(
+    "--structure",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="A PDB / mmCIF backbone to condition on (first chain, or --chain).",
+)
+@click.option(
+    "--chain",
+    help="Chain(s) of --structure: A, A,B (a complex, in that order) or all. Default: the first chain.",
+)
+@click.option(
+    "--sequence", help="Sequence prompt, `_` for a position to decode (e.g. MK____LL)."
+)
+@click.option(
+    "--length",
+    type=click.IntRange(min=1),
+    help="Residues, when neither --structure nor --sequence says.",
+)
+@click.option(
+    "--secondary-structure",
+    "secondary_structure",
+    help="Secondary-structure prompt, 8-class GHITEBSC, `_` free.",
+)
 @click.option("--sasa", help="SASA prompt, comma-separated A^2 values, `_` free.")
 @click.option(
     "--annotation",
@@ -1392,13 +1581,43 @@ def generate_command(
     help="Function / residue annotation of the prompt, START-END=LABEL (1-based, inclusive): an InterPro id (12-60=IPR000719), "
     "a function keyword (5-20=kinase) or a residue annotation (7=active site). Repeatable.",
 )
-@click.option("--format", "structure_format", default="pdb", show_default=True, type=click.Choice(["pdb", "cif", "both"]), help="Structure files to write.")
+@click.option(
+    "--format",
+    "structure_format",
+    default="pdb",
+    show_default=True,
+    type=click.Choice(["pdb", "cif", "both"]),
+    help="Structure files to write.",
+)
 @shared.num("Designs.")
-@click.option("--steps", default=20, show_default=True, type=click.IntRange(min=1), help="Decoding steps per track.")
-@click.option("--strategy", default="random", show_default=True, type=click.Choice(["random", "entropy"]))
-@click.option("--schedule", default="cosine", show_default=True, type=click.Choice(["cosine", "linear"]))
-@click.option("--temperature", default=1.0, show_default=True, type=float, help="0: greedy.")
-@click.option("--anneal/--no-anneal", default=True, show_default=True, help="Temperature annealing over the steps.")
+@click.option(
+    "--steps",
+    default=20,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Decoding steps per track.",
+)
+@click.option(
+    "--strategy",
+    default="random",
+    show_default=True,
+    type=click.Choice(["random", "entropy"]),
+)
+@click.option(
+    "--schedule",
+    default="cosine",
+    show_default=True,
+    type=click.Choice(["cosine", "linear"]),
+)
+@click.option(
+    "--temperature", default=1.0, show_default=True, type=float, help="0: greedy."
+)
+@click.option(
+    "--anneal/--no-anneal",
+    default=True,
+    show_default=True,
+    help="Temperature annealing over the steps.",
+)
 @click.option("--top-p", default=1.0, show_default=True, type=float)
 @click.option(
     "--condition-on",
@@ -1449,7 +1668,7 @@ def esm3_command(
     graph: bool,
     acknowledged: bool,
 ) -> int:
-    """Generate sequence / structure / secondary-structure / SASA tracks with ESM3 (open small).
+    r"""Generate sequence / structure / secondary-structure / SASA tracks with ESM3 (open small).
 
     \b
     Structure-conditioned sequence design:
@@ -1468,7 +1687,9 @@ def esm3_command(
     from foldjet.design.esm3 import run as esm3_run
     from foldjet.design.esm3.functions import parse_annotation
 
-    tracks = generate_tracks or (("sequence",) if structure is not None else ("sequence", "structure"))
+    tracks = generate_tracks or (
+        ("sequence",) if structure is not None else ("sequence", "structure")
+    )
     request = esm3_run.Request(
         weights=weights,
         out=out,
@@ -1610,7 +1831,9 @@ def mpnn_train_command(
         from foldjet.design.mpnn import train as mpnn_train
 
         neighbors, noise = mpnn_train.model_defaults(str(options["model"]))
-        options["neighbors"] = neighbors if options["neighbors"] is None else options["neighbors"]
+        options["neighbors"] = (
+            neighbors if options["neighbors"] is None else options["neighbors"]
+        )
         options["noise"] = noise if options["noise"] is None else options["noise"]
 
         config = mpnn_train.TrainConfig(
@@ -1732,7 +1955,9 @@ def binder_command(
     help="The target: a PDB/mmCIF (bindcraft, ef2inv) or a Boltz yaml (boltzdesign1). "
     "Given, the command RUNS designs; without it the procedure is printed.",
 )
-@click.option("--chain", default="A", show_default=True, help="Target chain (bindcraft, ef2inv).")
+@click.option(
+    "--chain", default="A", show_default=True, help="Target chain (bindcraft, ef2inv)."
+)
 @click.option(
     "--weights",
     multiple=True,
@@ -1798,7 +2023,9 @@ def binder_command(
     hidden=True,
     help="With --mpnn: also hand over the trajectories the filters rejected (upstream does not); for smoke tests of a model whose filters pass nothing at a small budget.",
 )
-@shared.deterministic("torch deterministic algorithms + the cuBLAS workspace setting for the run.")
+@shared.deterministic(
+    "torch deterministic algorithms + the cuBLAS workspace setting for the run."
+)
 def hallucinate_command(
     *,
     deterministic: bool | None,
@@ -1863,14 +2090,32 @@ def hallucinate_command(
     if deterministic is None:
         deterministic = _DETERMINISTIC_BY_DEFAULT.get(model, False)
     options = runner.Options(
-        model=model, binder_length=binder_length, seed=seed, target=target, chain=chain,
-        weights=weights, esmc=esmc, ccd=ccd, out=out, settings=settings, hotspots=hotspots,
-        lanes=lanes, length_bucket=length_bucket, mpnn_weights=mpnn_weights,
-        validation_weights=validation_weights, num_designs=num_designs, graph=graph,
-        recycles=recycles, deterministic=deterministic, mpnn=stage, mpnn_rejected=mpnn_rejected,
+        model=model,
+        binder_length=binder_length,
+        seed=seed,
+        target=target,
+        chain=chain,
+        weights=weights,
+        esmc=esmc,
+        ccd=ccd,
+        out=out,
+        settings=settings,
+        hotspots=hotspots,
+        lanes=lanes,
+        length_bucket=length_bucket,
+        mpnn_weights=mpnn_weights,
+        validation_weights=validation_weights,
+        num_designs=num_designs,
+        graph=graph,
+        recycles=recycles,
+        deterministic=deterministic,
+        mpnn=stage,
+        mpnn_rejected=mpnn_rejected,
         extra=extras(**_mpnn),
     )
-    if (target is not None or runs_without_target(model, options.extra, out)) and not dry_run:
+    if (
+        target is not None or runs_without_target(model, options.extra, out)
+    ) and not dry_run:
         return runner.run(options)
     return runner.describe(options, as_json=as_json)
 
@@ -1880,13 +2125,13 @@ def _apnovo_generate(
     weights: Path | None,
     out: Path | None,
     seed: int,
-    accepted: bool,  # noqa: FBT001
+    accepted: bool,
     arguments: tuple[str, ...],
     stage: dict | None = None,
 ) -> int:
     """``generate apnovo --spec MANIFEST --weights DIR --out DIR --accept-terms`` [-- --batch N --steps N --ccd components.cif.gz --noise auto|ahead|single]: AlphaProtein Novo natively (terms shown, flag required)."""
-    from foldjet.design import terms  # noqa: PLC0415
-    from foldjet.design.apnovo import features, generate  # noqa: PLC0415
+    from foldjet.design import terms
+    from foldjet.design.apnovo import features, generate
 
     if manifest is None or weights is None or out is None:
         message = "apnovo needs --spec (the manifest), --weights (the directory holding your generator.bin.zst) and --out"
@@ -1895,11 +2140,15 @@ def _apnovo_generate(
     it = iter(arguments)
     for key in it:
         if key not in options:
-            raise click.UsageError(f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz], --noise auto|ahead|single)")
+            raise click.UsageError(
+                f"apnovo: unknown argument {key} (known: --batch N, --steps N, --ccd components.cif[.gz], --noise auto|ahead|single)"
+            )
         options[key] = next(it) if key in ("--ccd", "--noise") else int(next(it))
     if options["--noise"] not in ("auto", "ahead", "single"):
         raise click.UsageError("apnovo: --noise is auto, ahead or single")
-    with shared.user_errors(terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError):
+    with shared.user_errors(
+        terms.TermsNotAccepted, features.NotPorted, FileNotFoundError, ValueError
+    ):
         return generate.run(
             manifest=manifest,
             weights=weights,
@@ -1916,5 +2165,14 @@ def _apnovo_generate(
 
 # The models whose own command line a capability verb dispatches to (`design generate esm3 ...`,
 # `design sample esmif1 ...`, `design score esmif1 ...`); their older top-level spellings stay, hidden.
-for _verb, _delegates in (("generate", _GENERATE_MODELS), ("sample", _SAMPLE_MODELS), ("score", _SCORE_MODELS)):
-    _delegates.update({model: globals()[command] for model, command in registry.dispatch_commands(_verb).items()})
+for _verb, _delegates in (
+    ("generate", _GENERATE_MODELS),
+    ("sample", _SAMPLE_MODELS),
+    ("score", _SCORE_MODELS),
+):
+    _delegates.update(
+        {
+            model: globals()[command]
+            for model, command in registry.dispatch_commands(_verb).items()
+        }
+    )

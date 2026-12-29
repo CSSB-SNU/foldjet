@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import os
 import weakref
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -165,7 +164,7 @@ def _place(
     """Hang ``source`` on ``block`` at the dotted parameter path ``name``."""
     owner, _, leaf = name.rpartition(".")
     holder = block.get_submodule(owner) if owner else block
-    target = holder._parameters[leaf]  # noqa: SLF001
+    target = holder._parameters[leaf]
     if source.shape != target.shape:
         msg = (
             f"{where} -> {name}: upstream's {tuple(source.shape)} against the "
@@ -173,9 +172,9 @@ def _place(
         )
         raise ValueError(msg)
     if as_parameter:
-        holder._parameters[leaf] = source  # noqa: SLF001
+        holder._parameters[leaf] = source
         return
-    del holder._parameters[leaf]  # noqa: SLF001
+    del holder._parameters[leaf]
     setattr(holder, leaf, source)
 
 
@@ -380,15 +379,18 @@ TIGHT = 8
 
 def tight_extent_on() -> bool:
     """Whether a connector whose kernels take a finer row extent than the bucket (:func:`tight_rows`) runs at it (config ``design.tight_extent``, default on)."""
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     return bool(get_config().design.tight_extent)
 
 
-def tight_rows(length: int, *, tight: bool = True, multiple: int = BUCKET, quantum: int = TIGHT) -> int:
+def tight_rows(
+    length: int, *, tight: bool = True, multiple: int = BUCKET, quantum: int = TIGHT
+) -> int:
     """The rows a step runs at for ``length`` real rows: the next multiple of ``quantum`` (never past the bucket's ``multiple``), or the
     whole bucket when ``tight`` is off (a model's ``tight_extent`` spec key). The rows past ``length`` are masked in every operation, so
-    the valid positions do not depend on where the extent ends."""
+    the valid positions do not depend on where the extent ends.
+    """
     return round_up(length, quantum) if tight else round_up(length, multiple)
 
 
@@ -420,20 +422,24 @@ def af2_extent(bucket: int = BUCKET) -> int:
     """The multiple an AlphaFold 2 design (ColabDesign / BindCraft / BindCraft2: one trunk) pads its complex to: :data:`FINE_BUCKET` rows instead of the default
     64 bucket on an H100 (``design.tight_extent``, default on), else ``bucket`` -- or :func:`fine_bucket`'s answer where the engine's own switch is set. The padding
     is masked in every operation (the valid positions do not depend on where the extent ends); the engine's granule-16 triangle attention and its copy-free
-    row-padded triangle multiplication (:func:`af2_fine_kernels`) serve the extent, so a 197-residue complex runs 208 rows, not 256."""
+    row-padded triangle multiplication (:func:`af2_fine_kernels`) serve the extent, so a 197-residue complex runs 208 rows, not 256.
+    """
     if bucket == BUCKET and tight_extent_on() and _hopper():
         return FINE_BUCKET
     return fine_bucket(bucket)
 
 
 @contextlib.contextmanager
-def af2_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
+def af2_fine_kernels(bucket: int = BUCKET):
     """For the duration: the engine's granule-16 triangle attention is on when :func:`af2_extent` runs the 16-row extent (``bucket`` the design bucket), so a graph
-    captured inside runs it; nothing changes for any other bucket, card, or with ``design.tight_extent`` off."""
+    captured inside runs it; nothing changes for any other bucket, card, or with ``design.tight_extent`` off.
+    """
     if af2_extent(bucket) != FINE_BUCKET or bucket != BUCKET:
         yield
         return
-    from foldjet_engine.kernels.triangle_attention.cuda import h100_up64  # noqa: PLC0415
+    from foldjet_engine.kernels.triangle_attention.cuda import (
+        h100_up64,
+    )
 
     with h100_up64.fine_granule():
         yield
@@ -442,31 +448,40 @@ def af2_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
 def boltz_extent(bucket: int = BUCKET) -> int:
     """The multiple a Boltz-family distogram design (Mosaic) pads its complex to: :data:`FINE_BUCKET` rows instead of the 64 bucket on an H100 (``design.tight_extent``,
     default on), else ``bucket``. Same rule as :func:`af2_extent`; the engine's granule-16 triangle attention and its copy-free row-padded D128 triangle
-    multiplication (:func:`boltz_fine_kernels`) serve it. The rows past the length are masked in every operation."""
+    multiplication (:func:`boltz_fine_kernels`) serve it. The rows past the length are masked in every operation.
+    """
     return af2_extent(bucket)
 
 
 @contextlib.contextmanager
-def boltz_fine_kernels(bucket: int = BUCKET):  # noqa: ANN201
+def boltz_fine_kernels(bucket: int = BUCKET):
     """For the duration: the engine's granule-16 triangle attention (its LSE / delta padding rows pre-filled once per capture) and its D128 row-padded training triangle multiplication are on when :func:`boltz_extent` runs the
-    16-row extent, so a graph captured inside runs them; nothing changes for any other bucket, card, or with ``design.tight_extent`` off."""
+    16-row extent, so a graph captured inside runs them; nothing changes for any other bucket, card, or with ``design.tight_extent`` off.
+    """
     if boltz_extent(bucket) != FINE_BUCKET or bucket != BUCKET:
         yield
         return
-    from foldjet_engine import _switches  # noqa: PLC0415
-    from foldjet_engine.kernels.integrations import trimul_h100  # noqa: PLC0415
-    from foldjet_engine.kernels.triangle_attention.cuda import h100_up64  # noqa: PLC0415
+    from foldjet_engine import _switches
+    from foldjet_engine.kernels.integrations import trimul_h100
+    from foldjet_engine.kernels.triangle_attention.cuda import (
+        h100_up64,
+    )
 
     # KVSPLIT: the key-side backward runs the last key tile as a masked 128-key task and cuts the last partial wave into one-row tasks (bit-identical dK / dV; the engine default stays off)
     # NOFILL: the granule-16 attention takes its LSE / delta padding rows from chunks filled once per capture (no fill launch per call; bit-identical)
-    with h100_up64.fine_granule(), trimul_h100.rowpad_d128_scope(), _switches.override(FJE_TRIATTN_NOFILL="1", FJE_TRIATTN_KVSPLIT="1"):
+    with (
+        h100_up64.fine_granule(),
+        trimul_h100.rowpad_d128_scope(),
+        _switches.override(FJE_TRIATTN_NOFILL="1", FJE_TRIATTN_KVSPLIT="1"),
+    ):
         yield
 
 
 def fine_bucket(bucket: int = BUCKET) -> int:
     """The multiple a call's tokens are padded to: :data:`FINE_BUCKET` when the engine's granule-16 triangle attention is switched on
     (``FJE_TRIATTN_FINE=1``) and the design bucket is the default 64, else ``bucket`` itself. The rows past the length are masked in every
-    operation, so the valid positions do not depend on where the extent ends."""
+    operation, so the valid positions do not depend on where the extent ends.
+    """
     if bucket == BUCKET and engine_switch(FINE_ENV, "0") == "1" and tight_extent_on():
         return FINE_BUCKET
     return bucket
@@ -529,7 +544,6 @@ def _capturing() -> bool:
     return torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
 
 
-
 def _note(bad: torch.Tensor) -> None:
     """OR ``bad`` (a device scalar) into the pending flag: no host synchronisation."""
     held = _BAD.get(bad.device)
@@ -563,7 +577,9 @@ def residue_mask(pair_mask: torch.Tensor, *, defer: bool = False) -> torch.Tenso
     # the check is a host synchronisation: not inside a CUDA graph capture (the shapes were checked on the eager calls before it)
     # one check per tensor (a recycling loop hands the same pair mask to every block of every pass)
     seen = _CHECKED_MASKS.get(id(pair_mask))
-    verified = seen is not None and seen[0]() is pair_mask and seen[1] == pair_mask._version
+    verified = (
+        seen is not None and seen[0]() is pair_mask and seen[1] == pair_mask._version
+    )
     if not verified and not _capturing():
         if not torch.equal(outer, pair_mask > 0):
             msg = (
@@ -724,10 +740,12 @@ def on_first_use(cls: type, enter: Connecting) -> Iterator[list[dict[str, int]]]
     seen: dict[int, tuple[contextlib.ExitStack, int]] = {}
     held = contextlib.ExitStack()
 
-    def connect_model(model) -> None:  # noqa: ANN001
+    def connect_model(model) -> None:
         old = seen.get(id(model))
         if old is not None:
-            old[0].close()  # the old connection off first, then the new one over the weights now in the model
+            old[
+                0
+            ].close()  # the old connection off first, then the new one over the weights now in the model
         own = contextlib.ExitStack()
         held.enter_context(own)
         moved = own.enter_context(enter(model))
@@ -738,15 +756,15 @@ def on_first_use(cls: type, enter: Connecting) -> Iterator[list[dict[str, int]]]
             seen[id(model)] = (own, len(moves))
             moves.append(moved)
 
-    def ensure(model) -> None:  # noqa: ANN001
+    def ensure(model) -> None:
         if id(model) not in seen:
             connect_model(model)
 
-    def forward(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+    def forward(self, *args, **kwargs):
         ensure(self)
         return inner(self, *args, **kwargs)
 
-    def load_checkpoint_weights(self, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+    def load_checkpoint_weights(self, *args, **kwargs):
         # a checkpoint switch (a design run's second checkpoint) writes new weights into the parameters the connection
         # tied, but the engine's split copies (packed projections) and the graphs captured over them keep the old ones:
         # a connected model must be connected again over the new weights

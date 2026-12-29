@@ -561,7 +561,7 @@ def residues_of(struc: Structure) -> Residues:
 
 def smiles_atoms(smiles: str, res_name: str) -> list[tuple[str, str]]:
     """Return (name, element) of each heavy atom: element plus a count (C1, C2, O1)."""
-    from rdkit import Chem  # noqa: PLC0415 - RDKit loads with the first SMILES ligand
+    from rdkit import Chem
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:

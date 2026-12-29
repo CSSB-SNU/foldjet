@@ -44,7 +44,9 @@ def project_simplex(values: Tensor) -> Tensor:
     """
     ordered = torch.sort(values, dim=-1, descending=True).values
     cumulative = torch.cumsum(ordered, dim=-1) - 1
-    rank = torch.arange(1, values.shape[-1] + 1, device=values.device, dtype=values.dtype)
+    rank = torch.arange(
+        1, values.shape[-1] + 1, device=values.device, dtype=values.dtype
+    )
     rho = (ordered - cumulative / rank > 0).sum(-1, keepdim=True)
     theta = cumulative.gather(-1, rho - 1) / rho.to(values.dtype)
     return torch.clamp(values - theta, min=0)

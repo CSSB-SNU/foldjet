@@ -310,7 +310,7 @@ def test_dgram_cce_is_small_for_the_true_distogram_and_picks_ca_for_glycine():
     gen = torch.Generator().manual_seed(1)
     pos, mask = backbone(20, gen)
     aatype = torch.zeros(20, dtype=torch.long)  # alanine: CB
-    beta, w = supervised.pseudo_beta(aatype, pos, mask)
+    beta, _w = supervised.pseudo_beta(aatype, pos, mask)
     torch.testing.assert_close(beta, pos[:, 3])
     gly = torch.full((20,), supervised.GLYCINE)
     beta_g, _ = supervised.pseudo_beta(gly, pos, mask)

@@ -13,8 +13,6 @@ data, and the operations on it (write, score, plot) differ per use, not per
 model.
 """
 
-# ruff: noqa: TC002 - public runtime type introspection
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -52,7 +50,7 @@ class Prediction:
     def __post_init__(self) -> None:
         """Reject the shape mistake that otherwise surfaces as a bad structure."""
         expected_dims = 3
-        if self.coords.ndim != expected_dims or self.coords.shape[-1] != 3:  # noqa: PLR2004 - tensor rank or format cardinality
+        if self.coords.ndim != expected_dims or self.coords.shape[-1] != 3:
             msg = (
                 f"coords must be (n_samples, n_atoms, 3), got "
                 f"{tuple(self.coords.shape)}. A single sample still needs its "
@@ -88,7 +86,7 @@ class Prediction:
                 raise ValueError(msg_0)
         logits = self.distogram_logits
         if logits is not None and (
-            logits.ndim != 3  # noqa: PLR2004 - tensor rank or format cardinality
+            logits.ndim != 3
             or logits.shape[0] != logits.shape[1]
             or (tokens is not None and logits.shape[0] != tokens)
         ):

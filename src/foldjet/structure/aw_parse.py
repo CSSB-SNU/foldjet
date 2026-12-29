@@ -33,7 +33,7 @@ class PrepareConfig:
             message = f"Local mirror of the Chemical Component Dictionary does not exist: {self.ccd_mirror_path}"
             raise FileNotFoundError(message)
 
-    def replace(self, **kwargs: Any) -> PrepareConfig:  # noqa: ANN401
+    def replace(self, **kwargs: Any) -> PrepareConfig:
         return dataclasses.replace(self, **kwargs)
 
     @classmethod
@@ -71,10 +71,16 @@ class ParseConfig(PrepareConfig):
             message = "load_standard_annotations=True is incompatible with convert_mse_to_met=True."
             raise ValueError(message)
         if self.load_standard_annotations and not self.return_atom_array_plus:
-            message = "load_standard_annotations=True requires return_atom_array_plus=True."
+            message = (
+                "load_standard_annotations=True requires return_atom_array_plus=True."
+            )
             raise ValueError(message)
         if (self.load_from_cache or self.save_to_cache) and not self.cache_dir:
-            object.__setattr__(self, "cache_dir", os.path.join(tempfile.gettempdir(), "atomworks_parse_cache"))
+            object.__setattr__(
+                self,
+                "cache_dir",
+                os.path.join(tempfile.gettempdir(), "atomworks_parse_cache"),
+            )
 
 
 @dataclasses.dataclass
@@ -100,7 +106,23 @@ class CIFWriteConfig:
         return {f.name: getattr(self, f.name) for f in dataclasses.fields(self)}
 
 
-CIF_LIKE_EXTENSIONS = frozenset({
-    ".mmjson.gz", ".bcif.zst", ".pdb.zst", ".pdb.gz", ".pdb", ".bcif.gzip", ".cif.zst", ".mmjson.zst", ".cif.gz",
-    ".cif.gzip", ".cif", ".bcif", ".bcif.gz", ".mmjson.gzip", ".pdb.gzip", ".mmjson",
-})
+CIF_LIKE_EXTENSIONS = frozenset(
+    {
+        ".mmjson.gz",
+        ".bcif.zst",
+        ".pdb.zst",
+        ".pdb.gz",
+        ".pdb",
+        ".bcif.gzip",
+        ".cif.zst",
+        ".mmjson.zst",
+        ".cif.gz",
+        ".cif.gzip",
+        ".cif",
+        ".bcif",
+        ".bcif.gz",
+        ".mmjson.gzip",
+        ".pdb.gzip",
+        ".mmjson",
+    }
+)

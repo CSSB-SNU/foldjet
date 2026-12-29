@@ -194,7 +194,7 @@ def main() -> int:
                         "denoiser_calls": report.get("wrapped_calls"),
                     }
                 )
-                print(  # noqa: T201 - CLI output contract
+                print(
                     f"{args.target} steps={steps} seed={config.diffusion_seed} "
                     f"forward={seconds:.1f}s",
                     flush=True,

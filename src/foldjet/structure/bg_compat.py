@@ -79,7 +79,7 @@ class _Strict(types.ModuleType):
 
 
 def _gemmi_module() -> types.ModuleType:
-    from foldjet.structure import bg_gemmi_read  # noqa: PLC0415
+    from foldjet.structure import bg_gemmi_read
 
     m = _Strict("gemmi")
     m._FJ_COMPAT = True
@@ -91,7 +91,12 @@ def _gemmi_module() -> types.ModuleType:
         setattr(cif, n, getattr(bg_cif, n))
     cif.as_string = bg_cif.unquote
     m.cif = cif
-    for n in ("read_structure", "make_structure_from_block", "align_sequence_to_polymer", "AlignmentScoring"):
+    for n in (
+        "read_structure",
+        "make_structure_from_block",
+        "align_sequence_to_polymer",
+        "AlignmentScoring",
+    ):
         setattr(m, n, getattr(bg_gemmi_read, n))
     return m
 
@@ -143,7 +148,7 @@ _SITE_DIR = str(__import__("pathlib").Path(__file__).parent / "_bg_site")
 
 def geom_available() -> bool:
     """Whether the native sasa / hbond kernels (branch io-geom) can be used."""
-    import importlib.util  # noqa: PLC0415
+    import importlib.util
 
     try:
         if importlib.util.find_spec("foldjet.structure.geom") is not None:
@@ -155,18 +160,18 @@ def geom_available() -> bool:
 
 def native_io_wanted() -> bool:
     """Return whether the native core is wanted (``io.native``; ``FOLDJET_NATIVE_IO=0`` = off)."""
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     return get_config().io.native
 
 
 def enable(*, block_real: bool = False) -> None:
     """Register the modules here and in every child process this one starts (they inherit the environment)."""
-    import os  # noqa: PLC0415
+    import os
 
     install()
     _env.set_value("FOLDJET_BG_COMPAT", "1")
-    from foldjet.structure import bg_fast  # noqa: PLC0415
+    from foldjet.structure import bg_fast
 
     bg_fast.install_hooks()
     if block_real:
@@ -179,7 +184,7 @@ def enable(*, block_real: bool = False) -> None:
 
 def native_io():
     """Context manager for the BoltzGen driver: native ``gemmi`` / ``biotite`` for the run, if wanted."""
-    import contextlib  # noqa: PLC0415
+    import contextlib
 
     @contextlib.contextmanager
     def cm():

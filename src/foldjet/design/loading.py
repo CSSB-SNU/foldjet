@@ -60,7 +60,7 @@ def meta_build() -> Iterator[None]:
     saved = {name: getattr(nn.init, name) for name in _RANDOM_INITIALISERS}
     try:
         for name in saved:
-            setattr(nn.init, name, lambda tensor, *args, **kwargs: tensor)  # noqa: ARG005
+            setattr(nn.init, name, lambda tensor, *args, **kwargs: tensor)
         with torch.device("meta"):
             yield
     finally:
@@ -68,14 +68,16 @@ def meta_build() -> Iterator[None]:
             setattr(nn.init, name, function)
 
 
-def read_state(path: str | os.PathLike[str], **options: Any) -> Any:  # noqa: ANN401
+def read_state(path: str | os.PathLike[str], **options: Any) -> Any:
     """``torch.load(path, map_location="cpu", weights_only=True)``, memory-mapped when the file allows it.
 
     The pages go straight to the card with the copy that follows (no second host copy of a multi-GB checkpoint), and it is safe from a thread
     while the card is busy. A checkpoint in the legacy (non-zip) format cannot be mapped and is read the plain way.
     """
     try:
-        return torch.load(path, map_location="cpu", weights_only=True, mmap=True, **options)
+        return torch.load(
+            path, map_location="cpu", weights_only=True, mmap=True, **options
+        )
     except RuntimeError:
         return torch.load(path, map_location="cpu", weights_only=True, **options)
 
@@ -85,11 +87,11 @@ def mmap_torch_load() -> Iterator[None]:
     """Inside, every ``torch.load`` of a file path (an upstream's, which this code does not call) is tried with ``mmap=True`` first."""
     orig_load = torch.load
 
-    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    def fast_load(f: Any, *args: Any, **kwargs: Any) -> Any:
         if "mmap" not in kwargs and isinstance(f, (str, os.PathLike)):
             try:
                 return orig_load(f, *args, mmap=True, **kwargs)
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110
                 pass
         return orig_load(f, *args, **kwargs)
 
@@ -129,7 +131,7 @@ def warm_the_card(
     def work() -> None:
         try:
             create_cuda_context(device)
-            from foldjet_engine.kernels._device import card_supported  # noqa: PLC0415
+            from foldjet_engine.kernels._device import card_supported
 
             if not card_supported(device):
                 return  # no prebuilt kernel image (sm120): the callers take the reference path
@@ -167,7 +169,7 @@ def warm_first_step(device: str | torch.device) -> threading.Thread | None:
     Python holding the GIL and the host work it would hide behind needs the same GIL. Measured and dropped, rather than
     carried.
     """
-    from foldjet.utils import seed as seeding  # noqa: PLC0415
+    from foldjet.utils import seed as seeding
 
     if torch.device(device).type != "cuda" or not torch.cuda.is_available():
         return None
@@ -178,14 +180,18 @@ def warm_first_step(device: str | torch.device) -> threading.Thread | None:
                 create_cuda_context(device)
                 width, rows, vocabulary = 128, 8, 21
                 nodes = torch.zeros((rows, width), device=device)
-                torch.nn.functional.linear(nodes, torch.zeros((width, width), device=device))
+                torch.nn.functional.linear(
+                    nodes, torch.zeros((width, width), device=device)
+                )
                 torch.embedding(
                     torch.zeros((vocabulary, width), device=device),
                     torch.zeros(rows, dtype=torch.long, device=device),
                 )
                 drawn = torch.full((rows, vocabulary), 1.0 / vocabulary, device=device)
                 torch.softmax(drawn, dim=-1)
-                torch.multinomial(drawn, 1, generator=seeding.sample_generator(0, 0, device))
+                torch.multinomial(
+                    drawn, 1, generator=seeding.sample_generator(0, 0, device)
+                )
             torch.cuda.synchronize()
         except RuntimeError:  # pragma: no cover - a warm-up never fails a command
             return

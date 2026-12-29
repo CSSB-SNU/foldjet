@@ -1,5 +1,4 @@
 # Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """Normalize AF-family confidence units and atom/token layouts."""
 
 from __future__ import annotations

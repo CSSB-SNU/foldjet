@@ -22,7 +22,7 @@ def test_bondlist_keeps_first_duplicate_and_lower_index_first() -> None:
     bonds = P.BondList(5, np.array([(3, 1, 1), (1, 3, 2), (0, 4, 0)]))
     assert bonds.as_array().tolist() == [[1, 3, 1], [0, 4, 0]]
     assert bonds.as_array().dtype == np.uint32
-    assert bonds._max_bonds_per_atom == 1  # noqa: SLF001
+    assert bonds._max_bonds_per_atom == 1
 
 
 def test_bondlist_merge_takes_the_argument_first() -> None:
@@ -57,7 +57,9 @@ def test_atomarray_indexing_and_concatenation() -> None:
     assert (a + a).array_length() == 12
     other = _array()
     other.add_annotation("extra", int)
-    assert "extra" not in (a + other).get_annotation_categories()  # only categories both have
+    assert (
+        "extra" not in (a + other).get_annotation_categories()
+    )  # only categories both have
 
 
 def test_atomarray_set_annotation_promotes_the_dtype() -> None:
@@ -74,11 +76,16 @@ def test_chain_starts_follow_a_falling_residue_id() -> None:
     a.chain_id = np.array(["A"] * 6)
     assert P.get_chain_starts(a).tolist() == [0, 4]  # res_id 3 -> 1
     assert P.get_residue_starts(a, add_exclusive_stop=True).tolist() == [0, 2, 3, 4, 6]
-    assert P.get_residue_starts(P.AtomArray(0)).tolist() == [0]  # as the reference: one start even when empty
+    assert P.get_residue_starts(P.AtomArray(0)).tolist() == [
+        0
+    ]  # as the reference: one start even when empty
 
 
 def test_cif_roundtrip_with_quotes_and_text_fields() -> None:
-    columns = {"a": ["x y", "a'b", 'c"d', "", "_u", "e\nf", "g'h\"i"], "b": [1, 2, 3, 4, 5, 6, 7]}
+    columns = {
+        "a": ["x y", "a'b", 'c"d', "", "_u", "e\nf", "g'h\"i"],
+        "b": [1, 2, 3, 4, 5, 6, 7],
+    }
     text = P.CIFFile({"d": P.CIFBlock({"t": P.CIFCategory(columns)})}).serialize()
     back = P.CIFFile.read(io.StringIO(text)).block["t"]
     assert back["a"].as_array().tolist() == columns["a"]
@@ -94,15 +101,23 @@ def test_cif_columns_mask_dot_and_question_mark() -> None:
 
 def test_stub_raises_when_called_not_when_imported() -> None:
     real = sys.modules.get("biotite")
-    if real is not None and not getattr(real, "__px_compat__", False) and not getattr(real, "__fj_native__", False):
-        pytest.skip("the real biotite was imported at collection time by another test module (tests/design/test_pxdesign.py)")
+    if (
+        real is not None
+        and not getattr(real, "__px_compat__", False)
+        and not getattr(real, "__fj_native__", False)
+    ):
+        pytest.skip(
+            "the real biotite was imported at collection time by another test module (tests/design/test_pxdesign.py)"
+        )
     undo = P.install()
     try:
-        from biotite.structure import sasa  # noqa: PLC0415  (a name PXDesign never calls)
+        from biotite.structure import (
+            sasa,
+        )
 
-        with pytest.raises(NotImplementedError, match="biotite.structure.sasa"):
+        with pytest.raises(NotImplementedError, match=r"biotite.structure.sasa"):
             sasa(None)
-        import biotite.structure as struc  # noqa: PLC0415
+        import biotite.structure as struc
 
         assert struc.AtomArray is P.AtomArray
         assert sys.modules["biotite.structure.io.pdbx"].CIFFile is P.CIFFile
@@ -111,7 +126,9 @@ def test_stub_raises_when_called_not_when_imported() -> None:
     assert not getattr(sys.modules.get("biotite.structure"), "__px_compat__", False)
 
 
-def test_install_refuses_when_the_real_package_is_already_imported(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_install_refuses_when_the_real_package_is_already_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setitem(sys.modules, "biotite", types.ModuleType("biotite"))
     with pytest.raises(RuntimeError, match="already imported"):
         P.install()

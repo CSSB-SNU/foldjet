@@ -883,7 +883,7 @@ def test_fold_tells_predict_when_a_seed_was_chosen(tmp_path, monkeypatch):
 def test_a_spec_is_counted_among_the_inputs_the_msa_warning_names(
     tmp_path, monkeypatch, capsys
 ):
-    """"1 of 5 inputs has no MSA" counts every input that was checked: a YAML spec
+    """ "1 of 5 inputs has no MSA" counts every input that was checked: a YAML spec
     has no payload to check for chemistry, and used to be left out of the total."""
     _spec(tmp_path / "spec.yaml", "")
     (tmp_path / "bare.json").write_text(json.dumps(foldjet.protein("AGAGAGAGAG")))

@@ -124,9 +124,7 @@ def _choose(idxs: Sequence[int], names: np.ndarray, priority: Sequence[str]) -> 
     return idxs[0]
 
 
-def build_structural_layout(  # noqa: C901, PLR0912, PLR0915 - one pass over a token array, and splitting it up would hide the tokenizer
-    all_tokens: Any, all_token_atoms_layout: Any
-) -> dict:
+def build_structural_layout(all_tokens: Any, all_token_atoms_layout: Any) -> dict:
     """Residue-level AtomLayouts to structural-token ones, plus the bookkeeping.
 
     ``all_tokens`` is (n_res,), one representative atom per residue token, and
@@ -229,7 +227,7 @@ def build_structural_layout(  # noqa: C901, PLR0912, PLR0915 - one pass over a t
     twin = np.full(n_struct, NO_TWIN, dtype=np.int64)
     for r in range(n_res):
         members = np.where(parent_idx == r)[0]
-        if members.size == 2:  # noqa: PLR2004 - a residue splits in two or not at all
+        if members.size == 2:
             twin[members[0]] = members[1]
             twin[members[1]] = members[0]
 
@@ -536,7 +534,7 @@ def attach(
     what it needs. The residue-level keys are untouched: the trunk still runs on
     them.
     """
-    from foldjet.data.featurise.pipeline import EXAMPLE_KEYS  # noqa: PLC0415 - RDKit
+    from foldjet.data.featurise.pipeline import EXAMPLE_KEYS
 
     built = build_structural_batch(
         capture,

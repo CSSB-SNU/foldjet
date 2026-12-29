@@ -47,7 +47,7 @@ def env(settings: dict[str, Any]) -> dict[str, str]:
     if not settings:
         return {}
     text = toml_text(settings)
-    name = hashlib.sha1(text.encode()).hexdigest()[:12]  # noqa: S324 -- a file name
+    name = hashlib.sha1(text.encode()).hexdigest()[:12]
     path = Path(tempfile.gettempdir()) / f"fjconf-{os.getuid()}-{name}.toml"
     path.write_text(text, encoding="utf-8")
     return {"FOLDJET_CONFIG": str(path)}

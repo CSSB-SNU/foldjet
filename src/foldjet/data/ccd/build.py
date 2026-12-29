@@ -1,5 +1,4 @@
 # Optional chemistry/model dependencies load only at their execution boundary.
-# ruff: noqa: PLC0415
 """Build MiniWorld CCDMol records from ``components.cif``.
 
 A record holds the heavy-atom view MiniWorld reads plus the full CIF categories in
@@ -24,7 +23,6 @@ from biomol.core import EdgeFeature, FeatureContainer, IndexTable, NodeFeature
 
 from foldjet.data.ccd.lmdb_store import SCHEMA
 from foldjet.data.ccd.mol import CCDMol
-from foldjet.structure.cif import CIFBlock, CIFFile
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -195,7 +193,7 @@ def write_database(
             txn.abort()
             raise
         txn.commit()
-        env.sync(True)  # noqa: FBT003 - lmdb's `force`, positional only
+        env.sync(True)
     finally:
         env.close()
     if done != entries:

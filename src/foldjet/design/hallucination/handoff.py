@@ -28,7 +28,11 @@ if TYPE_CHECKING:
 BINDER_CHAIN = "B"
 
 #: models of the runner that hold atom37 coordinates, so can feed the stage
-CONNECTED = tuple(m.name for m in registry.MODELS if m.capability == "hallucinate" and m.mpnn == "stage")
+CONNECTED = tuple(
+    m.name
+    for m in registry.MODELS
+    if m.capability == "hallucinate" and m.mpnn == "stage"
+)
 
 #: why the others cannot (printed by ``--mpnn``)
 NOT_CONNECTED = registry.mpnn_stage_refusals()
@@ -36,20 +40,24 @@ NOT_CONNECTED = registry.mpnn_stage_refusals()
 
 def structure_of(payload: dict[str, Any]) -> Any:
     """The stage's input for one finished design: the design PDB's atom table (rounded as the file is), built into a structure."""
-    from foldjet.design.hallucination.designs import atom_table  # noqa: PLC0415
-    from foldjet.design.structure import structure_from_atoms  # noqa: PLC0415
+    from foldjet.design.hallucination.designs import atom_table
+    from foldjet.design.structure import structure_from_atoms
 
     return structure_from_atoms(atom_table(payload, decimals=3))
 
 
-def sequence_handoff(stage: SequenceStage, out: Path, *, rejected: bool = False) -> Callable[[int, dict[str, Any]], None]:
+def sequence_handoff(
+    stage: SequenceStage, out: Path, *, rejected: bool = False
+) -> Callable[[int, dict[str, Any]], None]:
     """Return the hook ``run_designs`` calls with each accepted design's ``(index, payload)``; it offers it to the running ``stage``."""
-    from foldjet.design.inputs import Options  # noqa: PLC0415
+    from foldjet.design.inputs import Options
 
     def offer(index: int, payload: dict[str, Any]) -> None:
-        if payload.get("positions") is None or (payload.get("failures") and not rejected):
+        if payload.get("positions") is None or (
+            payload.get("failures") and not rejected
+        ):
             return
-        if stage._pushed is None:  # noqa: SLF001 -- the stage's thread starts at the first design: its graph capture then never overlaps the loop's own
+        if stage._pushed is None:
             stage.start()
         name = f"design_{index:05d}"
         stage.paths[name] = str(out / f"{name}.pdb")
@@ -60,6 +68,6 @@ def sequence_handoff(stage: SequenceStage, out: Path, *, rejected: bool = False)
 
 def finish(stage: SequenceStage) -> dict[str, Any]:
     """Finish the stage's files (it is started by the first design handed over; a run that accepted none starts it empty) and return its report."""
-    if stage._pushed is None:  # noqa: SLF001
+    if stage._pushed is None:
         stage.start()
     return stage.finish()

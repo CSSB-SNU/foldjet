@@ -169,12 +169,10 @@ def run_trunk_train(
 
     Earlier recycles are detached; no MC dropout.
     """
-    timer = timer or PhaseTimer(False)  # noqa: FBT003 - PhaseTimer's enabled flag
+    timer = timer or PhaseTimer(False)
     target_feat, structure_feat = model.create_target_feat_embedding(batch_data)
     embeddings = {
-        "pair": model._ssm_state(  # noqa: SLF001 - the model's initial pair state
-            batch_data.num_res, target_feat.device
-        ),
+        "pair": model._ssm_state(batch_data.num_res, target_feat.device),
         "single": torch.zeros(
             [batch_data.num_res, model.evoformer_seq_channel],
             dtype=torch.float32,
@@ -218,25 +216,25 @@ def mini_rollout(
     batch_data: Any,
     detached: dict[str, torch.Tensor],
     steps: int,
-    graph: bool = False,  # noqa: FBT001, FBT002 - public signature
+    graph: bool = False,
 ) -> torch.Tensor:
     """Sample a no-grad structure ``[res, atoms, 3]`` of the diffusion head.
 
     The (current) diffusion head runs from the detached trunk outputs. ``graph``:
     one CUDA graph per shape.
     """
-    from foldjet.train import step_graph  # noqa: PLC0415 - step_graph imports step
+    from foldjet.train import step_graph
 
     # Inside a step graph's warm-up / capture: the rollout as plain ops (no host
     # read, no graph of its own).
     if step_graph.inline_rollout(model):
-        from foldjet.train import rollout_graph  # noqa: PLC0415 - lazy graph module
+        from foldjet.train import rollout_graph
 
         return rollout_graph.rollout_body(
             model, rollout_graph.rollout_batch(batch_data), detached, steps
         )
     if graph:
-        from foldjet.train import rollout_graph  # noqa: PLC0415 - lazy graph module
+        from foldjet.train import rollout_graph
 
         return rollout_graph.mini_rollout(
             model, features, batch_data, detached, steps, mini_rollout
@@ -246,22 +244,20 @@ def mini_rollout(
     head.eval()
     try:
         with torch.no_grad():
-            rollout = model._prepare_diffusion_inputs(  # noqa: SLF001 - model internals
-                features, batch_data, detached
-            )
+            rollout = model._prepare_diffusion_inputs(features, batch_data, detached)
             model.num_samples, model.diffusion_steps = 1, steps
-            return model._sample_diffusion(  # noqa: SLF001 - model internals
-                rollout.batch, rollout.embeddings
-            )["atom_positions"][0]
+            return model._sample_diffusion(rollout.batch, rollout.embeddings)[
+                "atom_positions"
+            ][0]
     finally:
         model.num_samples, model.diffusion_steps = saved
-        head._fold = None  # noqa: SLF001 - the rollout's fold-scoped conditioning
+        head._fold = None
         head.train()
 
 
 def confidence_step(
     model: Any,
-    features: dict[str, torch.Tensor],  # noqa: ARG001 - kept for the call signature
+    features: dict[str, torch.Tensor],
     batch_data: Any,
     detached: dict[str, torch.Tensor],
     x_mini: torch.Tensor,
@@ -277,7 +273,7 @@ def confidence_step(
     ``[res, atoms, 3]``.
     """
     tf = batch_data.token_features
-    head_batch = model._head_batch(batch_data)  # noqa: SLF001 - model internals
+    head_batch = model._head_batch(batch_data)
     gather = head_batch.pseudo_beta_info.token_atoms_to_pseudo_beta
     outputs = model.confidence_head(
         dense_atom_positions=x_mini.detach(),
@@ -335,7 +331,7 @@ def micro_step(
     ).floats()
 
 
-def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept linear
+def micro_step_device(
     model: Any,
     example: TrainBatch,
     cfg: TrainConfig,
@@ -361,7 +357,7 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
     # The whole micro step as a CUDA graph (train/step_graph.py); None = not served
     # (CPU, --only, a failed capture): run it eagerly.
     if cfg.step_graph:
-        from foldjet.train import step_graph  # noqa: PLC0415 - import cycle
+        from foldjet.train import step_graph
 
         if step_graph.mode(model) is None:
             served = step_graph.micro_step_device(
@@ -369,7 +365,7 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
             )
             if served is not None:
                 return served
-    timer = timer or PhaseTimer(False)  # noqa: FBT003 - PhaseTimer's enabled flag
+    timer = timer or PhaseTimer(False)
     device = example.atom_positions.device
     sigma_data = cfg.noise.sigma_data
     n = cfg.num_augment
@@ -399,7 +395,7 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
             k: (v.float() if v.dtype == torch.float64 else v)
             for k, v in example.features.items()
         }
-        batch_data = model._prepare_batch(features)  # noqa: SLF001 - model internals
+        batch_data = model._prepare_batch(features)
         with (
             torch.no_grad()
             if only in ("diffusion", "rollout", "confidence")
@@ -410,7 +406,7 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
             k: (v.detach() if torch.is_tensor(v) else v) for k, v in embeddings.items()
         }
         leaves = {
-            k: v.detach().requires_grad_(True)  # noqa: FBT003 - torch API flag
+            k: v.detach().requires_grad_(True)
             for k, v in embeddings.items()
             if torch.is_tensor(v) and v.requires_grad
         }
@@ -465,9 +461,7 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
             out.confidence = l_conf.detach()
             out.conf_parts = {k: v.detach() for k, v in parts.items()}
             return out
-        diffusion = model._prepare_diffusion_inputs(  # noqa: SLF001 - model internals
-            features, batch_data, head_inputs
-        )
+        diffusion = model._prepare_diffusion_inputs(features, batch_data, head_inputs)
         if mode == "before":
             with timer.phase("mini_rollout"):
                 box["x_mini"] = mini_rollout(
@@ -524,11 +518,11 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
                         sigma,
                         diffusion.batch,
                         diffusion.embeddings,
-                        True,  # noqa: FBT003 - the head's positional training flag
+                        True,
                         single_cond=table,
                     )
                 # the fold's conditioning holds the autograd graph of this chunk
-                head._fold = None  # noqa: SLF001 - drop the fold-scoped conditioning
+                head._fold = None
                 l_diffusion = diffusion_mse(
                     x_pred, x0_aug, sigma, atom_mask, weights, sigma_data
                 )
@@ -546,7 +540,7 @@ def micro_step_device(  # noqa: C901, PLR0912, PLR0915 - one ordered step, kept 
             del x_pred, x_noisy, x0_aug, noise, table, chunk_loss, l_diffusion, l_bond
         with timer.phase("distogram_fwd_bwd"):
             logits = model.distogram_head(
-                model._head_batch(batch_data),  # noqa: SLF001 - model internals
+                model._head_batch(batch_data),
                 head_inputs,
             )["logits"]
             l_disto = distogram_loss(

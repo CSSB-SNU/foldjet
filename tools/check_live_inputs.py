@@ -94,9 +94,9 @@ def main() -> int:
         shape = f"{tensor.shape}"
         rows = f"{distinct}/{total}"
 
-        print(f"{path.name:28} {shape:22} {rows:>14} rows  {verdict}")  # noqa: T201
-        if args.reference and tensor.ndim == 3 and tensor.shape[0] == tensor.shape[1]:  # noqa: PLR2004 - a square pair stream
-            print(f"{'':28} {contact_readout(tensor, args.reference)}")  # noqa: T201 - CLI output contract
+        print(f"{path.name:28} {shape:22} {rows:>14} rows  {verdict}")
+        if args.reference and tensor.ndim == 3 and tensor.shape[0] == tensor.shape[1]:
+            print(f"{'':28} {contact_readout(tensor, args.reference)}")
     return 0
 
 

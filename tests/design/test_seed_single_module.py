@@ -50,7 +50,9 @@ def _hits(path: Path) -> list[str]:
         code = ROUTED.sub("routed_(", line.split("#", 1)[0])
         if '"""' in code or not FORBIDDEN.search(code):
             continue
-        if rel in RANDOMSTATE_FILES and not FORBIDDEN.search(LEGACY_RANDOMSTATE.sub("RS_(", code)):
+        if rel in RANDOMSTATE_FILES and not FORBIDDEN.search(
+            LEGACY_RANDOMSTATE.sub("RS_(", code)
+        ):
             continue
         out.append(f"{rel}:{number}: {line.strip()}")
     return out
@@ -71,12 +73,18 @@ def test_no_direct_seed_handling_anywhere_in_foldjet():
 
 def test_the_scan_sees_the_files_it_is_about():
     names = {p.relative_to(SRC).as_posix() for p in _files()}
-    assert {"design/rfd4/core.py", "models/execution.py", "diffusion/geometry/se3.py"} <= names
+    assert {
+        "design/rfd4/core.py",
+        "models/execution.py",
+        "diffusion/geometry/se3.py",
+    } <= names
     assert "utils/seed.py" not in names
     assert not any(VENDORED in n for n in names)
 
 
-@pytest.mark.parametrize("name", ["manual_seed(3)", "torch.Generator(device)", "np.random.get_state()"])
+@pytest.mark.parametrize(
+    "name", ["manual_seed(3)", "torch.Generator(device)", "np.random.get_state()"]
+)
 def test_the_pattern_catches_what_it_is_for(name):
     assert FORBIDDEN.search(name)
 
@@ -88,11 +96,20 @@ def test_the_old_module_is_gone():
 def test_deterministic_is_a_switch_with_a_per_model_default():
     from foldjet.design import commands
 
-    assert set(commands._DETERMINISTIC_BY_DEFAULT) >= {  # noqa: SLF001
-        "pxdesign", "boltzgen", "rfd4", "bindcraft", "boltzdesign1", "ef2inv"
+    assert set(commands._DETERMINISTIC_BY_DEFAULT) >= {
+        "pxdesign",
+        "boltzgen",
+        "rfd4",
+        "bindcraft",
+        "boltzdesign1",
+        "ef2inv",
     }
     for name in ("generate", "hallucinate"):
-        option = next(p for p in commands.design.commands[name].params if p.name == "deterministic")
+        option = next(
+            p
+            for p in commands.design.commands[name].params
+            if p.name == "deterministic"
+        )
         assert option.secondary_opts == ["--no-deterministic"]
         assert option.envvar is None
         assert option.default is None

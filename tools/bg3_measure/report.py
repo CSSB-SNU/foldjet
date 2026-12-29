@@ -3,7 +3,11 @@ usage: report.py RUN.jsonl RUN.smi
 idle = mean(100 - util) over the samples of a window.  'whole' = the command's wall (first to last smi sample);
 'steady' = the same window with the first 15 % and last 5 % of the GPU-active span removed (active = util > 5 %);
 per stage: the stage's own window, and its own steady window."""
-import bisect, datetime, json, sys
+
+import bisect
+import datetime
+import json
+import sys
 
 jl, smi = sys.argv[1:3]
 ev = [json.loads(x) for x in open(jl)]
@@ -12,7 +16,9 @@ util = []
 for line in open(smi):
     p = line.strip().split(",")
     try:
-        ts = datetime.datetime.strptime(p[0].strip(), "%Y/%m/%d %H:%M:%S.%f").replace(tzinfo=datetime.timezone.utc)
+        ts = datetime.datetime.strptime(p[0].strip(), "%Y/%m/%d %H:%M:%S.%f").replace(
+            tzinfo=datetime.UTC
+        )
         util.append((ts.timestamp(), float(p[1])))
     except ValueError:
         pass
@@ -46,11 +52,11 @@ for e in ev:
             wins.append((e["l"], open_.pop(e["l"]), e["t"]))
 names = ["design", "inverse_folding", "folding", "design_folding", "analysis"]
 if len(wins) == 5:
-    wins = [(n, a, b) for n, (_, a, b) in zip(names, wins)]
+    wins = [(n, a, b) for n, (_, a, b) in zip(names, wins, strict=False)]
 g0 = next(e["t"] for e in ev if e["l"] == "generate")
 g1 = [e["t"] for e in ev if e["l"] == "generate" and e["ev"] == "e"][-1]
 print(f"{'stage':16s} {'wall_s':>8s} {'idle_whole_%':>13s} {'idle_steady_%':>14s}")
 w, _ = idle(g0, g1)
-print(f"{'command':16s} {g1-g0:8.1f} {w:13.1f} {steady(g0, g1):14.1f}")
+print(f"{'command':16s} {g1 - g0:8.1f} {w:13.1f} {steady(g0, g1):14.1f}")
 for n, a, b in wins:
-    print(f"{n:16s} {b-a:8.1f} {idle(a, b)[0]:13.1f} {steady(a, b):14.1f}")
+    print(f"{n:16s} {b - a:8.1f} {idle(a, b)[0]:13.1f} {steady(a, b):14.1f}")

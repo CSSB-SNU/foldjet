@@ -1,7 +1,5 @@
 """Public lifetime of a model-bound trunk result for test-time sampling."""
 
-# ruff: noqa: TC001, TC002, TC003 - public runtime type introspection
-
 from __future__ import annotations
 
 from collections.abc import Mapping

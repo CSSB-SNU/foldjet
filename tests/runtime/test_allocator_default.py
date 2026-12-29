@@ -19,7 +19,7 @@ REPORT = (
 def _after_import(preamble: str, **set_vars: str) -> dict:
     env = {k: v for k, v in os.environ.items() if k not in VARIABLES}
     env.update(set_vars)
-    result = subprocess.run(  # noqa: S603 - fixed trusted Python code
+    result = subprocess.run(
         [sys.executable, "-c", f"{preamble}; {REPORT}"],
         capture_output=True,
         text=True,

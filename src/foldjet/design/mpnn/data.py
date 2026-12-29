@@ -12,7 +12,6 @@ neighbourhoods rather than whole assemblies, clusters and homologues are at 40 %
 identity (not 30 % / 70 %), and residues without a complete backbone are dropped
 instead of masked.
 """
-# ruff: noqa: T201 - progress lines of a long command
 
 from __future__ import annotations
 
@@ -153,8 +152,9 @@ def unit_ligand(record: dict, chains: list[tuple]) -> tuple[np.ndarray, np.ndarr
 
 
 def _write_shard(task: tuple[str, str, list, bool]) -> int:
-    import lmdb  # noqa: PLC0415 - worker import
-    from foldjet.data.inputs.blob import load_bytes  # noqa: PLC0415 - worker import
+    import lmdb
+
+    from foldjet.data.inputs.blob import load_bytes
 
     database, directory, units, ligands = task
     fields = {**FIELDS, **(LIGAND_FIELDS if ligands else {})}
@@ -237,7 +237,7 @@ def prepare(
     selected = select_units(root, resolution)
     written = {}
     for split, units in selected.items():
-        units = units[:limit] if limit else units  # noqa: PLW2901
+        units = units[:limit] if limit else units
         shards = max(1, min(len(units), workers * 8))
         bounds = np.linspace(0, len(units), shards + 1).astype(int)
         tasks = [
@@ -532,7 +532,9 @@ def padded_shapes(*, tokens: int, step: int, max_length: int) -> list[Shape]:
     return [Shape(max(1, tokens // length), length) for length in reversed(lengths)]
 
 
-def placeholder_batch(shape: Shape, *, seed: int, atoms: int = 0) -> dict[str, torch.Tensor]:
+def placeholder_batch(
+    shape: Shape, *, seed: int, atoms: int = 0
+) -> dict[str, torch.Tensor]:
     """A full batch of ``shape`` (random-walk backbones, every residue designed).
 
     Only the shapes and dtypes of a real :func:`collate` batch matter: it warms up and
@@ -540,7 +542,9 @@ def placeholder_batch(shape: Shape, *, seed: int, atoms: int = 0) -> dict[str, t
     """
     rng = seed_module.numpy_rng(seed, "placeholder", shape.batch, shape.length)
     rows, length = shape.batch, shape.length
-    walk = np.cumsum(rng.standard_normal((rows, length, 1, 3), np.float32), axis=1) * 3.8
+    walk = (
+        np.cumsum(rng.standard_normal((rows, length, 1, 3), np.float32), axis=1) * 3.8
+    )
     offsets = rng.standard_normal((1, 1, 4, 3), np.float32)
     out = {
         "backbone": walk + offsets,
@@ -553,7 +557,11 @@ def placeholder_batch(shape: Shape, *, seed: int, atoms: int = 0) -> dict[str, t
         "patch_index": np.broadcast_to(np.arange(length), (rows, length)).copy(),
     }
     if atoms:
-        out["ligand_coordinates"] = walk + rng.standard_normal((rows, length, atoms, 3), np.float32) * 2
-        out["ligand_types"] = rng.integers(1, 119, (rows, length, atoms)).astype(np.int64)
+        out["ligand_coordinates"] = (
+            walk + rng.standard_normal((rows, length, atoms, 3), np.float32) * 2
+        )
+        out["ligand_types"] = rng.integers(1, 119, (rows, length, atoms)).astype(
+            np.int64
+        )
         out["ligand_mask"] = np.ones((rows, length, atoms), np.float32)
     return {name: torch.from_numpy(value) for name, value in out.items()}

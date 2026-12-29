@@ -20,15 +20,15 @@ FOREIGN_PREFIXES = ("atomworks", "biotite", "gemmi")
 def install(model: Literal["rfd4", "boltzgen", "pxdesign"]) -> None:
     """Install the native structure adapter for ``model`` (idempotent)."""
     if model == "rfd4":
-        from foldjet.structure import aw_compat  # noqa: PLC0415
+        from foldjet.structure import aw_compat
 
         aw_compat.install()
     elif model == "boltzgen":
-        from foldjet.structure import bg_compat  # noqa: PLC0415
+        from foldjet.structure import bg_compat
 
         bg_compat.enable()
     elif model == "pxdesign":
-        from foldjet.structure import px_compat  # noqa: PLC0415
+        from foldjet.structure import px_compat
 
         px_compat.install()
     else:
@@ -40,7 +40,7 @@ def install(model: Literal["rfd4", "boltzgen", "pxdesign"]) -> None:
 def native_context(model: Literal["rfd4", "boltzgen", "pxdesign"]) -> Iterator[None]:
     """Context manager entering the native structure adapter for ``model``."""
     if model == "pxdesign":
-        from foldjet.structure import px_compat  # noqa: PLC0415
+        from foldjet.structure import px_compat
 
         with px_compat.installed():
             yield

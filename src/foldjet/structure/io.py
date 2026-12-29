@@ -19,7 +19,14 @@ import numpy as np
 from foldjet.structure._lib import SPAN, lib, ptr
 from foldjet.structure.table import AtomTable
 
-__all__ = ["CifBlock", "read_cif", "read_pdb", "read_structure_file", "write_cif", "write_pdb"]
+__all__ = [
+    "CifBlock",
+    "read_cif",
+    "read_pdb",
+    "read_structure_file",
+    "write_cif",
+    "write_pdb",
+]
 
 _NULLS = {"", ".", "?", " "}
 
@@ -46,7 +53,9 @@ class _Buffer:
                         self._keep = b""
                         self.array = np.frombuffer(b"", np.uint8)
                     else:
-                        self._keep = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+                        self._keep = mmap.mmap(
+                            handle.fileno(), 0, access=mmap.ACCESS_READ
+                        )
                         self.array = np.frombuffer(self._keep, np.uint8)
         self.size = len(self.array)
         self.address = self.array.ctypes.data if self.size else 0
@@ -76,7 +85,9 @@ def _intern(buf: _Buffer, spans: np.ndarray) -> tuple[np.ndarray, list[str]]:
     return ids, strings
 
 
-def _strings(ids: np.ndarray, table: list[str], *, null_to: str | None = None) -> np.ndarray:
+def _strings(
+    ids: np.ndarray, table: list[str], *, null_to: str | None = None
+) -> np.ndarray:
     """A numpy ``U`` array from interned ids; texts in ``?`` / ``.`` become ``null_to``."""
     if null_to is not None:
         table = [null_to if s in ("?", ".") else s for s in table]
@@ -85,18 +96,36 @@ def _strings(ids: np.ndarray, table: list[str], *, null_to: str | None = None) -
     return np.array(table)[ids]
 
 
-def _f64(buf: _Buffer, spans: np.ndarray, *, null: float = np.nan, bad: float | None = None) -> np.ndarray:
+def _f64(
+    buf: _Buffer, spans: np.ndarray, *, null: float = np.nan, bad: float | None = None
+) -> np.ndarray:
     out = np.empty(len(spans), np.float64)
-    nbad = lib().fj_span_f64(buf.address, ptr(spans), len(spans), ptr(out), null, np.nan if bad is None else bad)
+    nbad = lib().fj_span_f64(
+        buf.address,
+        ptr(spans),
+        len(spans),
+        ptr(out),
+        null,
+        np.nan if bad is None else bad,
+    )
     if nbad and bad is None:
         message = f"{nbad} values are not numbers"
         raise ValueError(message)
     return out
 
 
-def _f32(buf: _Buffer, spans: np.ndarray, *, null: float = np.nan, bad: float | None = None) -> np.ndarray:
+def _f32(
+    buf: _Buffer, spans: np.ndarray, *, null: float = np.nan, bad: float | None = None
+) -> np.ndarray:
     out = np.empty(len(spans), np.float32)
-    nbad = lib().fj_span_f32(buf.address, ptr(spans), len(spans), ptr(out), null, np.nan if bad is None else bad)
+    nbad = lib().fj_span_f32(
+        buf.address,
+        ptr(spans),
+        len(spans),
+        ptr(out),
+        null,
+        np.nan if bad is None else bad,
+    )
     if nbad and bad is None:
         message = f"{nbad} values are not numbers"
         raise ValueError(message)
@@ -129,20 +158,27 @@ class CifBlock:
     def categories(self) -> list[str]:
         """Category names found (without the leading underscore)."""
         d = lib()
-        return [d.fj_res_cat_name(self._handle, i).decode() for i in range(d.fj_res_ncats(self._handle))]
+        return [
+            d.fj_res_cat_name(self._handle, i).decode()
+            for i in range(d.fj_res_ncats(self._handle))
+        ]
 
     def _find(self, category: str) -> int:
         memo = self.__dict__.setdefault("_find_memo", {})
         hit = memo.get(category)
         if hit is None:
-            hit = memo[category] = lib().fj_res_cat_find(self._handle, category.encode())
+            hit = memo[category] = lib().fj_res_cat_find(
+                self._handle, category.encode()
+            )
         return hit
 
     def _index(self, category: str) -> dict[str, int]:
         memo = self.__dict__.setdefault("_index_memo", {})
         hit = memo.get(category)
         if hit is None:
-            hit = memo[category] = {x.lower(): i for i, x in enumerate(self.items(category))}
+            hit = memo[category] = {
+                x.lower(): i for i, x in enumerate(self.items(category))
+            }
         return hit
 
     def __contains__(self, category: str) -> bool:
@@ -158,7 +194,10 @@ class CifBlock:
         c = self._find(category)
         if c < 0:
             raise KeyError(category)
-        memo[category] = [d.fj_res_item_name(self._handle, c, i).decode() for i in range(d.fj_res_nitems(self._handle, c))]
+        memo[category] = [
+            d.fj_res_item_name(self._handle, c, i).decode()
+            for i in range(d.fj_res_nitems(self._handle, c))
+        ]
         return list(memo[category])
 
     def nrows(self, category: str) -> int:
@@ -192,26 +231,47 @@ class CifBlock:
             c = self._find(category)
             if c < 0:
                 raise KeyError(category)
-            hit = memo[category] = (c, {x.lower(): i for i, x in enumerate(self.items(category))}, int(d.fj_res_nrows(self._handle, c)))
+            hit = memo[category] = (
+                c,
+                {x.lower(): i for i, x in enumerate(self.items(category))},
+                int(d.fj_res_nrows(self._handle, c)),
+            )
         c, index, n = hit
         ids = np.empty(n, np.int32)
         count, blen = self.__dict__.setdefault("_cnt", (C.c_size_t(), C.c_size_t()))
-        blob = d.fj_col_strings(self._handle, self._buf.address, c, index[item.lower()], ptr(ids), n, C.byref(count), C.byref(blen))
+        blob = d.fj_col_strings(
+            self._handle,
+            self._buf.address,
+            c,
+            index[item.lower()],
+            ptr(ids),
+            n,
+            C.byref(count),
+            C.byref(blen),
+        )
         if not blob:
             raise ValueError(f"column {category}.{item} longer than its category")
         if n == 0 or count.value == 0:
             return ids, []
         return ids, C.string_at(blob, blen.value).decode("utf-8", "replace").split("\0")
 
-    def strings(self, category: str, item: str, *, null_to: str | None = None) -> np.ndarray:
+    def strings(
+        self, category: str, item: str, *, null_to: str | None = None
+    ) -> np.ndarray:
         """The column as a numpy ``U`` array (``?`` / ``.`` kept unless ``null_to``)."""
-        if category == "atom_site":  # the atom columns become the annotations of the atoms (writable): never shared
+        if (
+            category == "atom_site"
+        ):  # the atom columns become the annotations of the atoms (writable): never shared
             return _strings(*self._column_ids(category, item), null_to=null_to)
-        memo = self.__dict__.setdefault("_strings_memo", {})  # the other categories are read by several steps: read once, read-only
+        memo = self.__dict__.setdefault(
+            "_strings_memo", {}
+        )  # the other categories are read by several steps: read once, read-only
         key = (category, item, null_to)
         out = memo.get(key)
         if out is None:
-            out = memo[key] = _strings(*self._column_ids(category, item), null_to=null_to)
+            out = memo[key] = _strings(
+                *self._column_ids(category, item), null_to=null_to
+            )
             out.flags.writeable = False
         return out
 
@@ -219,7 +279,9 @@ class CifBlock:
         """The column as float64 (``?`` / ``.`` are NaN)."""
         spans = self.spans(category, item)
         out = np.empty(len(spans), np.float64)
-        lib().fj_span_f64(self._buf.address, ptr(spans), len(spans), ptr(out), np.nan, np.nan)
+        lib().fj_span_f64(
+            self._buf.address, ptr(spans), len(spans), ptr(out), np.nan, np.nan
+        )
         return out
 
     def ints(self, category: str, item: str, *, null: int = -1) -> np.ndarray:
@@ -229,11 +291,17 @@ class CifBlock:
     def text(self, category: str, item: str, row: int = 0) -> str:
         """One value as text (``?`` stays ``?``); text fields keep their inner newlines."""
         span = self.spans(category, item)[row]
-        return C.string_at(self._buf.address + int(span["off"]), int(span["len"]) & 0x3FFFFFFF).decode()
+        return C.string_at(
+            self._buf.address + int(span["off"]), int(span["len"]) & 0x3FFFFFFF
+        ).decode()
 
 
 def read_cif_block(
-    source: str | Path | bytes, spec: str = "", *, block: int = 0, buffer: _Buffer | None = None
+    source: str | Path | bytes,
+    spec: str = "",
+    *,
+    block: int = 0,
+    buffer: _Buffer | None = None,
 ) -> CifBlock:
     """Parse one data block; ``spec`` = ``"cat:item,item;cat2"`` limits what is kept ("" = all)."""
     buf = buffer or _Buffer(source)
@@ -257,9 +325,9 @@ def _threads(threads: int | None) -> int:
 
 
 def _default_threads() -> int:
-    import os  # noqa: PLC0415
+    import os
 
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     threads = get_config().io.threads
     if threads is not None:
@@ -274,14 +342,27 @@ _DEFAULT_THREADS = _default_threads()
 
 
 def _fast_read(
-    kind: int, path: str | None, raw: bytes | None, threads: int | None, model: int, author: bool, first: bool
+    kind: int,
+    path: str | None,
+    raw: bytes | None,
+    threads: int | None,
+    model: int,
+    author: bool,
+    first: bool,
 ) -> AtomTable | None:
     """One native scan + one native fill into numpy-owned columns; None when the general path is needed."""
     d = lib()
     status = C.c_int(1)
     handle = d.fj_fast_read(
-        None if path is None else path.encode(), raw, 0 if raw is None else len(raw), kind, _threads(threads),
-        model, int(author), int(first), C.byref(status),
+        None if path is None else path.encode(),
+        raw,
+        0 if raw is None else len(raw),
+        kind,
+        _threads(threads),
+        model,
+        int(author),
+        int(first),
+        C.byref(status),
     )
     if status.value or not handle:
         if handle:
@@ -302,20 +383,37 @@ def _fast_read(
         occ = np.empty(n, np.float64)
         bfac = np.empty(n, np.float64)
         outs = np.array(
-            [a.ctypes.data for a in (coord, elem, atom, resn, chain, ins, resid, hetero, occ, bfac)], np.uintp
+            [
+                a.ctypes.data
+                for a in (coord, elem, atom, resn, chain, ins, resid, hetero, occ, bfac)
+            ],
+            np.uintp,
         )
         if d.fj_fast_fill(handle, outs.ctypes.data, _threads(threads)):
             return None
     finally:
         d.fj_fast_free(handle)
     return AtomTable(
-        coord=coord, chain_id=chain, res_id=resid, ins_code=ins, res_name=resn, atom_name=atom, element=elem,
-        hetero=hetero, occupancy=occ, b_factor=bfac,
+        coord=coord,
+        chain_id=chain,
+        res_id=resid,
+        ins_code=ins,
+        res_name=resn,
+        atom_name=atom,
+        element=elem,
+        hetero=hetero,
+        occupancy=occ,
+        b_factor=bfac,
     )
 
 
 def read_cif(
-    path: str | Path, *, model: int = 1, altloc: str = "first", use_author_fields: bool = True, threads: int | None = None
+    path: str | Path,
+    *,
+    model: int = 1,
+    altloc: str = "first",
+    use_author_fields: bool = True,
+    threads: int | None = None,
 ) -> AtomTable:
     """The ``atom_site`` rows of one model (author fields; first altloc of each residue).
 
@@ -324,17 +422,25 @@ def read_cif(
     :func:`_read_cif_general`, which returns the same table.
     """
     if altloc in ("first", "all") and not str(path).endswith(".gz"):
-        table = _fast_read(0, str(path), None, threads, model, use_author_fields, altloc == "first")
+        table = _fast_read(
+            0, str(path), None, threads, model, use_author_fields, altloc == "first"
+        )
         if table is not None:
             return table
-    return _read_cif_general(path, model=model, altloc=altloc, use_author_fields=use_author_fields)
+    return _read_cif_general(
+        path, model=model, altloc=altloc, use_author_fields=use_author_fields
+    )
 
 
 def _read_cif_general(
-    path: str | Path, *, model: int = 1, altloc: str = "first", use_author_fields: bool = True
+    path: str | Path,
+    *,
+    model: int = 1,
+    altloc: str = "first",
+    use_author_fields: bool = True,
 ) -> AtomTable:
     blk = read_cif_block(path, f"atom_site:{_ATOM_SITE}")
-    buf = blk._buf  # noqa: SLF001
+    buf = blk._buf
     if "atom_site" not in blk:
         message = f"{path}: no atom_site category"
         raise ValueError(message)
@@ -356,12 +462,31 @@ def _read_cif_general(
         "z": blk.spans("atom_site", "Cartn_z"),
     }
     n = len(sp["x"])
-    sp["ins"] = blk.spans("atom_site", "pdbx_PDB_ins_code") if blk.has("atom_site", "pdbx_PDB_ins_code") else None
-    sp["alt"] = blk.spans("atom_site", "label_alt_id") if blk.has("atom_site", "label_alt_id") else None
-    sp["occ"] = blk.spans("atom_site", "occupancy") if blk.has("atom_site", "occupancy") else None
-    sp["bfac"] = blk.spans("atom_site", "B_iso_or_equiv") if blk.has("atom_site", "B_iso_or_equiv") else None
-    models = _i32(buf, blk.spans("atom_site", "pdbx_PDB_model_num"), null=1) if blk.has(
-        "atom_site", "pdbx_PDB_model_num") else np.ones(n, np.int32)
+    sp["ins"] = (
+        blk.spans("atom_site", "pdbx_PDB_ins_code")
+        if blk.has("atom_site", "pdbx_PDB_ins_code")
+        else None
+    )
+    sp["alt"] = (
+        blk.spans("atom_site", "label_alt_id")
+        if blk.has("atom_site", "label_alt_id")
+        else None
+    )
+    sp["occ"] = (
+        blk.spans("atom_site", "occupancy")
+        if blk.has("atom_site", "occupancy")
+        else None
+    )
+    sp["bfac"] = (
+        blk.spans("atom_site", "B_iso_or_equiv")
+        if blk.has("atom_site", "B_iso_or_equiv")
+        else None
+    )
+    models = (
+        _i32(buf, blk.spans("atom_site", "pdbx_PDB_model_num"), null=1)
+        if blk.has("atom_site", "pdbx_PDB_model_num")
+        else np.ones(n, np.int32)
+    )
 
     window = slice(0, n)
     uniq, first = np.unique(models, return_index=True)
@@ -381,7 +506,9 @@ def _read_cif_general(
     return _assemble(buf, sp, n, altloc=altloc, hetero_from_len=False)
 
 
-def _assemble(buf: _Buffer, sp: dict, n: int, *, altloc: str, hetero_from_len: bool) -> AtomTable:
+def _assemble(
+    buf: _Buffer, sp: dict, n: int, *, altloc: str, hetero_from_len: bool
+) -> AtomTable:
     chain_ids, chain_tab = _intern(buf, sp["chain"])
     name_ids, name_tab = _intern(buf, sp["atom"])
     resn_ids, resn_tab = _intern(buf, sp["resname"])
@@ -399,11 +526,21 @@ def _assemble(buf: _Buffer, sp: dict, n: int, *, altloc: str, hetero_from_len: b
         hetero = (sp["group"]["len"] & 0x3FFFFFFF) == 6
     else:
         g_ids, g_tab = _intern(buf, sp["group"])
-        hetero = (np.array(g_tab) == "HETATM")[g_ids] if len(g_ids) else np.zeros(0, bool)
+        hetero = (
+            (np.array(g_tab) == "HETATM")[g_ids] if len(g_ids) else np.zeros(0, bool)
+        )
 
-    coord = np.stack([_f32(buf, sp["x"]), _f32(buf, sp["y"]), _f32(buf, sp["z"])], axis=1)
-    occ = _f64(buf, sp["occ"], null=1.0, bad=1.0) if sp["occ"] is not None else np.ones(n)
-    bfac = _f64(buf, sp["bfac"], null=0.0, bad=0.0) if sp["bfac"] is not None else np.zeros(n)
+    coord = np.stack(
+        [_f32(buf, sp["x"]), _f32(buf, sp["y"]), _f32(buf, sp["z"])], axis=1
+    )
+    occ = (
+        _f64(buf, sp["occ"], null=1.0, bad=1.0) if sp["occ"] is not None else np.ones(n)
+    )
+    bfac = (
+        _f64(buf, sp["bfac"], null=0.0, bad=0.0)
+        if sp["bfac"] is not None
+        else np.zeros(n)
+    )
 
     keep = None
     if altloc == "first" and sp["alt"] is not None and n:
@@ -412,15 +549,22 @@ def _assemble(buf: _Buffer, sp: dict, n: int, *, altloc: str, hetero_from_len: b
         if not is_null.all():
             is_alnum = np.array([s.isalnum() for s in alt_tab], np.uint8)
             keep = np.empty(n, np.uint8)
-            args = [np.ascontiguousarray(a, np.int32) for a in (chain_ids, res_id, ins_codes, resn_ids, alt_ids)]
-            lib().fj_first_altloc(n, *(ptr(a) for a in args), ptr(is_null), ptr(is_alnum), ptr(keep))
+            args = [
+                np.ascontiguousarray(a, np.int32)
+                for a in (chain_ids, res_id, ins_codes, resn_ids, alt_ids)
+            ]
+            lib().fj_first_altloc(
+                n, *(ptr(a) for a in args), ptr(is_null), ptr(is_alnum), ptr(keep)
+            )
             keep = keep.astype(bool)
 
     table = AtomTable(
         coord=coord,
         chain_id=_strings(chain_ids, chain_tab),
         res_id=res_id,
-        ins_code=np.array(ins_arr_tab)[ins_codes] if len(ins_codes) else np.zeros(0, "U1"),
+        ins_code=np.array(ins_arr_tab)[ins_codes]
+        if len(ins_codes)
+        else np.zeros(0, "U1"),
         res_name=_strings(resn_ids, resn_tab),
         atom_name=_strings(name_ids, name_tab),
         element=_strings(elem_ids, elem_tab),
@@ -431,7 +575,9 @@ def _assemble(buf: _Buffer, sp: dict, n: int, *, altloc: str, hetero_from_len: b
     return table[keep] if keep is not None and not keep.all() else table
 
 
-def read_pdb(path: str | Path, *, altloc: str = "first", threads: int | None = None) -> AtomTable:
+def read_pdb(
+    path: str | Path, *, altloc: str = "first", threads: int | None = None
+) -> AtomTable:
     """The ATOM / HETATM records of the first model (same one-call path as :func:`read_cif`)."""
     if altloc in ("first", "all") and not str(path).endswith(".gz"):
         table = _fast_read(1, str(path), None, threads, 1, True, altloc == "first")
@@ -483,7 +629,9 @@ def read_structure_file(path: str | Path, *, altloc: str = "first") -> AtomTable
 
 
 # ------------------------------------------------------------------------- writing
-def _factorize(values: np.ndarray, memo: dict | None = None) -> tuple[np.ndarray, list[str]]:
+def _factorize(
+    values: np.ndarray, memo: dict | None = None
+) -> tuple[np.ndarray, list[str]]:
     """``(ids int32, distinct strings)`` in first-occurrence order (native hash, no sort)."""
     values = np.asarray(values)
     key = id(values)
@@ -505,9 +653,14 @@ def _factorize(values: np.ndarray, memo: dict | None = None) -> tuple[np.ndarray
         count = lib().fj_factorize_u64(ptr(packed), n, ptr(ids), ptr(first))
         result = (ids, [str(s) for s in values[first[:count]]])
     else:  # long or non-ASCII strings: sort-based
-        uniq, index, inverse = np.unique(values, return_index=True, return_inverse=True)
+        _uniq, index, inverse = np.unique(
+            values, return_index=True, return_inverse=True
+        )
         order = np.argsort(np.argsort(index))
-        result = (order[inverse.reshape(-1)].astype(np.int32), [str(s) for s in values[np.sort(index)]])
+        result = (
+            order[inverse.reshape(-1)].astype(np.int32),
+            [str(s) for s in values[np.sort(index)]],
+        )
     if memo is not None:
         memo[key] = result
     return result
@@ -518,7 +671,9 @@ def cif_token(text: str) -> str:
     if text == "":
         return "?"
     needs = (
-        text[0] in "_#$'\"[];" or any(c in text for c in " \t\r\n") or text in (".", "?")
+        text[0] in "_#$'\"[];"
+        or any(c in text for c in " \t\r\n")
+        or text in (".", "?")
         or text.lower().startswith(("data_", "loop_", "save_", "global_", "stop_"))
     )
     if not needs:
@@ -553,7 +708,8 @@ class _FJCol(C.Structure):
 
 def _rows(columns: list[tuple], n: int, memo: dict | None = None) -> bytes:
     """Format ``n`` rows.  Columns are ``("s", values, null_token)``, ``("i", int32)``,
-    ``("f", float32, decimals)``, ``("c", token)``."""
+    ``("f", float32, decimals)``, ``("c", token)``.
+    """
     cols = (_FJCol * len(columns))()
     keep = []
     width = 1
@@ -600,9 +756,15 @@ def _category_text(name: str, columns: dict[str, list[str]]) -> str:
     """A small category (a few rows) in CIF text."""
     rows = len(next(iter(columns.values())))
     if rows == 1:
-        return "".join(f"_{name}.{k} {cif_token(str(v[0]))}\n" for k, v in columns.items()) + "#\n"
+        return (
+            "".join(f"_{name}.{k} {cif_token(str(v[0]))}\n" for k, v in columns.items())
+            + "#\n"
+        )
     head = "loop_\n" + "".join(f"_{name}.{k}\n" for k in columns)
-    body = "".join(" ".join(cif_token(str(columns[k][r])) for k in columns) + "\n" for r in range(rows))
+    body = "".join(
+        " ".join(cif_token(str(columns[k][r])) for k in columns) + "\n"
+        for r in range(rows)
+    )
     return head + body + "#\n"
 
 
@@ -625,26 +787,59 @@ def _cif_bytes_general(
     for cat, cols in (categories or {}).items():
         parts.append(_category_text(cat, cols).encode())
     items = [
-        "group_PDB", "id", "type_symbol", "label_atom_id", "label_alt_id", "label_comp_id", "label_asym_id",
-        "label_entity_id", "label_seq_id", "pdbx_PDB_ins_code", "Cartn_x", "Cartn_y", "Cartn_z", "occupancy",
-        "B_iso_or_equiv", "auth_seq_id", "auth_comp_id", "auth_asym_id", "auth_atom_id", "pdbx_PDB_model_num",
+        "group_PDB",
+        "id",
+        "type_symbol",
+        "label_atom_id",
+        "label_alt_id",
+        "label_comp_id",
+        "label_asym_id",
+        "label_entity_id",
+        "label_seq_id",
+        "pdbx_PDB_ins_code",
+        "Cartn_x",
+        "Cartn_y",
+        "Cartn_z",
+        "occupancy",
+        "B_iso_or_equiv",
+        "auth_seq_id",
+        "auth_comp_id",
+        "auth_asym_id",
+        "auth_atom_id",
+        "pdbx_PDB_model_num",
     ]
     hetero = np.where(table.hetero, "HETATM", "ATOM")
     if entity_id is None:
         # one entity per chain, numbered by first appearance (no bonds to say otherwise)
         chain_ids, _ = _factorize(table.chain_id)
         _, first, inverse = np.unique(chain_ids, return_index=True, return_inverse=True)
-        entity = (np.argsort(np.argsort(first))[inverse.reshape(-1)] + 1).astype(np.int32)
+        entity = (np.argsort(np.argsort(first))[inverse.reshape(-1)] + 1).astype(
+            np.int32
+        )
     else:
         entity = np.asarray(entity_id, np.int32)
     xyz = np.ascontiguousarray(table.coord, np.float32)
     cols = [
-        ("s", hetero, "?"), ("i", np.arange(1, n + 1, dtype=np.int32)), ("s", table.element, "?"),
-        ("s", table.atom_name, "?"), ("c", "."), ("s", table.res_name, "?"), ("s", table.chain_id, "?"),
-        ("i", entity), ("i", table.res_id.astype(np.int32)), ("s", table.ins_code, "?"),
-        ("f", xyz[:, 0], 3), ("f", xyz[:, 1], 3), ("f", xyz[:, 2], 3), ("d", table.occupancy, 2),
-        ("d", table.b_factor, 2), ("i", table.res_id.astype(np.int32)), ("s", table.res_name, "?"),
-        ("s", table.chain_id, "?"), ("s", table.atom_name, "?"), ("c", str(model_num)),
+        ("s", hetero, "?"),
+        ("i", np.arange(1, n + 1, dtype=np.int32)),
+        ("s", table.element, "?"),
+        ("s", table.atom_name, "?"),
+        ("c", "."),
+        ("s", table.res_name, "?"),
+        ("s", table.chain_id, "?"),
+        ("i", entity),
+        ("i", table.res_id.astype(np.int32)),
+        ("s", table.ins_code, "?"),
+        ("f", xyz[:, 0], 3),
+        ("f", xyz[:, 1], 3),
+        ("f", xyz[:, 2], 3),
+        ("d", table.occupancy, 2),
+        ("d", table.b_factor, 2),
+        ("i", table.res_id.astype(np.int32)),
+        ("s", table.res_name, "?"),
+        ("s", table.chain_id, "?"),
+        ("s", table.atom_name, "?"),
+        ("c", str(model_num)),
     ]
     for name in extra_columns:
         values = np.asarray(table.get_annotation(name))
@@ -664,11 +859,37 @@ def _cif_bytes_general(
     return b"".join(parts)
 
 
-_WCOL = np.dtype([("kind", "<i4"), ("dec", "<i4"), ("width", "<i4"), ("toklen", "<i4"), ("data", "<u8"), ("tok", "<u8")])
+_WCOL = np.dtype(
+    [
+        ("kind", "<i4"),
+        ("dec", "<i4"),
+        ("width", "<i4"),
+        ("toklen", "<i4"),
+        ("data", "<u8"),
+        ("tok", "<u8"),
+    ]
+)
 _ATOM_SITE_ITEMS = (
-    "group_PDB", "id", "type_symbol", "label_atom_id", "label_alt_id", "label_comp_id", "label_asym_id",
-    "label_entity_id", "label_seq_id", "pdbx_PDB_ins_code", "Cartn_x", "Cartn_y", "Cartn_z", "occupancy",
-    "B_iso_or_equiv", "auth_seq_id", "auth_comp_id", "auth_asym_id", "auth_atom_id", "pdbx_PDB_model_num",
+    "group_PDB",
+    "id",
+    "type_symbol",
+    "label_atom_id",
+    "label_alt_id",
+    "label_comp_id",
+    "label_asym_id",
+    "label_entity_id",
+    "label_seq_id",
+    "pdbx_PDB_ins_code",
+    "Cartn_x",
+    "Cartn_y",
+    "Cartn_z",
+    "occupancy",
+    "B_iso_or_equiv",
+    "auth_seq_id",
+    "auth_comp_id",
+    "auth_asym_id",
+    "auth_atom_id",
+    "pdbx_PDB_model_num",
 )
 
 
@@ -679,7 +900,9 @@ def _ustr(values: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(values)
 
 
-def _format_handle(spec: list[tuple], n: int, threads: int | None) -> tuple[int, list] | None:
+def _format_handle(
+    spec: list[tuple], n: int, threads: int | None
+) -> tuple[int, list] | None:
     """Rows of the columns in ``spec`` as CIF text, formatted natively into a native handle (None: general path).
 
     Column specs: ``("s", U-array, null_token)``, ``("i", int32)``, ``("f", float32, decimals)``,
@@ -692,14 +915,21 @@ def _format_handle(spec: list[tuple], n: int, threads: int | None) -> tuple[int,
     for k, s in enumerate(spec):
         kind = s[0]
         row = cols[k]
-        if kind == "s" or kind == "entity":
+        if kind in {"s", "entity"}:
             arr = _ustr(s[1])
             keep.append(arr)
-            row["kind"], row["width"], row["data"] = (0 if kind == "s" else 6), arr.dtype.itemsize // 4, arr.ctypes.data
+            row["kind"], row["width"], row["data"] = (
+                (0 if kind == "s" else 6),
+                arr.dtype.itemsize // 4,
+                arr.ctypes.data,
+            )
             if kind == "s":
                 tok = s[2].encode()
                 keep.append(tok)
-                row["toklen"], row["tok"] = len(tok), C.cast(C.c_char_p(tok), C.c_void_p).value
+                row["toklen"], row["tok"] = (
+                    len(tok),
+                    C.cast(C.c_char_p(tok), C.c_void_p).value,
+                )
         elif kind == "i":
             arr = np.ascontiguousarray(s[1], np.int32)
             keep.append(arr)
@@ -707,11 +937,19 @@ def _format_handle(spec: list[tuple], n: int, threads: int | None) -> tuple[int,
         elif kind in ("f", "d"):
             arr = np.ascontiguousarray(s[1], np.float32 if kind == "f" else np.float64)
             keep.append(arr)
-            row["kind"], row["dec"], row["data"] = (2 if kind == "f" else 4), s[2], arr.ctypes.data
+            row["kind"], row["dec"], row["data"] = (
+                (2 if kind == "f" else 4),
+                s[2],
+                arr.ctypes.data,
+            )
         elif kind == "c":
             tok = s[1].encode()
             keep.append(tok)
-            row["kind"], row["toklen"], row["tok"] = 3, len(tok), C.cast(C.c_char_p(tok), C.c_void_p).value
+            row["kind"], row["toklen"], row["tok"] = (
+                3,
+                len(tok),
+                C.cast(C.c_char_p(tok), C.c_void_p).value,
+            )
         elif kind == "id":
             row["kind"] = 5
         else:  # "het"
@@ -719,7 +957,9 @@ def _format_handle(spec: list[tuple], n: int, threads: int | None) -> tuple[int,
             keep.append(arr)
             row["kind"], row["data"] = 7, arr.ctypes.data
     status = C.c_int(0)
-    handle = d.fj_wr_format(cols.ctypes.data, len(cols), n, _threads(threads), C.byref(status))
+    handle = d.fj_wr_format(
+        cols.ctypes.data, len(cols), n, _threads(threads), C.byref(status)
+    )
     if status.value or not handle:
         return None
     return handle, keep
@@ -761,11 +1001,26 @@ def cif_parts(
     if xyz.dtype != np.float32 or not xyz.flags.c_contiguous:
         xyz = np.ascontiguousarray(xyz, np.float32)
     spec: list[tuple] = [
-        ("het", table.hetero), ("id",), ("s", table.element, "?"), ("s", table.atom_name, "?"), ("c", "."),
-        ("s", table.res_name, "?"), ("s", table.chain_id, "?"), entity, ("i", res_id), ("s", table.ins_code, "?"),
-        ("f", xyz[:, 0], 3), ("f", xyz[:, 1], 3), ("f", xyz[:, 2], 3), ("d", table.occupancy, 2),
-        ("d", table.b_factor, 2), ("i", res_id), ("s", table.res_name, "?"), ("s", table.chain_id, "?"),
-        ("s", table.atom_name, "?"), ("c", str(model_num)),
+        ("het", table.hetero),
+        ("id",),
+        ("s", table.element, "?"),
+        ("s", table.atom_name, "?"),
+        ("c", "."),
+        ("s", table.res_name, "?"),
+        ("s", table.chain_id, "?"),
+        entity,
+        ("i", res_id),
+        ("s", table.ins_code, "?"),
+        ("f", xyz[:, 0], 3),
+        ("f", xyz[:, 1], 3),
+        ("f", xyz[:, 2], 3),
+        ("d", table.occupancy, 2),
+        ("d", table.b_factor, 2),
+        ("i", res_id),
+        ("s", table.res_name, "?"),
+        ("s", table.chain_id, "?"),
+        ("s", table.atom_name, "?"),
+        ("c", str(model_num)),
     ]
     for name in extra_columns:
         values = np.asarray(table.get_annotation(name))
@@ -778,7 +1033,11 @@ def cif_parts(
     formatted = _format_handle(spec, n, threads)
     if formatted is None:
         general = _cif_bytes_general(
-            table, block=block, extra_columns=extra_columns, categories=categories, entity_id=entity_id,
+            table,
+            block=block,
+            extra_columns=extra_columns,
+            categories=categories,
+            entity_id=entity_id,
             model_num=model_num,
         )
         if save is None:
@@ -793,7 +1052,9 @@ def cif_parts(
     pre = b"".join(head)
     if save is not None:
         try:
-            err = lib().fj_wr_save(handle, save.encode(), pre, len(pre), b"#\n", 2, _threads(threads))
+            err = lib().fj_wr_save(
+                handle, save.encode(), pre, len(pre), b"#\n", 2, _threads(threads)
+            )
         finally:
             lib().fj_wr_free(handle)
         del keep
@@ -812,7 +1073,9 @@ def cif_bytes(table: AtomTable, **kwargs: object) -> bytes:
     ``extra_columns`` names annotation columns (``table.extra``) to append as further
     ``atom_site`` items; ``categories`` adds small categories before ``atom_site``.
     """
-    return b"".join(p if isinstance(p, bytes) else memoryview(p) for p in cif_parts(table, **kwargs))  # type: ignore[arg-type]
+    return b"".join(
+        p if isinstance(p, bytes) else memoryview(p) for p in cif_parts(table, **kwargs)
+    )  # type: ignore[arg-type]
 
 
 def write_cif(path: str | Path, table: AtomTable, **kwargs: object) -> Path:
@@ -823,7 +1086,11 @@ def write_cif(path: str | Path, table: AtomTable, **kwargs: object) -> Path:
         cif_parts(table, save=str(path), **kwargs)  # type: ignore[arg-type]
         return path
     parts = cif_parts(table, **kwargs)  # type: ignore[arg-type]
-    opener = (lambda: gzip.open(path, "wb", compresslevel=3)) if path.suffix == ".gz" else (lambda: open(path, "wb"))  # noqa: SIM115
+    opener = (
+        (lambda: gzip.open(path, "wb", compresslevel=3))  # noqa: SIM115
+        if path.suffix == ".gz"
+        else (lambda: open(path, "wb"))  # noqa: SIM115
+    )
     with opener() as handle:
         for p in parts:
             handle.write(p if isinstance(p, bytes) else memoryview(p))
@@ -833,18 +1100,39 @@ def write_cif(path: str | Path, table: AtomTable, **kwargs: object) -> Path:
 def pdb_buffer(table: AtomTable, *, threads: int | None = None) -> np.ndarray:
     """PDB text of ``table`` as a uint8 array (one-character chain ids; serial and residue numbers wrap)."""
     n = len(table)
-    name, resn, chain, ins, elem = (_ustr(table.atom_name), _ustr(table.res_name), _ustr(table.chain_id),
-                                    _ustr(table.ins_code), _ustr(table.element))
+    name, resn, chain, ins, elem = (
+        _ustr(table.atom_name),
+        _ustr(table.res_name),
+        _ustr(table.chain_id),
+        _ustr(table.ins_code),
+        _ustr(table.element),
+    )
     xyz = np.ascontiguousarray(table.coord, np.float32)
     occ = np.ascontiguousarray(table.occupancy, np.float64)
     bfac = np.ascontiguousarray(table.b_factor, np.float64)
     resid = np.ascontiguousarray(table.res_id, np.int32)
     hetero = np.ascontiguousarray(table.hetero).view(np.uint8)
     out = np.empty(n * 81 + 4, np.uint8)
-    w = lambda a: a.dtype.itemsize // 4  # noqa: E731
+    w = lambda a: a.dtype.itemsize // 4
     status = lib().fj_fast_write_pdb(
-        n, ptr(xyz), ptr(occ), ptr(bfac), ptr(resid), ptr(name), w(name), ptr(resn), w(resn), ptr(chain), w(chain),
-        ptr(ins), w(ins), ptr(elem), w(elem), ptr(hetero), ptr(out), _threads(threads),
+        n,
+        ptr(xyz),
+        ptr(occ),
+        ptr(bfac),
+        ptr(resid),
+        ptr(name),
+        w(name),
+        ptr(resn),
+        w(resn),
+        ptr(chain),
+        w(chain),
+        ptr(ins),
+        w(ins),
+        ptr(elem),
+        w(elem),
+        ptr(hetero),
+        ptr(out),
+        _threads(threads),
     )
     if status == 2:
         message = "Some chain IDs exceed 1 character"
@@ -860,11 +1148,19 @@ def pdb_bytes(table: AtomTable) -> bytes:
     return pdb_buffer(table).tobytes()
 
 
-def write_pdb(path: str | Path, table: AtomTable, *, threads: int | None = None) -> Path:
+def write_pdb(
+    path: str | Path, table: AtomTable, *, threads: int | None = None
+) -> Path:
     """Write ``table`` as a PDB file."""
     path = Path(path)
     out = pdb_buffer(table, threads=threads)
-    err = lib().fj_file_write(str(path).encode(), (C.c_void_p * 1)(ptr(out)), (C.c_size_t * 1)(len(out)), 1, _threads(threads))
+    err = lib().fj_file_write(
+        str(path).encode(),
+        (C.c_void_p * 1)(ptr(out)),
+        (C.c_size_t * 1)(len(out)),
+        1,
+        _threads(threads),
+    )
     if err:
         message = f"{path}: could not write (errno {err})"
         raise OSError(message)
@@ -890,7 +1186,9 @@ def _pdb_bytes_general(table: AtomTable) -> bytes:
     tab = _Table(texts)
     ids = [
         np.ascontiguousarray(a + b, np.int32)
-        for a, b in zip((name_ids, resn_ids, chain_ids, ins_ids, elem_ids), base, strict=True)
+        for a, b in zip(
+            (name_ids, resn_ids, chain_ids, ins_ids, elem_ids), base, strict=True
+        )
     ]
     xyz = np.ascontiguousarray(table.coord, np.float32)
     occ = np.ascontiguousarray(table.occupancy, np.float64)
@@ -900,7 +1198,17 @@ def _pdb_bytes_general(table: AtomTable) -> bytes:
     cap = n * 82 + 16
     out = np.empty(cap, np.uint8)
     written = lib().fj_write_pdb(
-        n, ptr(xyz), ptr(occ), ptr(bfac), ptr(resid), *(ptr(a) for a in ids), ptr(hetero), ptr(tab.offsets),
-        ptr(tab.blob), 1, ptr(out), cap,
+        n,
+        ptr(xyz),
+        ptr(occ),
+        ptr(bfac),
+        ptr(resid),
+        *(ptr(a) for a in ids),
+        ptr(hetero),
+        ptr(tab.offsets),
+        ptr(tab.blob),
+        1,
+        ptr(out),
+        cap,
     )
     return out[:written].tobytes() + b"END\n"

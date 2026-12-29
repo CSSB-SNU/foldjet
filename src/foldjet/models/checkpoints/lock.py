@@ -123,7 +123,7 @@ def verify(root: Path, *, quick: bool = False) -> list[str]:
     A model whose blob was converted and deleted is checked through its
     miniworld-format file.
     """
-    from foldjet.models.checkpoints import (  # noqa: PLC0415 - keep lock importable alone
+    from foldjet.models.checkpoints import (
         DEFAULT_FILES,
         NATIVE_FILES,
     )
@@ -154,16 +154,16 @@ def verify(root: Path, *, quick: bool = False) -> list[str]:
 
 def main(argv: list[str]) -> int:
     """``foldjet checkpoints verify [--quick] [--root DIR]``."""
-    import argparse  # noqa: PLC0415
+    import argparse
 
-    from foldjet.models.checkpoints import DEFAULT_DIR  # noqa: PLC0415
+    from foldjet.models.checkpoints import DEFAULT_DIR
 
     parser = argparse.ArgumentParser(prog="foldjet checkpoints")
     parser.add_argument("action", choices=["verify"])
     parser.add_argument("--quick", action="store_true", help="sizes only")
     parser.add_argument("--root", type=Path, default=DEFAULT_DIR)
     args = parser.parse_args(argv)
-    from foldjet.models.checkpoints.download import (  # noqa: PLC0415 - imports this module
+    from foldjet.models.checkpoints.download import (
         manual_models,
         model_pin,
     )
@@ -174,10 +174,10 @@ def main(argv: list[str]) -> int:
     unregistered = [optional[p] for p in found if p in optional]
     problems = [p for p in found if p not in optional]
     for problem in problems:
-        print(problem)  # noqa: T201 - CLI output contract
+        print(problem)
     for model in unregistered:
-        print(f"not registered  {model}  (foldjet weights register {model})")  # noqa: T201
+        print(f"not registered  {model}  (foldjet weights register {model})")
     if not problems:
         count = len(pins()) - len(unregistered)
-        print(f"{count} checkpoints match checkpoints.lock")  # noqa: T201
+        print(f"{count} checkpoints match checkpoints.lock")
     return 1 if problems else 0

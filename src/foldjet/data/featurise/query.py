@@ -71,7 +71,7 @@ def _read(path: str, json_path: Path | None) -> str:
     if raw[:6] == b"\xfd7zXZ\x00":
         return lzma.decompress(raw).decode()
     if raw[:4] == b"\x28\xb5\x2f\xfd":
-        import zstandard  # noqa: PLC0415 - only for zstd files
+        import zstandard
 
         return zstandard.ZstdDecompressor().stream_reader(raw).read().decode()
     return raw.decode("utf-8")
@@ -359,7 +359,7 @@ class Ligand:
             message = "Ligand must have one of CCD ID or SMILES set."
             raise ValueError(message)
         if self.smiles is not None:
-            from rdkit import Chem  # noqa: PLC0415
+            from rdkit import Chem
 
             if not Chem.MolFromSmiles(self.smiles):
                 message = f"Unable to make RDKit Mol from SMILES: {self.smiles}"
@@ -599,7 +599,7 @@ def _bonds(
     smiles = {c.id for c in chains if c.kind == "ligand" and c.smiles is not None}
     bonds = []
     for bond in raw:
-        if len(bond) != 2:  # noqa: PLR2004 - a bond has two ends
+        if len(bond) != 2:
             message = f"Bond {bond} must have 2 atoms, got {len(bond)}."
             raise ValueError(message)
         for atom in bond:

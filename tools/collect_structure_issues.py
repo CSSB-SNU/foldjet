@@ -179,7 +179,7 @@ def main() -> int:
             index += [f"### `{model}/sample-{i}/`", "", body, ""]
     (args.output / "issues.json").write_text(json.dumps(issues, indent=2) + "\n")
     (args.output / "README.md").write_text("\n".join(index) + "\n")
-    print(args.output / "README.md")  # noqa: T201 - CLI output contract
+    print(args.output / "README.md")
     return 0
 
 

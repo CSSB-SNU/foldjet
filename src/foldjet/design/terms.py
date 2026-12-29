@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """The weights' terms of use of every design model, in one registry, with one gate.
 
 A model whose weights restrict their use (:data:`REGISTRY` entry with ``accept_required``) prints its notice on every run that
@@ -22,7 +21,7 @@ __all__ = ["FLAG", "REGISTRY", "Terms", "TermsNotAccepted", "notice", "require",
 FLAG = "--accept-terms"
 
 
-class TermsNotAccepted(RuntimeError):  # noqa: N818 - the name a user reads in the message, not an internal error type
+class TermsNotAccepted(RuntimeError):
     """The notice was shown and :data:`FLAG` was not given."""
 
 
@@ -134,7 +133,9 @@ terms on your behalf. The code of AlphaFold is Apache-2.0 and is not what this n
 )
 
 #: model name (as the command line spells it) -> its weights terms.
-REGISTRY: dict[str, Terms] = {terms.model: terms for terms in (_AF2, _APNOVO, _ESM3, _ESMIF1, _GENIE3)}
+REGISTRY: dict[str, Terms] = {
+    terms.model: terms for terms in (_AF2, _APNOVO, _ESM3, _ESMIF1, _GENIE3)
+}
 
 _SHOWN: set[str] = set()
 
@@ -159,7 +160,13 @@ def notice(model: str) -> str:
     return f"{terms.title}\n{'=' * len(terms.title)}\n{terms.text}{tail}"
 
 
-def show(model: str, *, weights: Path | None = None, stream: TextIO | None = None, once: bool = False) -> None:
+def show(
+    model: str,
+    *,
+    weights: Path | None = None,
+    stream: TextIO | None = None,
+    once: bool = False,
+) -> None:
     """Print ``model``'s notice (and, where the registry says so, the licence file beside ``weights``)."""
     if once:  # a model that loads several checkpoints in one process (ESM-IF1) prints its notice once
         if model in _SHOWN:
@@ -169,11 +176,21 @@ def show(model: str, *, weights: Path | None = None, stream: TextIO | None = Non
     out.write(notice(model))
     if REGISTRY[model].show_licence_beside_weights:
         found = _licence_beside(Path(weights)) if weights is not None else None
-        out.write(found or f"(no README.md / LICENSE file in {weights}: nothing of the release's own text to show)\n")
+        out.write(
+            found
+            or f"(no README.md / LICENSE file in {weights}: nothing of the release's own text to show)\n"
+        )
     out.flush()
 
 
-def require(model: str, *, accepted: bool, weights: Path | None = None, stream: TextIO | None = None, once: bool = False) -> None:
+def require(
+    model: str,
+    *,
+    accepted: bool,
+    weights: Path | None = None,
+    stream: TextIO | None = None,
+    once: bool = False,
+) -> None:
     """Show the notice, then refuse unless this very command line accepted terms that need accepting.
 
     ``accepted`` is the value of :data:`FLAG` on the command that is running; nothing else is ever consulted.

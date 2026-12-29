@@ -1,4 +1,3 @@
-# ruff: noqa: E501, D401, PLC0415
 """Caliby sequence design: a backbone (or an ensemble of conformations of it) in, sequences and their Potts energies out.
 
 One call is: the Potts model of each conformation (:class:`~foldjet.design.caliby.core.CalibyNetwork`, once per input), the ensemble's models
@@ -63,7 +62,9 @@ def graph_limit(device: torch.device) -> int:
     """How many sequences per call still run as CUDA graphs on ``device`` (see :data:`GRAPH_MAX_SEQUENCES`)."""
     if device.type != "cuda":
         return 0
-    return GRAPH_MAX_SEQUENCES.get(torch.cuda.get_device_capability(device), GRAPH_MAX_DEFAULT)
+    return GRAPH_MAX_SEQUENCES.get(
+        torch.cuda.get_device_capability(device), GRAPH_MAX_DEFAULT
+    )
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,11 @@ def load_model(
     else:
         chosen = mpnn_backend(device) if backend == "auto" else backend
     network = CalibyNetwork(backend="pytorch")
-    state = random_released_state(random_seed) if checkpoint is None else read_state(checkpoint)
+    state = (
+        random_released_state(random_seed)
+        if checkpoint is None
+        else read_state(checkpoint)
+    )
     if checkpoint is None and random_seed is None:
         message = "load_model needs a checkpoint, or random_seed for random weights"
         raise ValueError(message)
@@ -114,7 +119,9 @@ def load_model(
         "caliby",
         {"CalibyEncoder": chosen},
         detail="engine MPNN encoder layers; decoder, Potts head and sampler: torch ops (cuBLAS GEMMs, one CUDA graph per 50 sweeps)",
-        triton_detail="the MPNN family's own engine kernels (RTX 5090 / A5000; Triton by design)" if chosen == "triton" else None,
+        triton_detail="the MPNN family's own engine kernels (RTX 5090 / A5000; Triton by design)"
+        if chosen == "triton"
+        else None,
     )
     return network
 
@@ -122,7 +129,11 @@ def load_model(
 def upload(array: np.ndarray, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     """``array`` on ``device``, enqueued behind the card's work and not waited for (pinned staging; a pageable copy returns only when the card has drained)."""
     host = torch.as_tensor(np.ascontiguousarray(array)).to(dtype)
-    return host.pin_memory().to(device, non_blocking=True) if device.type == "cuda" else host.to(device)
+    return (
+        host.pin_memory().to(device, non_blocking=True)
+        if device.type == "cuda"
+        else host.to(device)
+    )
 
 
 def _arrays(structure: Structure, device: torch.device) -> dict[str, torch.Tensor]:
@@ -139,7 +150,9 @@ def aggregate(members: list[PottsParameters]) -> PottsParameters:
     if len(members) == 1:
         return members[0]
     count = len(members)
-    present = torch.stack([m.node_mask for m in members]).prod(0)  # [1, L]: a position every conformation has
+    present = torch.stack([m.node_mask for m in members]).prod(
+        0
+    )  # [1, L]: a position every conformation has
     field = torch.stack([m.field for m in members]).sum(0) / count
     pair = present.unsqueeze(-1)
     couplings, indices, masks = [], [], []
@@ -197,8 +210,12 @@ class Pending:
         designs = []
         for row in range(len(tokens)):
             letters = "".join(STATE_LETTERS[t] for t in tokens[row, :length])
-            recovery = float((np.array(list(letters)) == native)[self.designable].mean())
-            designs.append(Design(letters, self.designable, float(energy[row]), recovery))
+            recovery = float(
+                (np.array(list(letters)) == native)[self.designable].mean()
+            )
+            designs.append(
+                Design(letters, self.designable, float(energy[row]), recovery)
+            )
         return designs
 
 
@@ -237,18 +254,26 @@ def start(
     device = next(model.parameters()).device
     length = len(structure.sequence)
     for other in ensemble:
-        if len(other.sequence) != length or not np.array_equal(other.residue_index, structure.residue_index) or not np.array_equal(
-            other.chain_index, structure.chain_index
+        if (
+            len(other.sequence) != length
+            or not np.array_equal(other.residue_index, structure.residue_index)
+            or not np.array_equal(other.chain_index, structure.chain_index)
         ):
             message = "an ensemble member must have the primary structure's residues: the same residue numbers and chains, in the same order"
             raise ValueError(message)
-    designable = counted_positions(structure, designed_chains, fixed=fixed, what="designed")
+    designable = counted_positions(
+        structure, designed_chains, fixed=fixed, what="designed"
+    )
     padded = [bucketed(s, BUCKET) for s in (structure, *ensemble)]
     total = len(padded[0].sequence)
     pad = total - length
     token_row = np.array(tokens_of(structure.sequence) + [UNKNOWN] * pad)
     designable_row = np.concatenate([designable, np.zeros(pad, bool)])
-    conditioned = upload(~designable_row & np.concatenate([structure.residue_mask, np.zeros(pad, bool)]), torch.float32, device)
+    conditioned = upload(
+        ~designable_row & np.concatenate([structure.residue_mask, np.zeros(pad, bool)]),
+        torch.float32,
+        device,
+    )
     sequence_in = upload(token_row, torch.long, device)
 
     members = []
@@ -256,7 +281,12 @@ def start(
         parts = _arrays(item, device)
         members.append(
             model.potts_parameters(
-                parts["backbone"][None], parts["mask"][None], parts["index"][None], parts["chain"][None], sequence_in[None], conditioned[None]
+                parts["backbone"][None],
+                parts["mask"][None],
+                parts["index"][None],
+                parts["chain"][None],
+                sequence_in[None],
+                conditioned[None],
             )
         )
     potts = aggregate(members)
@@ -269,12 +299,19 @@ def start(
     present = potts.node_mask[0]
     chain = padded[0].chain_index
     numbered = upload(chain - chain.min() + 1, torch.long, device) * present.long()
-    sampler = PottsSampler(field, potts.coupling_t[0], potts.neighbor_indices[0], numbered)
+    sampler = PottsSampler(
+        field, potts.coupling_t[0], potts.neighbor_indices[0], numbered
+    )
     allowed = upload(_allowed(token_row, designable_row, omit), torch.bool, device)
     first = upload(token_row, torch.long, device)
     tokens, energy = sampler.sample(
-        first, allowed, sweeps=sweeps, temperature=temperature, penalty=regularize == "lcp",
-        seed=seed, indices=list(range(sequences)),
+        first,
+        allowed,
+        sweeps=sweeps,
+        temperature=temperature,
+        penalty=regularize == "lcp",
+        seed=seed,
+        indices=list(range(sequences)),
         graph=graph and sequences <= graph_limit(device),
     )
     if tokens.is_cuda:
@@ -284,11 +321,19 @@ def start(
     return Pending(structure, designable, _Host(tokens, energy))
 
 
-def fasta(structure: Structure, designs: list[Design], *, name: str, temperature: float) -> str:
+def fasta(
+    structure: Structure, designs: list[Design], *, name: str, temperature: float
+) -> str:
     """The designs as FASTA, chains split by ``/``; the header carries the Potts energy as ``score`` (lower is better)."""
     return chain_fasta(
         structure.chain_index,
         structure.sequence,
-        ((f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}", d.sequence) for i, d in enumerate(designs, start=1)),
+        (
+            (
+                f"{name}, T={temperature}, sample={i}, U={d.energy:.4f}, seq_recovery={d.recovery:.4f}",
+                d.sequence,
+            )
+            for i, d in enumerate(designs, start=1)
+        ),
         native_header=f"{name}, T={temperature}, native",
     )

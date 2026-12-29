@@ -13,7 +13,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _backend(seed=0):  # noqa: ANN202
+def _backend(seed=0):
     import torch.nn.functional as F  # noqa: F401
     from foldjet_engine.modules import RFD4Trunk, RFD4TrunkConfig
 
@@ -21,11 +21,11 @@ def _backend(seed=0):  # noqa: ANN202
 
     g = torch.Generator(device="cuda").manual_seed(seed)
 
-    def w(*shape, scale=None):  # noqa: ANN002, ANN202
+    def w(*shape, scale=None):
         scale = scale if scale is not None else shape[-1] ** -0.5
         return (scale * torch.randn(*shape, device="cuda", generator=g)).bfloat16()
 
-    def ones(n):  # noqa: ANN202
+    def ones(n):
         return (1 + 0.1 * torch.randn(n, device="cuda", generator=g)).bfloat16()
 
     b = R.NativeRFD4Backend()
@@ -68,7 +68,7 @@ def _backend(seed=0):  # noqa: ANN202
     return b
 
 
-def _design(b, steps=3, seed=7):  # noqa: ANN202
+def _design(b, steps=3, seed=7):
     from foldjet.design.generation.native import DesignTask
     from foldjet.utils.seed import seed_all
 
@@ -108,7 +108,7 @@ def test_replay_without_pair_copy_uses_the_buffer():
     from foldjet.design.generation import rfd4_native as R
 
     class Doubler(torch.nn.Module):
-        def forward(self, s, z, c, mask):  # noqa: ANN202
+        def forward(self, s, z, c, mask):
             return s + c, z * 2
 
     graph = R._TrunkGraph(
@@ -143,12 +143,20 @@ def test_tight_extent_runs_a_ragged_trunk_and_matches_the_bucket():
     b = _backend()
     b._tight_capable = True
 
-    def run(**extra):  # noqa: ANN202
+    def run(**extra):
         b._trunk_graphs = {}
         b._pool = torch.cuda.graph_pool_handle()
-        task = DesignTask(model="rfd4", weights="w", out_dir="o", num_steps=3, extra=extra)
+        task = DesignTask(
+            model="rfd4", weights="w", out_dir="o", num_steps=3, extra=extra
+        )
         seed_all(7)
-        out = b.sample_one(task, design_idx=0, binder_len=100, bucket_len=128, device=torch.device("cuda"))
+        out = b.sample_one(
+            task,
+            design_idx=0,
+            binder_len=100,
+            bucket_len=128,
+            device=torch.device("cuda"),
+        )
         return out, b._trunk_graphs[128].extent
 
     tight, extent = run()
@@ -157,14 +165,26 @@ def test_tight_extent_runs_a_ragged_trunk_and_matches_the_bucket():
     assert extent_full == 128
     assert np.isfinite(tight.coords_ca).all()
     scale = float(np.abs(full.coords_ca).max())
-    assert float(np.abs(tight.coords_ca - full.coords_ca).max()) <= 2e-2 * max(scale, 1.0)
+    assert float(np.abs(tight.coords_ca - full.coords_ca).max()) <= 2e-2 * max(
+        scale, 1.0
+    )
     # a shorter design after a longer one replays the held, wider graph; a longer one replaces it
-    assert b._get_trunk_graph(128, 64).extent == 128  # the held (bucket-wide) graph serves it
+    assert (
+        b._get_trunk_graph(128, 64).extent == 128
+    )  # the held (bucket-wide) graph serves it
     b._trunk_graphs = {}
     b._pool = torch.cuda.graph_pool_handle()
     assert b._get_trunk_graph(128, 64).extent == 64
     assert b._get_trunk_graph(128, 48).extent == 64
-    b._trunk_graphs[128] = R._TrunkGraph(b.trunk, 64, token_dim=768, pair_dim=384, cond_dim=256, device=torch.device("cuda"), pool=b._pool)
+    b._trunk_graphs[128] = R._TrunkGraph(
+        b.trunk,
+        64,
+        token_dim=768,
+        pair_dim=384,
+        cond_dim=256,
+        device=torch.device("cuda"),
+        pool=b._pool,
+    )
     assert b._get_trunk_graph(128, 112).extent == 112
 
 
@@ -178,11 +198,11 @@ def test_step_fuse_config_switches_the_step_kernels():
     calls = {"pre": 0, "post": 0}
     real_pre, real_post = R.step_glue.step_pre, R.step_glue.step_post
 
-    def pre(*a, **k):  # noqa: ANN002, ANN003, ANN202
+    def pre(*a, **k):
         calls["pre"] += 1
         return real_pre(*a, **k)
 
-    def post(*a, **k):  # noqa: ANN002, ANN003, ANN202
+    def post(*a, **k):
         calls["post"] += 1
         return real_post(*a, **k)
 

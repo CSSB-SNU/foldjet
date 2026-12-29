@@ -1,4 +1,4 @@
-# ruff: noqa: FBT003, N811, PLR0911, PLR0915
+# ruff: noqa: N811
 # Preserve released potential equations; migration tests compare their AST.
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Aureka AI Research

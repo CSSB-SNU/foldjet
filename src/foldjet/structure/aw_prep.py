@@ -25,12 +25,67 @@ from foldjet.structure.atomarray import AtomArray, BondList, BondType
 from foldjet.structure.aw_ids import _components, add_id_and_entity_annotations
 
 _H = frozenset(K.HYDROGEN_LIKE_SYMBOLS)
-_NON_HETERO = frozenset(["ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU", "LYS", "MET", "PHE", "PRO", "PYL", "SER", "THR", "TRP", "TYR",
-                         "VAL", "SEC", "A", "DA", "G", "DG", "C", "DC", "U", "DT"])  # residues with ATOM records (ported list)
+_NON_HETERO = frozenset(
+    [
+        "ALA",
+        "ARG",
+        "ASN",
+        "ASP",
+        "CYS",
+        "GLN",
+        "GLU",
+        "GLY",
+        "HIS",
+        "ILE",
+        "LEU",
+        "LYS",
+        "MET",
+        "PHE",
+        "PRO",
+        "PYL",
+        "SER",
+        "THR",
+        "TRP",
+        "TYR",
+        "VAL",
+        "SEC",
+        "A",
+        "DA",
+        "G",
+        "DG",
+        "C",
+        "DC",
+        "U",
+        "DT",
+    ]
+)  # residues with ATOM records (ported list)
 _ORDER = K.BIOTITE_BOND_TYPE_TO_BOND_ORDER
-_BOND_ORDER_NUM = [_ORDER[n] for n in ("ANY", "SINGLE", "DOUBLE", "TRIPLE", "QUADRUPLE", "AROMATIC_SINGLE", "AROMATIC_DOUBLE", "AROMATIC_TRIPLE", "COORDINATION", "SINGLE")]
-LINK_PRODUCT_CHARGES = {("B", 0, 4): -1, ("C", 1, 4): 0, ("N", 0, 4): 1, ("O", -1, 2): 0, ("O", 0, 1): -1, ("P", 0, 4): 1,
-                        ("S", 0, 3): 1, ("SE", 0, 1): -1, ("SE", 0, 3): 1}  # formal-charge changes of a link product (ported table)
+_BOND_ORDER_NUM = [
+    _ORDER[n]
+    for n in (
+        "ANY",
+        "SINGLE",
+        "DOUBLE",
+        "TRIPLE",
+        "QUADRUPLE",
+        "AROMATIC_SINGLE",
+        "AROMATIC_DOUBLE",
+        "AROMATIC_TRIPLE",
+        "COORDINATION",
+        "SINGLE",
+    )
+]
+LINK_PRODUCT_CHARGES = {
+    ("B", 0, 4): -1,
+    ("C", 1, 4): 0,
+    ("N", 0, 4): 1,
+    ("O", -1, 2): 0,
+    ("O", 0, 1): -1,
+    ("P", 0, 4): 1,
+    ("S", 0, 3): 1,
+    ("SE", 0, 1): -1,
+    ("SE", 0, 3): 1,
+}  # formal-charge changes of a link product (ported table)
 
 
 class AtomArrayStack:
@@ -41,7 +96,7 @@ class AtomArrayStack:
         self.coord = np.stack([m.coord for m in models])
 
     @classmethod
-    def _of(cls, base: Any, coord: np.ndarray) -> AtomArrayStack:  # noqa: ANN401
+    def _of(cls, base: Any, coord: np.ndarray) -> AtomArrayStack:
         out = cls.__new__(cls)
         object.__setattr__(out, "_base", base)
         out.coord = coord
@@ -56,12 +111,12 @@ class AtomArrayStack:
     def array_length(self) -> int:
         return len(self._base)
 
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+    def __getattr__(self, name: str) -> Any:
         if name in ("_base", "coord"):
             raise AttributeError(name)
         return getattr(self._base, name)
 
-    def __setattr__(self, name: str, value: Any) -> None:  # noqa: ANN401
+    def __setattr__(self, name: str, value: Any) -> None:
         if name in ("coord", "_base"):
             object.__setattr__(self, name, value)
         else:
@@ -70,7 +125,7 @@ class AtomArrayStack:
     def copy(self) -> AtomArrayStack:
         return self._of(self._base.copy(), self.coord.copy())
 
-    def __getitem__(self, index: Any) -> Any:  # noqa: ANN401
+    def __getitem__(self, index: Any) -> Any:
         if isinstance(index, tuple) and len(index) == 2:
             models, atoms = index
             base = self._base[atoms]
@@ -81,13 +136,15 @@ class AtomArrayStack:
             return out
         if isinstance(index, slice | list | np.ndarray):
             return self._of(self._base, self.coord[index])
-        raise NotImplementedError(f"AtomArrayStack index {type(index)} is not supported")
+        raise NotImplementedError(
+            f"AtomArrayStack index {type(index)} is not supported"
+        )
 
     def get_per_stack_annotation_categories(self) -> list[str]:
         return []
 
     def mask(self, expr: str) -> np.ndarray:
-        from foldjet.structure import aw_query  # noqa: PLC0415
+        from foldjet.structure import aw_query
 
         return aw_query.mask(self, expr)
 
@@ -96,12 +153,14 @@ class AtomArrayStack:
 
 
 def _custom_missing(what: str) -> NotImplementedError:
-    return NotImplementedError(f"native parse: {what} is not implemented (the input needs it; no fallback)")
+    return NotImplementedError(
+        f"native parse: {what} is not implemented (the input needs it; no fallback)"
+    )
 
 
 # --------------------------------------------------------------------------- component templates
-def _ccd():  # noqa: ANN202
-    from foldjet.structure.aw_ccd import ccd_index  # noqa: PLC0415
+def _ccd():
+    from foldjet.structure.aw_ccd import ccd_index
 
     return ccd_index()
 
@@ -127,9 +186,17 @@ def _base_template(code: str) -> AtomArray | None:
     t.set_annotation("res_name", np.full(n, code))
     t.set_annotation("atom_name", names)
     t.set_annotation("element", block.strings(c, "type_symbol"))
-    t.set_annotation("charge", np.nan_to_num(block.floats(c, "charge"), nan=0.0).astype(np.int8))
-    ctype = block.text("chem_comp", "type").strip().strip("'\"").upper() if "chem_comp" in block and block.has("chem_comp", "type") else "OTHER"
-    t.set_annotation("chem_comp_type", np.full(n, ctype, dtype=f"<U{K.MAX_CHEM_TYPE_LENGTH}"))
+    t.set_annotation(
+        "charge", np.nan_to_num(block.floats(c, "charge"), nan=0.0).astype(np.int8)
+    )
+    ctype = (
+        block.text("chem_comp", "type").strip().strip("'\"").upper()
+        if "chem_comp" in block and block.has("chem_comp", "type")
+        else "OTHER"
+    )
+    t.set_annotation(
+        "chem_comp_type", np.full(n, ctype, dtype=f"<U{K.MAX_CHEM_TYPE_LENGTH}")
+    )
     t.set_annotation("hetero", np.full(n, code not in _NON_HETERO))
 
     def col(item: str) -> np.ndarray:
@@ -137,21 +204,34 @@ def _base_template(code: str) -> AtomArray | None:
 
     t.set_annotation("is_aromatic", _flag(col("pdbx_aromatic_flag")))
     t.set_annotation("is_leaving_atom", _flag(col("pdbx_leaving_atom_flag")))
-    from foldjet.structure.aw_ccd import CUSTOM_ONLY  # noqa: PLC0415
+    from foldjet.structure.aw_ccd import CUSTOM_ONLY
 
-    for name, item, flag in (("alt_atom_id", "alt_atom_id", False), ("stereo", "pdbx_stereo_config", False), ("is_backbone_atom", "pdbx_backbone_atom_flag", True),
-                             ("is_n_terminal_atom", "pdbx_n_terminal_atom_flag", True), ("is_c_terminal_atom", "pdbx_c_terminal_atom_flag", True)):
+    for name, item, flag in (
+        ("alt_atom_id", "alt_atom_id", False),
+        ("stereo", "pdbx_stereo_config", False),
+        ("is_backbone_atom", "pdbx_backbone_atom_flag", True),
+        ("is_n_terminal_atom", "pdbx_n_terminal_atom_flag", True),
+        ("is_c_terminal_atom", "pdbx_c_terminal_atom_flag", True),
+    ):
         if code in CUSTOM_ONLY and not block.has(c, item):
             continue  # a component defined by the file carries only the columns the file authors
         t.set_annotation(name, _flag(col(item)) if flag else col(item))
     if "chem_comp_bond" in block:
-        from foldjet.structure.aw_funcs import _BOND_ORDER  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import _BOND_ORDER
 
         b = "chem_comp_bond"
         pos = {nm: i for i, nm in enumerate(names.tolist())}
-        rows = [(pos[x], pos[y], _BOND_ORDER.get((o.upper(), f), 0)) for x, y, o, f in zip(
-            block.strings(b, "atom_id_1"), block.strings(b, "atom_id_2"), block.strings(b, "value_order"),
-            block.strings(b, "pdbx_aromatic_flag"), strict=True) if x in pos and y in pos]
+        rows = [
+            (pos[x], pos[y], _BOND_ORDER.get((o.upper(), f), 0))
+            for x, y, o, f in zip(
+                block.strings(b, "atom_id_1"),
+                block.strings(b, "atom_id_2"),
+                block.strings(b, "value_order"),
+                block.strings(b, "pdbx_aromatic_flag"),
+                strict=True,
+            )
+            if x in pos and y in pos
+        ]
         t.bonds = BondList(n, np.array(rows, np.int64).reshape(-1, 3))
     else:
         t.bonds = BondList(n)
@@ -200,9 +280,12 @@ def _topology_leaving_groups(t: AtomArray) -> dict[str, tuple[tuple[str, ...], .
                         comp.append(w)
                 k += 1
             h = [i for i in comp if heavy[i]]
-            if all(flags[i] for i in (h if h else comp)):
+            if all(flags[i] for i in (h or comp)):
                 out.setdefault(str(t.atom_name[centre]), []).append(sorted(comp))
-    return {p: tuple(tuple(str(t.atom_name[i]) for i in g) for g in sorted(gs, key=min)) for p, gs in out.items()}
+    return {
+        p: tuple(tuple(str(t.atom_name[i]) for i in g) for g in sorted(gs, key=min))
+        for p, gs in out.items()
+    }
 
 
 @functools.lru_cache(maxsize=2048)
@@ -214,13 +297,23 @@ def leaving_groups(code: str) -> dict[str, tuple[tuple[str, ...], ...]]:
 
 
 @functools.lru_cache(maxsize=2048)
-def _atom_names(code: str) -> tuple[frozenset[str], frozenset[str], dict[str, str]] | None:
+def _atom_names(
+    code: str,
+) -> tuple[frozenset[str], frozenset[str], dict[str, str]] | None:
     t = _base_template(code)
     if t is None:
         return None
     std = frozenset(t.atom_name.tolist())
-    alt_ids = t.alt_atom_id.tolist() if "alt_atom_id" in t.get_annotation_categories() else [""] * len(t)
-    alt = {a: s for a, s in zip(alt_ids, t.atom_name.tolist(), strict=True) if a not in ("", "?", ".")}
+    alt_ids = (
+        t.alt_atom_id.tolist()
+        if "alt_atom_id" in t.get_annotation_categories()
+        else [""] * len(t)
+    )
+    alt = {
+        a: s
+        for a, s in zip(alt_ids, t.atom_name.tolist(), strict=True)
+        if a not in ("", "?", ".")
+    }
     return std, frozenset(alt), alt
 
 
@@ -228,12 +321,15 @@ def _atom_names(code: str) -> tuple[frozenset[str], frozenset[str], dict[str, st
 @functools.lru_cache(maxsize=4096)
 def _comp_info(code: str) -> tuple[str | None, str | None]:
     """``(chem_comp type, one-letter code)`` of a component (``None``: not in the CCD)."""
-    from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
+    from foldjet.structure.aw_ccd import get_chem_comp_type
 
     index = _ccd()
-    if code in K.STANDARD_AA or code in K.STANDARD_DNA or code in K.STANDARD_RNA:
-        ctype = get_chem_comp_type(code)
-    elif code in index:
+    if (
+        code in K.STANDARD_AA
+        or code in K.STANDARD_DNA
+        or code in K.STANDARD_RNA
+        or code in index
+    ):
         ctype = get_chem_comp_type(code)
     else:
         return None, None
@@ -242,13 +338,16 @@ def _comp_info(code: str) -> tuple[str | None, str | None]:
         block = index.block(code)
         if "chem_comp" in block and block.has("chem_comp", "one_letter_code"):
             one = block.text("chem_comp", "one_letter_code").strip()
-            if block.has("chem_comp", "three_letter_code") and block.text("chem_comp", "three_letter_code").strip() != code:
+            if (
+                block.has("chem_comp", "three_letter_code")
+                and block.text("chem_comp", "three_letter_code").strip() != code
+            ):
                 one = None  # the reference maps by three-letter code: components whose code differs from their id have no entry
     return ctype, one
 
 
-def _one_letter(code: str, chain_type: Any, canonical: bool) -> str:  # noqa: ANN401
-    from foldjet.structure.aw_providers import ChainType, ChainTypeInfo  # noqa: PLC0415
+def _one_letter(code: str, chain_type: Any, canonical: bool) -> str:
+    from foldjet.structure.aw_providers import ChainType, ChainTypeInfo
 
     if code == K.GAP:
         return K.GAP_ONE_LETTER
@@ -265,21 +364,27 @@ def _one_letter(code: str, chain_type: Any, canonical: bool) -> str:  # noqa: AN
     return "X"
 
 
-def _sequences(res_names: list[str], chain_type: Any) -> tuple[str, str]:  # noqa: ANN401
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+def _sequences(res_names: list[str], chain_type: Any) -> tuple[str, str]:
+    from foldjet.structure.aw_providers import ChainType
 
     if ChainType(int(chain_type)).is_polymer():
-        return ("".join(_one_letter(r, chain_type, False) for r in res_names), "".join(_one_letter(r, chain_type, True) for r in res_names))
+        return (
+            "".join(_one_letter(r, chain_type, False) for r in res_names),
+            "".join(_one_letter(r, chain_type, True) for r in res_names),
+        )
     return "X" * len(res_names), "X" * len(res_names)
 
 
 def _update_sequences(info: dict) -> None:
-    info["processed_entity_non_canonical_sequence"], info["processed_entity_canonical_sequence"] = _sequences(info["res_name"], info["chain_type"])
+    (
+        info["processed_entity_non_canonical_sequence"],
+        info["processed_entity_canonical_sequence"],
+    ) = _sequences(info["res_name"], info["chain_type"])
 
 
-def _infer_chain_type(seq: list[str]) -> Any:  # noqa: ANN401
-    from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+def _infer_chain_type(seq: list[str]) -> Any:
+    from foldjet.structure.aw_ccd import get_chem_comp_type
+    from foldjet.structure.aw_providers import ChainType
 
     n = dict.fromkeys(("aa", "D", "L", "dna", "rna", "non"), 0)
     for name in seq:
@@ -313,8 +418,13 @@ def _infer_chain_type(seq: list[str]) -> Any:  # noqa: ANN401
     raise ValueError(message)
 
 
-def build_chain_info(atoms: AtomArray, entity: dict | None = None, entity_poly: dict | None = None, entity_poly_seq: dict | None = None) -> dict:
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+def build_chain_info(
+    atoms: AtomArray,
+    entity: dict | None = None,
+    entity_poly: dict | None = None,
+    entity_poly_seq: dict | None = None,
+) -> dict:
+    from foldjet.structure.aw_providers import ChainType
 
     cats = atoms.get_annotation_categories()
     if "transformation_id" in cats:
@@ -331,26 +441,53 @@ def build_chain_info(atoms: AtomArray, entity: dict | None = None, entity_poly: 
             ct = ChainType.NON_POLYMER
         else:
             ct = _infer_chain_type(seq)
-        info[chain] = {"chain_type": ct, "is_polymer": ct.is_polymer(), "res_id": atoms.res_id[starts][sel].tolist(), "res_name": seq}
+        info[chain] = {
+            "chain_type": ct,
+            "is_polymer": ct.is_polymer(),
+            "res_id": atoms.res_id[starts][sel].tolist(),
+            "res_name": seq,
+        }
         if "label_entity_id" in cats:
-            info[chain]["label_entity"] = str(atoms.label_entity_id[atoms.chain_id == chain][0])
+            info[chain]["label_entity"] = str(
+                atoms.label_entity_id[atoms.chain_id == chain][0]
+            )
     if entity is not None or entity_poly is not None:
         if not any("label_entity" in v for v in info.values()):
             message = "Entity data provided (entity/entity_poly) but no chains have label_entity field."
             raise ValueError(message)
-        ent = {str(e): {k: str(v[i]) for k, v in entity.items()} for i, e in enumerate(entity["id"])} if entity and "id" in entity else {}
-        poly = {str(e): {k: str(v[i]) for k, v in entity_poly.items()} for i, e in enumerate(entity_poly["entity_id"])} if entity_poly and "entity_id" in entity_poly else {}
-        for chain, v in info.items():
+        ent = (
+            {
+                str(e): {k: str(v[i]) for k, v in entity.items()}
+                for i, e in enumerate(entity["id"])
+            }
+            if entity and "id" in entity
+            else {}
+        )
+        poly = (
+            {
+                str(e): {k: str(v[i]) for k, v in entity_poly.items()}
+                for i, e in enumerate(entity_poly["entity_id"])
+            }
+            if entity_poly and "entity_id" in entity_poly
+            else {}
+        )
+        for v in info.values():
             eid = v.get("label_entity")
             if not eid:
                 continue
             ed, pd = ent.get(eid, {}), poly.get(eid, {})
             ec = ed.get("pdbx_ec", "?")
-            v["ec_numbers"] = [x.strip() for x in ec.split(",")] if ec and ec != "?" else []
+            v["ec_numbers"] = (
+                [x.strip() for x in ec.split(",")] if ec and ec != "?" else []
+            )
             if "pdbx_seq_one_letter_code_can" in pd:
-                v["unprocessed_entity_canonical_sequence"] = pd["pdbx_seq_one_letter_code_can"].replace("\n", "")
+                v["unprocessed_entity_canonical_sequence"] = pd[
+                    "pdbx_seq_one_letter_code_can"
+                ].replace("\n", "")
             if "pdbx_seq_one_letter_code" in pd:
-                v["unprocessed_entity_non_canonical_sequence"] = pd["pdbx_seq_one_letter_code"].replace("\n", "")
+                v["unprocessed_entity_non_canonical_sequence"] = pd[
+                    "pdbx_seq_one_letter_code"
+                ].replace("\n", "")
             if "type" in pd:
                 ct = _chain_type_from_name(pd["type"])
                 v["chain_type"], v["is_polymer"] = ct, ct.is_polymer()
@@ -372,8 +509,15 @@ def build_chain_info(atoms: AtomArray, entity: dict | None = None, entity_poly: 
             m = entity_poly_seq["entity_id"].astype(str) == str(eid)
             if not m.any():
                 continue
-            v["has_sequence_heterogeneity"] = bool(np.any(entity_poly_seq["hetero"][m].astype(str) == "y")) if "hetero" in entity_poly_seq else False
-            ids, names = entity_poly_seq["num"][m].astype(int), entity_poly_seq["mon_id"][m]
+            v["has_sequence_heterogeneity"] = (
+                bool(np.any(entity_poly_seq["hetero"][m].astype(str) == "y"))
+                if "hetero" in entity_poly_seq
+                else False
+            )
+            ids, names = (
+                entity_poly_seq["num"][m].astype(int),
+                entity_poly_seq["mon_id"][m],
+            )
             have = np.array(v["res_id"]).astype(int)
             miss = ~np.isin(ids, have)
             if miss.any():
@@ -390,16 +534,26 @@ def build_chain_info(atoms: AtomArray, entity: dict | None = None, entity_poly: 
     return {k: v for k, v in info.items() if k in present and "res_name" in v}
 
 
-def _chain_type_from_name(name: str) -> Any:  # noqa: ANN401
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+def _chain_type_from_name(name: str) -> Any:
+    from foldjet.structure.aw_providers import ChainType
 
     return ChainType.as_enum(_MMCIF_TYPES.get(name.strip().lower(), name))
 
 
-_MMCIF_TYPES = {"polypeptide(l)": "POLYPEPTIDE_L", "polypeptide(d)": "POLYPEPTIDE_D", "polydeoxyribonucleotide": "DNA",
-                "polyribonucleotide": "RNA", "polydeoxyribonucleotide/polyribonucleotide hybrid": "DNA_RNA_HYBRID",
-                "cyclic-pseudo-peptide": "CYCLIC_PSEUDO_PEPTIDE", "peptide nucleic acid": "PEPTIDE_NUCLEIC_ACID", "other": "OTHER_POLYMER",
-                "non-polymer": "NON_POLYMER", "branched": "BRANCHED", "macrolide": "MACROLIDE", "water": "WATER"}
+_MMCIF_TYPES = {
+    "polypeptide(l)": "POLYPEPTIDE_L",
+    "polypeptide(d)": "POLYPEPTIDE_D",
+    "polydeoxyribonucleotide": "DNA",
+    "polyribonucleotide": "RNA",
+    "polydeoxyribonucleotide/polyribonucleotide hybrid": "DNA_RNA_HYBRID",
+    "cyclic-pseudo-peptide": "CYCLIC_PSEUDO_PEPTIDE",
+    "peptide nucleic acid": "PEPTIDE_NUCLEIC_ACID",
+    "other": "OTHER_POLYMER",
+    "non-polymer": "NON_POLYMER",
+    "branched": "BRANCHED",
+    "macrolide": "MACROLIDE",
+    "water": "WATER",
+}
 
 
 # --------------------------------------------------------------------------- atom-level steps
@@ -407,10 +561,14 @@ def _keep(atoms: AtomArray, keep: np.ndarray) -> AtomArray:
     return atoms if keep.all() else atoms[keep]
 
 
-def remove_components(atoms: AtomArray, remove_waters: bool = True, remove_ccds: tuple = ()) -> AtomArray:  # noqa: FBT001, FBT002
+def remove_components(
+    atoms: AtomArray, remove_waters: bool = True, remove_ccds: tuple = ()
+) -> AtomArray:
     if not remove_ccds and not remove_waters:
         return atoms
-    drop = {c.upper() for c in remove_ccds} | (set(K.WATER_LIKE_CCDS) if remove_waters else set())
+    drop = {c.upper() for c in remove_ccds} | (
+        set(K.WATER_LIKE_CCDS) if remove_waters else set()
+    )
     keep = ~np.isin(atoms.res_name, list(drop))
     if remove_ccds and keep.any() and not keep.all() and atoms.bonds is not None:
         starts = atoms.get_residue_starts(add_exclusive_stop=True)
@@ -427,7 +585,7 @@ def remove_components(atoms: AtomArray, remove_waters: bool = True, remove_ccds:
 
 
 def mse_to_met(atoms: AtomArray, chain_info: dict | None = None) -> AtomArray:
-    from foldjet.structure.aw_funcs import standardize_order  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import standardize_order
 
     mse = atoms.res_name == "MSE"
     if mse.any():
@@ -495,17 +653,23 @@ def standardize_atom_names(atoms: AtomArray) -> AtomArray:
             if atoms.element[s + j] in _H:
                 keep[s + j] = False
             else:
-                message = (f"Atom '{nm}' in residue {code} (chain {atoms.chain_id[s]}, res_id {atoms.res_id[s]}) matches neither "
-                           "standard nor alternative CCD names. If this is a custom component, provide its chem_comp_atom and chem_comp_bond definitions.")
+                message = (
+                    f"Atom '{nm}' in residue {code} (chain {atoms.chain_id[s]}, res_id {atoms.res_id[s]}) matches neither "
+                    "standard nor alternative CCD names. If this is a custom component, provide its chem_comp_atom and chem_comp_bond definitions."
+                )
                 raise ValueError(message)
     return _keep(atoms, keep)
 
 
 def _common_concat(parts: list[AtomArray]) -> AtomArray:
     """Concatenation keeping the annotations every part has (biotite's rule for differing sets)."""
-    from foldjet.structure.atomarray import concatenate  # noqa: PLC0415
+    from foldjet.structure.atomarray import concatenate
 
-    common = [n for n in parts[0].get_annotation_categories() if all(n in p.get_annotation_categories() for p in parts[1:])]
+    common = [
+        n
+        for n in parts[0].get_annotation_categories()
+        if all(n in p.get_annotation_categories() for p in parts[1:])
+    ]
     trimmed = []
     for p in parts:
         q = p.copy() if len(p.get_annotation_categories()) != len(common) else p
@@ -515,7 +679,9 @@ def _common_concat(parts: list[AtomArray]) -> AtomArray:
     return concatenate(trimmed)
 
 
-def _residue_starts(chain: np.ndarray, res_id: np.ndarray, ins: np.ndarray, name: np.ndarray) -> np.ndarray:
+def _residue_starts(
+    chain: np.ndarray, res_id: np.ndarray, ins: np.ndarray, name: np.ndarray
+) -> np.ndarray:
     """Residue starts (and the exclusive end) of a chain's columns, as ``AtomArray.get_residue_starts``."""
     n = len(chain)
     change = np.zeros(n, bool)
@@ -540,11 +706,15 @@ def _missing_of(code: str, hydrogen_policy: str, have: frozenset) -> tuple | Non
         sel = np.flatnonzero(~np.isin(t.atom_name, list(have)))
         if not len(sel):
             return None
-    return {n: t.get_annotation(n)[sel] for n in t.get_annotation_categories()}, len(sel)
+    return {n: t.get_annotation(n)[sel] for n in t.get_annotation_categories()}, len(
+        sel
+    )
 
 
-def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str = "keep") -> AtomArray:  # noqa: C901, PLR0912, PLR0915
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+def add_missing_atoms(
+    atoms: AtomArray, chain_info: dict, hydrogen_policy: str = "keep"
+) -> AtomArray:
+    from foldjet.structure.aw_providers import ChainType
 
     cats = atoms.get_annotation_categories()
     if "charge" not in cats:
@@ -556,7 +726,9 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
     key = "chain_iid" if "chain_iid" in cats else "chain_id"
     ids = atoms.get_annotation(key)
     first = np.unique(ids, return_index=True)[1]
-    specs: list[tuple[dict, int, dict]] = []  # (template columns, atoms, scalar annotations) per inserted piece
+    specs: list[
+        tuple[dict, int, dict]
+    ] = []  # (template columns, atoms, scalar annotations) per inserted piece
     positions: list[int] = []
     alt_dtype = atoms.label_alt_id.dtype if "label_alt_id" in cats else None
     for ident in ids[np.sort(first)]:
@@ -568,20 +740,44 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
         ci = chain_info[chain]
         seq, res_ids = ci["res_name"], ci["res_id"]
         chain_type = ChainType.as_enum(ci["chain_type"])
-        s_chain, s_rid, s_ins, s_name, s_atom = (atoms.get_annotation(n)[idx] for n in ("chain_id", "res_id", "ins_code", "res_name", "atom_name"))
+        s_chain, s_rid, s_ins, s_name, s_atom = (
+            atoms.get_annotation(n)[idx]
+            for n in ("chain_id", "res_id", "ins_code", "res_name", "atom_name")
+        )
         rs = _residue_starts(s_chain, s_rid, s_ins, s_name)
         keys: dict[tuple[int, int], tuple[int, int]] = {}
         seen: dict[int, int] = {}
-        for s, e, r in zip(rs[:-1].tolist(), rs[1:].tolist(), s_rid[rs[:-1]].tolist(), strict=True):
+        for s, e, r in zip(
+            rs[:-1].tolist(), rs[1:].tolist(), s_rid[rs[:-1]].tolist(), strict=True
+        ):
             keys[(r, seen.get(r, 0))] = (s, e)
             seen[r] = seen.get(r, 0) + 1
         sorted_keys = sorted(keys)
         rank = {k: i for i, k in enumerate(sorted_keys)}
-        level = {n: atoms.get_annotation(n)[idx[0]] for n in (*K.CHAIN_LEVEL_ANNOTATIONS, *K.PN_UNIT_LEVEL_ANNOTATIONS, *K.MOLECULE_LEVEL_ANNOTATIONS,
-                                                              *K.TRANSFORMATION_LEVEL_ANNOTATIONS) if n in cats}
-        level["chain_type"], level["is_polymer"] = np.int8(chain_type), chain_type.is_polymer()
-        res_level = {n: atoms.get_annotation(n)[idx[rs[:-1]]] for n in K.RESIDUE_LEVEL_ANNOTATIONS if n in cats}
-        alt_scalar = np.array(".", dtype=alt_dtype)[()] if alt_dtype is not None else np.str_(".")
+        level = {
+            n: atoms.get_annotation(n)[idx[0]]
+            for n in (
+                *K.CHAIN_LEVEL_ANNOTATIONS,
+                *K.PN_UNIT_LEVEL_ANNOTATIONS,
+                *K.MOLECULE_LEVEL_ANNOTATIONS,
+                *K.TRANSFORMATION_LEVEL_ANNOTATIONS,
+            )
+            if n in cats
+        }
+        level["chain_type"], level["is_polymer"] = (
+            np.int8(chain_type),
+            chain_type.is_polymer(),
+        )
+        res_level = {
+            n: atoms.get_annotation(n)[idx[rs[:-1]]]
+            for n in K.RESIDUE_LEVEL_ANNOTATIONS
+            if n in cats
+        }
+        alt_scalar = (
+            np.array(".", dtype=alt_dtype)[()]
+            if alt_dtype is not None
+            else np.str_(".")
+        )
         nan, zero = np.float64("nan"), np.float64(0.0)
         seen_res: dict[int, int] = {}
         for code, rid in zip(seq, res_ids, strict=True):
@@ -594,22 +790,39 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
                 if got is None:
                     message = f"Cannot add completely missing residue {code} (res_id={rid}, chain={chain}): no CCD template available."
                     raise ValueError(message)
-                scal = {**level, "res_id": np.int64(rid), "occupancy": zero, "b_factor": nan, "label_alt_id": alt_scalar}
+                scal = {
+                    **level,
+                    "res_id": np.int64(rid),
+                    "occupancy": zero,
+                    "b_factor": nan,
+                    "label_alt_id": alt_scalar,
+                }
             else:
                 s, e = hit
                 if str(s_name[s]) != code:
                     message = f"Mismatch: residue ID {rid} in chain {chain} has name {s_name[s]} instead of {code}"
                     raise AssertionError(message)
-                got = _missing_of(code, hydrogen_policy, frozenset(s_atom[s:e].tolist()))
+                got = _missing_of(
+                    code, hydrogen_policy, frozenset(s_atom[s:e].tolist())
+                )
                 if got is None:
                     continue
                 r_index = int(np.searchsorted(rs[:-1], s))
-                scal = {**level, "occupancy": zero, "b_factor": nan, **{n: v[r_index] for n, v in res_level.items()}}
+                scal = {
+                    **level,
+                    "occupancy": zero,
+                    "b_factor": nan,
+                    **{n: v[r_index] for n, v in res_level.items()},
+                }
                 if alt_dtype is not None:
                     scal["label_alt_id"] = alt_scalar
             nxt = rank.get(rk)
             nxt = (nxt + 1) if nxt is not None else bisect.bisect_left(sorted_keys, rk)
-            pos = int(idx[-1]) + 1 if nxt >= len(sorted_keys) else int(idx[keys[sorted_keys[nxt]][0]])
+            pos = (
+                int(idx[-1]) + 1
+                if nxt >= len(sorted_keys)
+                else int(idx[keys[sorted_keys[nxt]][0]])
+            )
             specs.append((got[0], got[1], scal))
             positions.append(pos)
     if not specs:
@@ -621,7 +834,9 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
     common = [n for n in cats if all(n in pk for pk in piece_keys)]
     out = AtomArray(n_old + n_new, _defaults=False)
     pos_arr = np.repeat(np.asarray(positions, np.intp), lens)
-    order = np.argsort(np.concatenate((2 * np.arange(n_old) + 1, 2 * pos_arr)), kind="stable")
+    order = np.argsort(
+        np.concatenate((2 * np.arange(n_old) + 1, 2 * pos_arr)), kind="stable"
+    )
     for n in common:
         parts = []
         if all(n in s for _, _, s in specs):
@@ -629,15 +844,21 @@ def add_missing_atoms(atoms: AtomArray, chain_info: dict, hydrogen_policy: str =
             dt = np.result_type(*[np.asarray(v).dtype for v in vals])
             parts = np.repeat(np.array(vals, dtype=dt), lens)
         else:
-            parts = np.concatenate([np.full(g, s[n]) if n in s else t[n] for t, g, s in specs])
-        out._annot[n] = np.concatenate([atoms.get_annotation(n), parts])[order]  # noqa: SLF001
+            parts = np.concatenate(
+                [np.full(g, s[n]) if n in s else t[n] for t, g, s in specs]
+            )
+        out._annot[n] = np.concatenate([atoms.get_annotation(n), parts])[order]
     coord = np.full((n_old + n_new, 3), np.nan, np.float32)
     coord[:n_old] = atoms.coord
     object.__setattr__(out, "coord", coord[order])
     object.__setattr__(out, "box", atoms.box)
     inverse = np.empty(len(order), np.int64)
     inverse[order] = np.arange(len(order))
-    rows = atoms.bonds.as_array() if atoms.bonds is not None and len(atoms.bonds) else np.zeros((0, 3), np.int64)
+    rows = (
+        atoms.bonds.as_array()
+        if atoms.bonds is not None and len(atoms.bonds)
+        else np.zeros((0, 3), np.int64)
+    )
     rows = rows.copy()
     rows[:, :2] = inverse[rows[:, :2]]
     object.__setattr__(out, "bonds", BondList(len(order), rows))
@@ -662,7 +883,11 @@ def _residue_of(atoms: AtomArray) -> np.ndarray:
 def _inter_bonds(atoms: AtomArray) -> np.ndarray:
     b = atoms.bonds.as_array()
     b = b[b[:, 2] != BondType.COORDINATION]
-    ident = ["chain_id", "res_id", "ins_code"] + (["transformation_id"] if "transformation_id" in atoms.get_annotation_categories() else [])
+    ident = ["chain_id", "res_id", "ins_code"] + (
+        ["transformation_id"]
+        if "transformation_id" in atoms.get_annotation_categories()
+        else []
+    )
     inter = np.zeros(len(b), bool)
     for f in ident:
         v = atoms.get_annotation(f)
@@ -670,9 +895,11 @@ def _inter_bonds(atoms: AtomArray) -> np.ndarray:
     return b[inter]
 
 
-def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, sanitize: bool) -> AtomArray:  # noqa: FBT001
+def infer_bonds_from_residue_names(
+    atoms: AtomArray, custom: dict | None, sanitize: bool
+) -> AtomArray:
     """Residue bonds (component tables, file overrides), polymer links, and - when ``sanitize`` - the link chemistry."""
-    from foldjet.structure.aw_funcs import connect_via_residue_names  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import connect_via_residue_names
 
     if "charge" not in atoms.get_annotation_categories():
         message = "Bond inference requires a 'charge' annotation."
@@ -682,13 +909,18 @@ def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, saniti
     starts = atoms.get_residue_starts(add_exclusive_stop=True)
     plain = atoms.copy()
     plain.bonds = None
-    glob = connect_via_residue_names(plain, inter_residue=False, custom_bond_dict=None).as_array()  # layouts cached per residue type
+    glob = connect_via_residue_names(
+        plain, inter_residue=False, custom_bond_dict=None
+    ).as_array()  # layouts cached per residue type
     rows = [glob]
     if custom and any(str(n) in custom for n in np.unique(atoms.res_name)):
         names_all = atoms.atom_name.tolist()
         res_names = atoms.res_name
         merged_cache: dict = {}
-        cuts = np.searchsorted(np.searchsorted(starts, glob[:, 0], side="right") - 1, np.arange(len(starts)))
+        cuts = np.searchsorted(
+            np.searchsorted(starts, glob[:, 0], side="right") - 1,
+            np.arange(len(starts)),
+        )
         rows = []
         for r in range(len(starts) - 1):
             s, e = int(starts[r]), int(starts[r + 1])
@@ -699,13 +931,23 @@ def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, saniti
                 if local is None:
                     ov = custom[layout[0]]
                     names = {n: i for i, n in enumerate(layout[1])}
-                    extra = [(names[x], names[y], t) for (x, y), t in ov.items() if x in names and y in names]
+                    extra = [
+                        (names[x], names[y], t)
+                        for (x, y), t in ov.items()
+                        if x in names and y in names
+                    ]
                     local = b.copy()
                     local[:, :2] -= s
                     if extra:
-                        from foldjet.structure.atomarray import BondList as BL  # noqa: PLC0415
+                        from foldjet.structure.atomarray import (
+                            BondList as BL,
+                        )
 
-                        local = BL(e - s, local).merge(BL(e - s, np.array(extra, np.int64))).as_array()
+                        local = (
+                            BL(e - s, local)
+                            .merge(BL(e - s, np.array(extra, np.int64)))
+                            .as_array()
+                        )
                     merged_cache[layout] = local
                 b = local.copy()
                 b[:, :2] += s
@@ -717,9 +959,12 @@ def infer_bonds_from_residue_names(atoms: AtomArray, custom: dict | None, saniti
 
 
 def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
-    from foldjet.structure.aw_link import _HYD, polymerization_atoms, validate_polymer_bond_batch  # noqa: PLC0415
-    from foldjet.structure.aw_native import polymer_pairs  # noqa: PLC0415
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+    from foldjet.structure.aw_link import (
+        polymerization_atoms,
+        validate_polymer_bond_batch,
+    )
+    from foldjet.structure.aw_native import polymer_pairs
+    from foldjet.structure.aw_providers import ChainType
 
     if atoms.bonds is None or "chain_type" not in atoms.get_annotation_categories():
         return atoms
@@ -728,7 +973,7 @@ def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
     n_res = len(rs) - 1
     if n_res < 2:
         return atoms
-    from foldjet.structure.aw_funcs import residue_layouts  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import residue_layouts
 
     first = rs[:-1]
     res_name, chain_type = atoms.res_name[first], atoms.chain_type[first]
@@ -737,26 +982,45 @@ def _add_polymer_bonds(atoms: AtomArray) -> AtomArray:
     loc = np.full((len(rep), 2), -1, np.int64)
     for g, r0 in enumerate(rep.tolist()):
         s, e = int(rs[r0]), int(rs[r0 + 1])
-        sites = polymerization_atoms(str(res_name[r0]), ChainType.as_enum(int(chain_type[r0])))
+        sites = polymerization_atoms(
+            str(res_name[r0]), ChainType.as_enum(int(chain_type[r0]))
+        )
         where = {nm: i for i, nm in reversed(list(enumerate(names[s:e].tolist())))}
-        loc[g] = [where.get(sites[j], -1) if sites[j] is not None else -1 for j in (0, 1)]
+        loc[g] = [
+            where.get(sites[j], -1) if sites[j] is not None else -1 for j in (0, 1)
+        ]
     at = loc[layout]
     p0 = np.where(at[:, 0] >= 0, first + at[:, 0], -1)
     p1 = np.where(at[:, 1] >= 0, first + at[:, 1], -1)
     chain = np.unique(atoms.chain_id[first], return_inverse=True)[1]
-    tid = np.unique(atoms.transformation_id[first], return_inverse=True)[1] if "transformation_id" in cats else np.zeros(n_res, np.int64)
+    tid = (
+        np.unique(atoms.transformation_id[first], return_inverse=True)[1]
+        if "transformation_id" in cats
+        else np.zeros(n_res, np.int64)
+    )
     res_of = np.repeat(np.arange(n_res), np.diff(rs))
-    pairs = polymer_pairs(chain, tid, atoms.res_id[first].astype(np.int64), p0, p1, atoms.bonds.csr(), res_of, int(BondType.COORDINATION))
+    pairs = polymer_pairs(
+        chain,
+        tid,
+        atoms.res_id[first].astype(np.int64),
+        p0,
+        p1,
+        atoms.bonds.csr(),
+        res_of,
+        int(BondType.COORDINATION),
+    )
     if len(pairs):
         validate_polymer_bond_batch(atoms, pairs)
-        new = np.column_stack([pairs, np.full(len(pairs), int(BondType.SINGLE), np.int64)])
+        new = np.column_stack(
+            [pairs, np.full(len(pairs), int(BondType.SINGLE), np.int64)]
+        )
         atoms.bonds = atoms.bonds.merge(BondList(len(atoms), new))
     return atoms
 
 
 def _resolve_link_chemistry(atoms: AtomArray) -> AtomArray:
     """Leaving groups, bond orders, valence repair and charges of every bond between residues (see ``aw_link``)."""
-    from foldjet.structure.aw_link import resolve_link_chemistry  # noqa: PLC0415
+    from foldjet.structure.aw_link import resolve_link_chemistry
 
     return resolve_link_chemistry(atoms)
 
@@ -766,12 +1030,20 @@ def linked_ok(group: tuple[str, ...], linked_names: set[str]) -> bool:
 
 
 # --------------------------------------------------------------------------- annotations from the component
-_CCD_ANNOTS = ("charge", "stereo", "is_aromatic", "is_leaving_atom", "is_backbone_atom", "is_n_terminal_atom", "is_c_terminal_atom")
+_CCD_ANNOTS = (
+    "charge",
+    "stereo",
+    "is_aromatic",
+    "is_leaving_atom",
+    "is_backbone_atom",
+    "is_n_terminal_atom",
+    "is_c_terminal_atom",
+)
 
 
 def add_annotations_from_ccd(atoms: AtomArray) -> AtomArray:
     """Fill ``charge`` / ``stereo`` / ``is_aromatic`` / ``is_leaving_atom`` / backbone / terminal flags where missing (native loop)."""
-    from foldjet.structure import aw_native  # noqa: PLC0415
+    from foldjet.structure import aw_native
 
     n = len(atoms)
     annots = _CCD_ANNOTS
@@ -809,7 +1081,13 @@ def add_annotations_from_ccd(atoms: AtomArray) -> AtomArray:
                 v = t.get_annotation(a)[rows]
                 if a == "stereo":
                     stereo_width = max(stereo_width, v.dtype.itemsize // 4)
-                    v = np.array([stereo_values.setdefault(s, len(stereo_values)) for s in v.tolist()], np.int32)
+                    v = np.array(
+                        [
+                            stereo_values.setdefault(s, len(stereo_values))
+                            for s in v.tolist()
+                        ],
+                        np.int32,
+                    )
                 vals.append(v.astype(np.int32))
             else:
                 vals.append(np.zeros(len(rows), np.int32))
@@ -828,7 +1106,9 @@ def add_annotations_from_ccd(atoms: AtomArray) -> AtomArray:
         col = atoms.get_annotation(a)
         if a == "stereo":
             stereo_width = max(stereo_width, col.dtype.itemsize // 4)
-            cols[a_i] = [stereo_values.setdefault(s, len(stereo_values)) for s in col.tolist()]
+            cols[a_i] = [
+                stereo_values.setdefault(s, len(stereo_values)) for s in col.tolist()
+            ]
         else:
             cols[a_i] = col
         fixed[a] = col
@@ -840,10 +1120,23 @@ def add_annotations_from_ccd(atoms: AtomArray) -> AtomArray:
     stereo_miss = np.zeros(len(stereo_values), np.uint8)
     for s in ("", ".", "?"):
         stereo_miss[stereo_values[s]] = 1
-    rcode = np.repeat(code_slot[cinv], np.diff(atoms.get_residue_starts(add_exclusive_stop=True))).astype(np.int32)
+    rcode = np.repeat(
+        code_slot[cinv], np.diff(atoms.get_residue_starts(add_exclusive_stop=True))
+    ).astype(np.int32)
     tid = np.concatenate(tids) if ntv else np.zeros(1, np.int32)
-    aw_native.template_annotations(n, rcode, np.ascontiguousarray(ninv, np.int32), used, np.array(off, np.int64), tid, ntv, tv, has[:, :used].copy(),
-                                   cols, stereo_miss)
+    aw_native.template_annotations(
+        n,
+        rcode,
+        np.ascontiguousarray(ninv, np.int32),
+        used,
+        np.array(off, np.int64),
+        tid,
+        ntv,
+        tv,
+        has[:, :used].copy(),
+        cols,
+        stereo_miss,
+    )
     inv_stereo = np.array(list(stereo_values), dtype=f"U{stereo_width}")
     for a_i, a in enumerate(annots):
         if a not in created and a not in have:
@@ -861,9 +1154,19 @@ def add_annotations_from_ccd(atoms: AtomArray) -> AtomArray:
 def add_annotations_from_ccd_python(atoms: AtomArray) -> AtomArray:
     """Fill ``charge`` / ``stereo`` / ``is_aromatic`` / ``is_leaving_atom`` / backbone / terminal flags where missing."""
     n = len(atoms)
-    annots = ("charge", "stereo", "is_aromatic", "is_leaving_atom", "is_backbone_atom", "is_n_terminal_atom", "is_c_terminal_atom")
+    annots = (
+        "charge",
+        "stereo",
+        "is_aromatic",
+        "is_leaving_atom",
+        "is_backbone_atom",
+        "is_n_terminal_atom",
+        "is_c_terminal_atom",
+    )
     have = set(atoms.get_annotation_categories())
-    cols: dict[str, np.ndarray] = {a: atoms.get_annotation(a) for a in annots if a in have}
+    cols: dict[str, np.ndarray] = {
+        a: atoms.get_annotation(a) for a in annots if a in have
+    }
     starts = atoms.get_residue_starts(add_exclusive_stop=True)
     layouts: dict[Any, Any] = {}
     for s, e in zip(starts[:-1].tolist(), starts[1:].tolist(), strict=True):
@@ -876,8 +1179,17 @@ def add_annotations_from_ccd_python(atoms: AtomArray) -> AtomArray:
         rn = atoms.atom_name[s:e]
         key = (code, tuple(rn.tolist()))
         if key not in layouts:
-            _, ti, ri = np.intersect1d(t.atom_name, rn, assume_unique=True, return_indices=True)
-            layouts[key] = (ri, [(a, t.get_annotation(a)[ti]) for a in annots if a in t.get_annotation_categories()])
+            _, ti, ri = np.intersect1d(
+                t.atom_name, rn, assume_unique=True, return_indices=True
+            )
+            layouts[key] = (
+                ri,
+                [
+                    (a, t.get_annotation(a)[ti])
+                    for a in annots
+                    if a in t.get_annotation_categories()
+                ],
+            )
         ri, vals = layouts[key]
         gi = s + ri
         for a, tv in vals:
@@ -909,7 +1221,7 @@ def _read_bytes(path: Path) -> bytes:
     name = str(path)
     raw = path.read_bytes()
     if name.endswith(".zst"):
-        import zstandard  # noqa: PLC0415
+        import zstandard
 
         return zstandard.ZstdDecompressor().decompressobj().decompress(raw)
     if name.endswith((".gz", ".gzip")):
@@ -917,34 +1229,44 @@ def _read_bytes(path: Path) -> bytes:
     return raw
 
 
-def _category(block: Any, name: str) -> dict[str, np.ndarray] | None:  # noqa: ANN401
+def _category(block: Any, name: str) -> dict[str, np.ndarray] | None:
     if name not in block:
         return None
-    memo = block.__dict__.setdefault("_category_memo", {})  # a file's models share one block: its columns are read once
+    memo = block.__dict__.setdefault(
+        "_category_memo", {}
+    )  # a file's models share one block: its columns are read once
     if name not in memo:
         memo[name] = {item: block.strings(name, item) for item in block.items(name)}
     return {item: col.copy() for item, col in memo[name].items()}
 
 
-def _chem_comp_bond_overrides(block: Any) -> dict | None:  # noqa: ANN401
+def _chem_comp_bond_overrides(block: Any) -> dict | None:
     if "chem_comp_bond" not in block:
         return None
     if "_bond_overrides_memo" in block.__dict__:
         return block.__dict__["_bond_overrides_memo"]
-    from foldjet.structure.aw_funcs import _BOND_ORDER  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import _BOND_ORDER
 
     out: dict[str, dict] = {}
     c = "chem_comp_bond"
-    for code, a, b, o, f in zip(block.strings(c, "comp_id"), block.strings(c, "atom_id_1"), block.strings(c, "atom_id_2"),
-                                block.strings(c, "value_order"), block.strings(c, "pdbx_aromatic_flag"), strict=True):
-        out.setdefault(code, {})[tuple(sorted((a, b)))] = _BOND_ORDER.get((o.upper(), f), 0)
+    for code, a, b, o, f in zip(
+        block.strings(c, "comp_id"),
+        block.strings(c, "atom_id_1"),
+        block.strings(c, "atom_id_2"),
+        block.strings(c, "value_order"),
+        block.strings(c, "pdbx_aromatic_flag"),
+        strict=True,
+    ):
+        out.setdefault(code, {})[tuple(sorted((a, b)))] = _BOND_ORDER.get(
+            (o.upper(), f), 0
+        )
     block.__dict__["_bond_overrides_memo"] = out
     return out
 
 
 # --------------------------------------------------------------------------- pipeline
-def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]:  # noqa: ANN401, C901, PLR0912, PLR0915
-    from foldjet.structure.aw_providers import ChainType  # noqa: PLC0415
+def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]:
+    from foldjet.structure.aw_providers import ChainType
 
     cats = atoms.get_annotation_categories()
     if atoms.bonds is None:
@@ -953,30 +1275,42 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
         if "chain_entity" in cats:
             atoms.set_annotation("label_entity_id", atoms.chain_entity.astype(np.int16))
         else:
-            _, inv = np.unique(atoms.chain_id, return_inverse=True)  # one entity id per chain, in order of first appearance
+            _, inv = np.unique(
+                atoms.chain_id, return_inverse=True
+            )  # one entity id per chain, in order of first appearance
             first = np.unique(atoms.chain_id, return_index=True)[1]
-            atoms.set_annotation("label_entity_id", np.argsort(np.argsort(first))[inv].astype(np.int16))
+            atoms.set_annotation(
+                "label_entity_id", np.argsort(np.argsort(first))[inv].astype(np.int16)
+            )
     if "occupancy" not in cats:
         atoms.set_annotation("occupancy", np.ones(len(atoms)))
     if "transformation_id" in atoms.get_annotation_categories():
         atoms.set_annotation("transformation_id", atoms.transformation_id.astype(str))
     atoms = remove_components(atoms, remove_waters=cfg.remove_waters)
     ids = atoms.res_id
-    for chain in np.unique(atoms.chain_id):  # res_id order check on the first transformation
+    for chain in np.unique(
+        atoms.chain_id
+    ):  # res_id order check on the first transformation
         m = atoms.chain_id == chain
         if "transformation_id" in atoms.get_annotation_categories():
             m &= atoms.transformation_id == atoms.transformation_id[0]
         if np.any(np.diff(ids[m]) < 0):
-            message = f"res_id values are not in non-decreasing order for chain '{chain}'"
+            message = (
+                f"res_id values are not in non-decreasing order for chain '{chain}'"
+            )
             raise ValueError(message)
     cat = {}
     if block is not None:
         for name in ("entity", "entity_poly", "entity_poly_seq"):
             if name in block:
                 cat[name] = _category(block, name)
-    info = build_chain_info(atoms, cat.get("entity"), cat.get("entity_poly"), cat.get("entity_poly_seq"))
+    info = build_chain_info(
+        atoms, cat.get("entity"), cat.get("entity_poly"), cat.get("entity_poly_seq")
+    )
     if "auth_seq_id" in atoms.get_annotation_categories():
-        nonpoly = ~np.array([info[c]["is_polymer"] for c in atoms.chain_id.tolist()], bool)
+        nonpoly = ~np.array(
+            [info[c]["is_polymer"] for c in atoms.chain_id.tolist()], bool
+        )
         if nonpoly.any():
             auth = atoms.auth_seq_id
             for chain in np.unique(atoms.chain_id[nonpoly]):
@@ -986,7 +1320,10 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
                     new.append(int(auth[(atoms.res_id == rid) & cm][0]))
                 info[str(chain)]["res_id"] = new
             atoms.res_id[nonpoly] = auth[nonpoly]
-    atoms.set_annotation("is_polymer", np.array([info[c]["is_polymer"] for c in atoms.chain_id.tolist()], bool))
+    atoms.set_annotation(
+        "is_polymer",
+        np.array([info[c]["is_polymer"] for c in atoms.chain_id.tolist()], bool),
+    )
     ct = np.zeros(len(atoms), np.int8)
     for chain in np.unique(atoms.chain_id):
         ct[atoms.chain_id == chain] = info[str(chain)]["chain_type"].value
@@ -998,24 +1335,35 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
         if cfg.hydrogen_policy == "remove":
             atoms = atoms[~np.isin(atoms.element, tuple(_H))]
         atoms = add_missing_atoms(atoms, info, cfg.hydrogen_policy)
-        from foldjet.structure.aw_funcs import standardize_order  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import standardize_order
 
         atoms = atoms[standardize_order(atoms)]
         atoms = add_annotations_from_ccd(atoms)
     if block is not None and "struct_conn" in block:
-        from foldjet.structure.aw_link import struct_conn_bonds  # noqa: PLC0415
+        from foldjet.structure.aw_link import struct_conn_bonds
 
-        atoms.bonds = atoms.bonds.merge(struct_conn_bonds(atoms, block, tuple(cfg.add_bond_types_from_struct_conn), cfg.struct_conn_distance_policy,
-                                                          allow_missing_templates=not cfg.add_missing_atoms))
+        atoms.bonds = atoms.bonds.merge(
+            struct_conn_bonds(
+                atoms,
+                block,
+                tuple(cfg.add_bond_types_from_struct_conn),
+                cfg.struct_conn_distance_policy,
+                allow_missing_templates=not cfg.add_missing_atoms,
+            )
+        )
     if cfg.add_missing_atoms and atoms.bonds is not None and len(atoms.bonds):
         rows = atoms.bonds.as_array()
         rows[rows[:, 2] == int(BondType.ANY), 2] = int(BondType.SINGLE)
         atoms.bonds = BondList(len(atoms), rows)
     custom = _chem_comp_bond_overrides(block) if block is not None else None
-    atoms = infer_bonds_from_residue_names(atoms, custom, sanitize=cfg.add_missing_atoms)
+    atoms = infer_bonds_from_residue_names(
+        atoms, custom, sanitize=cfg.add_missing_atoms
+    )
     if atoms.bonds is not None:
         bonds = atoms.bonds.as_array()
-        metal = np.isin(np.char.upper(atoms.element.astype(str)), list(K.METAL_ELEMENTS))
+        metal = np.isin(
+            np.char.upper(atoms.element.astype(str)), list(K.METAL_ELEMENTS)
+        )
         if metal.any() and len(bonds):
             hit = metal[bonds[:, 0]] | metal[bonds[:, 1]]
             bonds[hit, 2] = int(BondType.COORDINATION)
@@ -1026,12 +1374,16 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
         raise _custom_missing(f"long_bond_policy={cfg.long_bond_policy!r}")
     if cfg.remove_ccds:
         n0 = len(atoms)
-        atoms = remove_components(atoms, remove_waters=False, remove_ccds=tuple(cfg.remove_ccds))
+        atoms = remove_components(
+            atoms, remove_waters=False, remove_ccds=tuple(cfg.remove_ccds)
+        )
         if len(atoms) != n0:
             present = set(atoms.chain_id.tolist())
             info = {c: v for c, v in info.items() if c in present}
             for chain, v in info.items():
-                keep = ~np.isin(v["res_name"], [c.upper() for c in cfg.remove_ccds]) | np.isin(v["res_id"], atoms.res_id[atoms.chain_id == chain])
+                keep = ~np.isin(
+                    v["res_name"], [c.upper() for c in cfg.remove_ccds]
+                ) | np.isin(v["res_id"], atoms.res_id[atoms.chain_id == chain])
                 if not keep.all():
                     for k in ("res_id", "res_name"):
                         v[k] = np.asarray(v[k])[keep].tolist()
@@ -1040,10 +1392,16 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
         raise _custom_missing("hydrogen removal without add_missing_atoms")
     if cfg.add_id_and_entity_annotations:
         atoms = add_id_and_entity_annotations(atoms)
-    from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+    from foldjet.structure.aw_annotator import ensure_annotations
 
     ensure_annotations(atoms, "atomic_number", "chem_comp_type")
-    for tmp in ("leaving_atom_flag", "is_leaving_atom", "is_n_terminal_atom", "is_c_terminal_atom", "index"):
+    for tmp in (
+        "leaving_atom_flag",
+        "is_leaving_atom",
+        "is_n_terminal_atom",
+        "is_c_terminal_atom",
+        "index",
+    ):
         if tmp in atoms.get_annotation_categories():
             atoms.del_annotation(tmp)
     _ = ChainType
@@ -1052,7 +1410,7 @@ def _prepare(atoms: AtomArray, block: Any, cfg: Any) -> tuple[AtomArray, dict]: 
 
 def _parse_oper_ids(expr: str) -> list[list[str]]:
     """Parse mmCIF ``oper_expression`` into lists of operator IDs to compose."""
-    import re  # noqa: PLC0415
+    import re
 
     def _expand(part: str) -> list[str]:
         out: list[str] = []
@@ -1070,7 +1428,7 @@ def _parse_oper_ids(expr: str) -> list[list[str]]:
     groups = re.findall(r"\(([^)]+)\)", expr)
     if not groups:
         return [[op] for op in _expand(expr)]
-    import itertools  # noqa: PLC0415
+    import itertools
 
     return [list(combo) for combo in itertools.product(*(_expand(g) for g in groups))]
 
@@ -1079,19 +1437,27 @@ def _build_assemblies(
     atoms: AtomArray,
     gen: dict[str, np.ndarray],
     oper: dict[str, np.ndarray],
-    build_assembly: Any,  # noqa: ANN401
+    build_assembly: Any,
 ) -> dict[str, AtomArray]:
     """Build requested biological assemblies from ``pdbx_struct_assembly_gen`` and ``pdbx_struct_oper_list``."""
-    from foldjet.structure.aw_funcs import add_iid_annotations, concatenate_any  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import (
+        add_iid_annotations,
+        concatenate_any,
+    )
 
     ops: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     op_ids = [str(x) for x in oper["id"]]
     for idx, oid in enumerate(op_ids):
         mat = np.array(
-            [[float(oper[f"matrix[{r}][{c}]"][idx]) for c in (1, 2, 3)] for r in (1, 2, 3)],
+            [
+                [float(oper[f"matrix[{r}][{c}]"][idx]) for c in (1, 2, 3)]
+                for r in (1, 2, 3)
+            ],
             dtype=np.float64,
         )
-        vec = np.array([float(oper[f"vector[{r}]"][idx]) for r in (1, 2, 3)], dtype=np.float64)
+        vec = np.array(
+            [float(oper[f"vector[{r}]"][idx]) for r in (1, 2, 3)], dtype=np.float64
+        )
         ops[oid] = (mat, vec)
 
     asm_col = [str(x) for x in gen["assembly_id"]]
@@ -1125,7 +1491,9 @@ def _build_assemblies(
                     mat, vec = ops[oid]
                     coords = coords @ mat.T + vec
                 cur.coord = coords.astype(cur.coord.dtype)
-                cur.set_annotation("transformation_id", np.full(len(cur), str(t_idx), dtype=object))
+                cur.set_annotation(
+                    "transformation_id", np.full(len(cur), str(t_idx), dtype=object)
+                )
                 t_idx += 1
                 parts.append(cur)
         if not parts:
@@ -1135,47 +1503,76 @@ def _build_assemblies(
     return result
 
 
-def _assemble(  # noqa: PLR0913
+def _assemble(
     atoms: AtomArray,
     info: dict,
-    block: Any,  # noqa: ANN401
-    cfg: Any,  # noqa: ANN401
-    build_assembly: Any,  # noqa: ANN401
+    block: Any,
+    cfg: Any,
+    build_assembly: Any,
     metadata: dict,
     *,
     stack: AtomArrayStack | None = None,
 ) -> dict:
-    from foldjet.structure.aw_funcs import add_iid_annotations  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import add_iid_annotations
 
     extra = {"assembly_gen_category": None, "struct_oper_category": None}
     if "transformation_id" in atoms.get_annotation_categories():
         atoms = add_iid_annotations(atoms, overwrite=True)
         assemblies = {"1": atoms}
     else:
-        if block is not None and "pdbx_struct_oper_list" in block and "pdbx_struct_assembly_gen" in block:
-            extra["assembly_gen_category"] = _category(block, "pdbx_struct_assembly_gen")
+        if (
+            block is not None
+            and "pdbx_struct_oper_list" in block
+            and "pdbx_struct_assembly_gen" in block
+        ):
+            extra["assembly_gen_category"] = _category(
+                block, "pdbx_struct_assembly_gen"
+            )
             extra["struct_oper_category"] = _category(block, "pdbx_struct_oper_list")
         else:
             chains = list(info)
-            extra["assembly_gen_category"] = {"assembly_id": np.array(["1"]), "oper_expression": np.array(["1"]), "asym_id_list": np.array([",".join(chains)])}
+            extra["assembly_gen_category"] = {
+                "assembly_id": np.array(["1"]),
+                "oper_expression": np.array(["1"]),
+                "asym_id_list": np.array([",".join(chains)]),
+            }
             extra["struct_oper_category"] = _identity_oper()
         if build_assembly is not None:
             assemblies = _build_assemblies(
-                atoms, extra["assembly_gen_category"], extra["struct_oper_category"], build_assembly
+                atoms,
+                extra["assembly_gen_category"],
+                extra["struct_oper_category"],
+                build_assembly,
             )
         else:
             assemblies = {}
-    from foldjet.structure.aw_meta import crystallization_details, ligand_of_interest  # noqa: PLC0415
+    from foldjet.structure.aw_meta import (
+        crystallization_details,
+        ligand_of_interest,
+    )
 
     metadata["crystallization_details"] = crystallization_details(block)
     if block is not None and "msa_paths_by_chain_id" in block:
         raise _custom_missing("msa_paths_by_chain_id")
-    return {"chain_info": info, "ligand_info": ligand_of_interest(block) if block is not None else {"has_ligand_of_interest": False, "ligand_of_interest": []},
-            "asym_unit": stack if stack is not None else AtomArrayStack([atoms]), "assemblies": assemblies, "metadata": metadata, "extra_info": extra}
+    return {
+        "chain_info": info,
+        "ligand_info": ligand_of_interest(block)
+        if block is not None
+        else {"has_ligand_of_interest": False, "ligand_of_interest": []},
+        "asym_unit": stack if stack is not None else AtomArrayStack([atoms]),
+        "assemblies": assemblies,
+        "metadata": metadata,
+        "extra_info": extra,
+    }
 
 
 def _identity_oper() -> dict:
-    cols = {"id": "1", "type": "identity operation", "name": "1_555", "symmetry_operation": "x,y,z"}
+    cols = {
+        "id": "1",
+        "type": "identity operation",
+        "name": "1_555",
+        "symmetry_operation": "x,y,z",
+    }
     for i in (1, 2, 3):
         for j in (1, 2, 3):
             cols[f"matrix[{i}][{j}]"] = "1.0000000000" if i == j else "0.0000000000"
@@ -1192,7 +1589,9 @@ def _structure_difference(a: AtomArray, b: AtomArray) -> str | None:
         return "annotation sets"
     for k in ca:
         x, y = np.asarray(a.get_annotation(k)), np.asarray(b.get_annotation(k))
-        if x.dtype != y.dtype or not np.array_equal(x, y, equal_nan=x.dtype.kind == "f"):
+        if x.dtype != y.dtype or not np.array_equal(
+            x, y, equal_nan=x.dtype.kind == "f"
+        ):
             return f"annotation {k}"
     ba = None if a.bonds is None else {tuple(r) for r in a.bonds.as_array().tolist()}
     bb = None if b.bonds is None else {tuple(r) for r in b.bonds.as_array().tolist()}
@@ -1210,28 +1609,46 @@ class _Shim:
     """The columns ``resolve_arginine_naming`` reads."""
 
     def __init__(self, atoms: AtomArray, coord: np.ndarray) -> None:
-        self.res_name, self.atom_name, self.coord = atoms.res_name, atoms.atom_name, coord
+        self.res_name, self.atom_name, self.coord = (
+            atoms.res_name,
+            atoms.atom_name,
+            coord,
+        )
 
     def __len__(self) -> int:
         return len(self.res_name)
 
 
-def _parse_unit(block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta: dict) -> dict:  # noqa: ANN401
+def _parse_unit(
+    block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta: dict
+) -> dict:
     """One result.  Models whose coordinates are finite in the same places are prepared once: nothing in the preparation reads the
     coordinate values except the arginine naming, which is applied to each model afterwards; the atoms of the prepared model are
-    traced back to the input atoms through a coordinate channel that carries the input index."""
-    import dataclasses  # noqa: PLC0415
+    traced back to the input atoms through a coordinate channel that carries the input index.
+    """
+    import dataclasses
 
     n_models = len(coords)
     if n_models == 1:
         am = atoms.copy()
         am.coord = np.ascontiguousarray(coords[0])
         am, info = _prepare(am, block, cfg)
-        return _assemble(am, info, block, cfg, cfg.build_assembly, dict(meta), stack=AtomArrayStack([am]))
+        return _assemble(
+            am,
+            info,
+            block,
+            cfg,
+            cfg.build_assembly,
+            dict(meta),
+            stack=AtomArrayStack([am]),
+        )
     groups: dict[tuple[bytes, bytes], list[int]] = {}
     for m in range(n_models):
         c = coords[m]
-        groups.setdefault((np.isfinite(c).all(axis=-1).tobytes(), np.isnan(c).any(axis=-1).tobytes()), []).append(m)
+        groups.setdefault(
+            (np.isfinite(c).all(axis=-1).tobytes(), np.isnan(c).any(axis=-1).tobytes()),
+            [],
+        ).append(m)
     tracked_cfg = dataclasses.replace(cfg, fix_arginines=False)
     final: list[Any] = [None] * n_models
     base = info0 = None
@@ -1262,16 +1679,18 @@ def _parse_unit(block: Any, atoms: AtomArray, coords: np.ndarray, cfg: Any, meta
             final[m] = cm
     base.coord = final[0]
     stack = AtomArrayStack([base, *(_Coords(c) for c in final[1:])])
-    return _assemble(base, info0, block, cfg, cfg.build_assembly, dict(meta), stack=stack)
+    return _assemble(
+        base, info0, block, cfg, cfg.build_assembly, dict(meta), stack=stack
+    )
 
 
-def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict]:  # noqa: ANN401
+def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict]:
     """A structure file read and prepared like the reference parser: a result dict, or a list of them (models of unequal size)."""
-    from foldjet.structure import cif_out  # noqa: F401, PLC0415
-    from foldjet.structure.aw_load import load_models  # noqa: PLC0415
-    from foldjet.structure.aw_meta import block_metadata  # noqa: PLC0415
-    from foldjet.structure.aw_parse import ParseConfig  # noqa: PLC0415
-    from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+    from foldjet.structure import cif_out  # noqa: F401
+    from foldjet.structure.aw_load import load_models
+    from foldjet.structure.aw_meta import block_metadata
+    from foldjet.structure.aw_parse import ParseConfig
+    from foldjet.structure.io import read_cif_block
 
     if isinstance(config, str) or kwargs:
         raise _custom_missing("config presets / bare keyword options")
@@ -1280,39 +1699,53 @@ def parse(source: Any, *, config: Any = None, **kwargs: Any) -> dict | list[dict
     if ".cif" not in path.name and ".mmcif" not in path.name:
         raise _custom_missing(f"file type of {path.name}")
     block = read_cif_block(_read_bytes(path))
-    if cfg.load_standard_annotations and any(c.startswith("atomworks_") for c in block.categories()):
-        raise _custom_missing("load_standard_annotations with embedded atomworks_* categories in parse()")
-    from foldjet.structure.aw_comp import analyse_components  # noqa: PLC0415
+    if cfg.load_standard_annotations and any(
+        c.startswith("atomworks_") for c in block.categories()
+    ):
+        raise _custom_missing(
+            "load_standard_annotations with embedded atomworks_* categories in parse()"
+        )
+    from foldjet.structure.aw_comp import analyse_components
 
     differ, texts = analyse_components(block)
     if differ:
-        raise _custom_missing("components defined in the file that differ from the dictionary: " + ", ".join(differ[:6]))
-    from foldjet.structure.aw_comp import registered_components  # noqa: PLC0415
+        raise _custom_missing(
+            "components defined in the file that differ from the dictionary: "
+            + ", ".join(differ[:6])
+        )
+    from foldjet.structure.aw_comp import registered_components
 
     def _wrap_plus(res: dict) -> dict:
         if not cfg.return_atom_array_plus:
             return res
-        from foldjet.structure.plus import as_atom_array_plus  # noqa: PLC0415
+        from foldjet.structure.plus import as_atom_array_plus
 
         res["asym_unit"] = AtomArrayStack([as_atom_array_plus(res["asym_unit"][0])])
         res["assemblies"] = {
-            k: AtomArrayStack([as_atom_array_plus(v[0] if isinstance(v, AtomArrayStack) else v)])
+            k: AtomArrayStack(
+                [as_atom_array_plus(v[0] if isinstance(v, AtomArrayStack) else v)]
+            )
             for k, v in res["assemblies"].items()
         }
         return res
 
     with registered_components(texts):
-        kind, payload, _ids = load_models(block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed)
+        kind, payload, _ids = load_models(
+            block, model=cfg.model, altloc=cfg.altloc, altloc_seed=cfg.altloc_seed
+        )
         meta = block_metadata(block, path.stem)
         if kind == "list":
-            return [_wrap_plus(_parse_unit(block, a, a.coord[None], cfg, meta)) for a in payload]
+            return [
+                _wrap_plus(_parse_unit(block, a, a.coord[None], cfg, meta))
+                for a in payload
+            ]
         atoms, coords = payload
         return _wrap_plus(_parse_unit(block, atoms, coords, cfg, meta))
 
 
-def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:  # noqa: ANN401
-    from foldjet.structure.aw_parse import PrepareConfig  # noqa: PLC0415
-    from foldjet.structure.plus import as_atom_array_plus  # noqa: PLC0415
+def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:
+    from foldjet.structure.aw_parse import PrepareConfig
+    from foldjet.structure.plus import as_atom_array_plus
 
     if isinstance(config, str) or kwargs:
         raise _custom_missing("config presets / bare keyword options")
@@ -1322,10 +1755,14 @@ def parse_atom_array(source: Any, *, config: Any = None, **kwargs: Any) -> dict:
     out = _assemble(atoms, info, None, cfg, "all", {})
     if cfg.return_atom_array_plus:
         out["asym_unit"] = AtomArrayStack([as_atom_array_plus(out["asym_unit"][0])])
-        out["assemblies"] = {k: AtomArrayStack([as_atom_array_plus(v if not isinstance(v, AtomArrayStack) else v[0])]) for k, v in out["assemblies"].items()}
+        out["assemblies"] = {
+            k: AtomArrayStack(
+                [as_atom_array_plus(v if not isinstance(v, AtomArrayStack) else v[0])]
+            )
+            for k, v in out["assemblies"].items()
+        }
     else:
-        out["assemblies"] = {k: AtomArrayStack([v]) for k, v in out["assemblies"].items()}
+        out["assemblies"] = {
+            k: AtomArrayStack([v]) for k, v in out["assemblies"].items()
+        }
     return out
-
-
-

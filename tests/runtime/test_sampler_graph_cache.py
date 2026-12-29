@@ -19,7 +19,7 @@ from foldjet.models.sampler_graph import SamplerGraphCache, _Entry, _LayoutMisma
 from foldjet.modules.engine import capture as engine_capture
 
 
-class Stale(RuntimeError):  # noqa: N818 - named after the engine's StaleStaticInputs
+class Stale(RuntimeError):
     """Stands for the engine's ``StaleStaticInputs``."""
 
 
@@ -485,13 +485,13 @@ def test_head_adopts_a_fold_under_the_key_of_its_batch_and_embeddings() -> None:
     head.adopt_fold(batch, embeddings, tree)
     entry = head._fold
     # what _conditioned looks up
-    assert entry[0] == head._fold_key(batch, embeddings, True)  # noqa: FBT003 - unit under test
+    assert entry[0] == head._fold_key(batch, embeddings, True)
     # served, not remade
-    assert head._conditioned(batch, embeddings, True)[1] is tree["pair_cond"]  # noqa: FBT003 - unit under test
+    assert head._conditioned(batch, embeddings, True)[1] is tree["pair_cond"]
     assert head.fold_tree().keys() == tree.keys()
     assert head.fold_tree()["pair_cond"] is tree["pair_cond"]
     embeddings["single"].add_(1)  # a changed trunk output is another fold
-    assert entry[0] != head._fold_key(batch, embeddings, True)  # noqa: FBT003 - unit under test
+    assert entry[0] != head._fold_key(batch, embeddings, True)
 
 
 def test_token_dit_stack_reports_the_pair_cast_it_made() -> None:
@@ -538,7 +538,7 @@ def test_hold_helpers_do_nothing_on_an_engine_without_weight_caches(
     assert engine_capture.hold_new({}) == []
 
 
-def test_static_clone_keeps_expanded_dims_expanded_and_load_writes_the_unique_part() -> (  # noqa: E501 - test node id kept (pass tokens)
+def test_static_clone_keeps_expanded_dims_expanded_and_load_writes_the_unique_part() -> (
     None
 ):
     shared = torch.arange(6.0).reshape(1, 6).expand(4, 6)  # one mask served to 4 folds

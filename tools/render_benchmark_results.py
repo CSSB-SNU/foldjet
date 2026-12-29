@@ -202,8 +202,7 @@ def render(rows: list[dict], docs: Path) -> None:
         "",
         f"Updated {updated}. **4YX2: 594 residues, three chains (163 + 218 + 213).**",
         "All four models now have five measured configurations. Reference means each",
-        "model's released **precision policy** in FoldJet's PyTorch "
-        "backend; it is not",
+        "model's released **precision policy** in FoldJet's PyTorch backend; it is not",
         "the original application's complete runtime. Native BF16 stores "
         "learned parameters",
         "in BF16 except FP32 norms and uses no autocast.",
@@ -263,8 +262,7 @@ def render(rows: list[dict], docs: Path) -> None:
         "mers/models/esmfold2/modeling_esmfold2.py),",
         "and [OpenDDE defaults](https://github.com/aurekaresearch/OpenDDE/"
         "blob/main/opendde/config/model_base.py).",
-        "These compare backend configurations with common FoldJet "
-        "adapters, not exact",
+        "These compare backend configurations with common FoldJet adapters, not exact",
         "upstream end-to-end applications. PyTorch mode retains the "
         "architecture's permitted",
         "FlashAttention path and uses PyTorch for the other replaceable operations.",
@@ -357,7 +355,7 @@ def render(rows: list[dict], docs: Path) -> None:
     (docs / "benchmark_results.md").write_text("\n".join(lines))
 
 
-def main() -> int:  # noqa: PLR0912 - one linear report assembly
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--docs", type=Path, default=Path("docs"))

@@ -134,7 +134,15 @@ esm = { git = "https://github.com/Biohub/esm.git", rev = "fba1e42a8a0f8df2b7e086
 [tool.ruff]
 line-length = 88
 target-version = "py312"
-extend-exclude = ["tools/typings", "src/foldjet/modules/esmc"]
+extend-exclude = [
+  "tools/typings",
+  "src/foldjet/modules/esmc",            # vendored ESM C, kept as upstream wrote it
+  "src/foldjet/design/af2/_openfold",    # vendored OpenFold (Apache-2.0): see its NOTICE.md for the five edits
+  # Generated data, no code: the first line of each names the generator. Linting or formatting them only
+  # makes the next regeneration a diff of quotes and line breaks.
+  "src/foldjet/structure/_aw_constants.py",
+  "src/foldjet/structure/bg_tables.py",
+]
 
 [tool.ruff.lint]
 select = ["ALL"]
@@ -154,16 +162,75 @@ ignore = [
   "N812",
   "NPY002",
   "COM812",  # Conflicts with ruff formatter
+  # ---- House style, stated rather than left to fail the gate -------------------------------------------------
+  # `select = ["ALL"]` turns on every rule Ruff has, including whole families this project has a different and
+  # deliberate answer for. Each is named here with that answer, so the gate reports only what we mean to fix.
+  "E501",    # Line width is the formatter's job: `ruff format` holds code to 88. What is left is string
+             # literals, URLs and comments it may not split, and splitting them by hand reads worse.
+  "ANN001", "ANN002", "ANN003", "ANN201", "ANN202", "ANN204", "ANN206",
+             # Annotations are required of the public API (CI typechecks it with Pyright) and written where they
+             # carry information; internal helpers, test fakes and measurement drivers are left bare on purpose.
+  "FBT001", "FBT002", "FBT003",
+             # Boolean flags are part of this API on purpose: `--exact`, `want_lse`, `strict` read better at the
+             # call site than an enum of two members would, and the CLI hands them through positionally.
+  "PLR2004", "PLR0911", "PLR0912", "PLR0915", "C901",
+             # Magic values and long functions: the kernel gates, bucket tables and sampling loops compare against
+             # the literal sizes the kernels are built for, and splitting one algorithm into named thirds hides it.
+  "PLC0415", # Imports inside functions are how the optional extras stay optional (torch, rdkit, upstream models).
+  "SLF001",  # Private access: the connectors replace upstream modules' own `forward`, which means reaching in.
+  "ARG001", "ARG002", "ARG003", "ARG005",
+             # Unused arguments: a fake or a replaced `forward` keeps the signature it stands in for.
+  "TRY003", "EM101", "EM102", "TRY300",
+             # The exception messages are the user interface of the CLI; they are written at the raise, in full
+             # sentences, and not shortened into an exception class name.
+  "T201",    # `print` is the output of the measurement drivers and of the CLI's own plain lines.
+  "PT018",   # One assertion that states one fact may compare two things.
+  "S101",    # `assert` is how the tests test.
+  "PTH",     # os.path over pathlib, where a function takes and returns the `str` paths that the native library,
+             # the upstream checkpoints and the Slurm scripts hand it; converting at the boundary only adds a cast.
+  "TC001", "TC002", "TC003",
+             # Typing-only imports stay where they are read: jaxtyping and beartype resolve annotations at runtime.
+  "E402",    # A module that must set sys.path or the environment before importing says so in that order.
+  "N806",    # Mathematical notation: `Q`, `K`, `V`, `L`, `B` are the names the papers and the kernels use.
+  "D205",    # A docstring's first sentence may be longer than one line; it is wrapped, not split into a summary
+             # and a description.
+  "D401",    # The docstring voice of both repositories is a noun phrase -- "The CIF text of one block", "A
+             # generator private to sample ``index``" -- which says what the thing *is*, not what to do with it.
+  "PERF401", "PERF403",
+             # A loop that appends under a condition is kept as a loop where its body is more than one expression.
+  "PLW2901", # Normalising a loop variable in place (strip it, resolve it, widen it) and going on reads better
+             # than a second name for the same thing.
+  "G004",    # The log lines are read by people, and an f-string is how they are written here.
+  "N817", "N818",
+             # Names that come from upstream or read as a sentence: `BondList as BL`, `CopyNotSupported`,
+             # `StubTouched`. An exception says what happened; it does not have to end in "Error".
+  "TRY004", "TRY301",
+             # A refused argument raises ValueError with the message the user reads, whatever its Python type was,
+             # and a check raises where it fails rather than in a helper named for the raise.
+  "PYI034",  # `__enter__` / `__new__` of the dict-like and writer classes return the upstream type they wrap.
+  "RUF001", "RUF002", "RUF003",
+             # The notes and tables are written with the symbols they mean: x for "times", - for "minus".
 ]
 
 [tool.ruff.lint.isort]
 known-third-party = ["wandb"]
 
 [tool.ruff.lint.per-file-ignores]
+# The two packages the design branch brought in: every module carries a docstring that says what the thing is and
+# where it came from, but not one per class and method, and the summaries are written as sentences rather than in
+# the imperative mood. 922 of the 939 docstring findings in src/ are here; the rest of src/, including the public
+# API that CI typechecks, keeps D101 / D102 / D103 on.
+"src/foldjet/design/**" = ["D101", "D102", "D103"]
+# A sitecustomize hook is found by the interpreter on sys.path, so it must NOT sit in a package.
+"src/foldjet/structure/_bg_site/sitecustomize.py" = ["INP001"]
+"src/foldjet/structure/**" = ["D101", "D102", "D103"]
 # Optional dependency fixtures/importorskip must run before backend imports. Fakes and
 # monkeypatched stubs mirror the signature they replace (unused arguments), and tests
 # inspect private state on purpose.
-"tests/*" = ["D", "ANN201", "S101", "INP001", "ANN001", "PLR2004", "E402", "PLC0415", "ARG001", "ARG002", "ARG005", "SLF001"]
+# A test also names the literal path it writes under, runs a child with its own argv, and keeps a list on a
+# throwaway helper class without annotating it ClassVar.
+"tests/*" = ["D", "ANN201", "S101", "INP001", "ANN001", "PLR2004", "E402", "PLC0415", "ARG001", "ARG002", "ARG005",
+             "SLF001", "S108", "S603", "RUF012"]
 "tools/*" = [
   "D",
   "ANN201",
@@ -188,12 +255,25 @@ known-third-party = ["wandb"]
   # style-only rewrites that do not belong in a measurement driver: `zip` over equal-length lists, `["foldjet"] + sys.argv`, `dict(a=1)`,
   # `[...][0]`, unused unpacked names, `x in {"k"}`, one-line printf, return shapes of helpers.
   "B905", "RUF005", "RUF015", "RUF059", "C408", "C416", "FURB171", "PERF401", "UP031", "TC002", "RET503", "RET504", "N814", "PLC3002",
-]
+  # a driver probes what may not be there, keys a tensor by an md5 of its bytes, fetches a public input over http and
+  # shells out to the kit's own command line; none of that is a credential, a secret or untrusted input.
+  "S110", "S112", "S105", "S310", "S324", "S605", "EXE001", "ICN001", "PLW1508", "PLW1510", "B904",
+  ]
 # window.py is the steady-window utilisation measurer; it is frozen (never edited), so its long lines, its old file-level noqa and its
 # zip over successive pairs are listed here instead.
 "tools/design_measure/window.py" = ["E501", "RUF007", "RUF100"]
 # The AlphaProtein-novo reference drivers `exec` / import against the user's own checkout of upstream and share its names by star import.
 "tools/design_measure/apnovo_reference/**" = ["F403", "F405"]
+# tools/bg3_measure is the same kind of driver as tools/design_measure (the BoltzGen-3 side), run the same way, so
+# it is exempt from the same rules: printed records, untyped one-purpose drivers, files opened and left to the
+# interpreter, loop variables and closures that live inside one iteration, and their own loud failures.
+"tools/bg3_measure/**" = [
+  "T201", "ANN", "SLF001", "PLR2004", "FBT002", "FBT003", "E402", "PTH", "DTZ", "SIM115", "SIM105", "ARG001",
+  "ARG002", "ARG005", "B007", "B023", "PLW2901", "PLW0108", "BLE001", "TRY003", "EM101", "EM102", "S108", "S603",
+  "S607", "S608", "N803", "N805", "N806", "PLR0912", "ERA001", "B905", "RUF005", "RUF015", "RUF059", "C408",
+  "C416", "FURB171", "PERF401", "UP031", "TC002", "RET503", "RET504", "N814", "PLC3002", "I001",
+  "S110", "S112", "S105", "S310", "S324", "S605", "EXE001", "ICN001", "PLW1508", "PLW1510", "B904",
+  ]
 # Benchmark harness scripts (5I28 FoldJet side and the kit-side scripts that run inside other projects' environments):
 # operational scripts like tools/*, run as `python file.py` (no package); their printed lines are the benchmark records.
 "benchmarks/**" = [

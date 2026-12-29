@@ -149,7 +149,7 @@ MSA_ATTENTION = b.MsaAttentionNames(
 
 def load(checkpoint: Path) -> dict[str, np.ndarray]:
     """Read the release: a ``.safetensors`` file or a directory of them."""
-    from safetensors.numpy import load_file  # noqa: PLC0415 - conversion only
+    from safetensors.numpy import load_file
 
     path = Path(checkpoint).expanduser()
     files = sorted(path.glob("*.safetensors")) if path.is_dir() else [path]
@@ -201,7 +201,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 
 def _spec(model: str) -> DenseSpec:
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     return SPECS[model.replace("_fast", "-fast")]
 

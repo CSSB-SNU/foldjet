@@ -84,7 +84,7 @@ def _roots(model: str) -> list[Path]:
     keeps this a rule about how releases are stored rather than a table of
     which model borrows whose folder.
     """
-    from foldjet.models import entry as registered  # noqa: PLC0415 - import cycle
+    from foldjet.models import entry as registered
 
     names = [model]
     try:

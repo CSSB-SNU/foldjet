@@ -1,4 +1,3 @@
-# ruff: noqa: T201, PLR2004, BLE001, C901, PLR0912, PLR0915
 """Merge the FINAL rows of every kit runner into ONE English markdown table (stdlib only; run it inside a CPU sbatch job).
 
     python aggregate.py [--results DIR ...] [--out FILE]
@@ -78,20 +77,37 @@ def fmt(x, nd=2):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--results", nargs="*", default=[str(HOME / "kit-results"), str(HOME / "kit-results/5090"), str(HOME / "kit-results/a5000")])
+    ap.add_argument(
+        "--results",
+        nargs="*",
+        default=[
+            str(HOME / "kit-results"),
+            str(HOME / "kit-results/5090"),
+            str(HOME / "kit-results/a5000"),
+        ],
+    )
     ap.add_argument("--out", default=str(HOME / "kit-results/FINAL_TABLE.md"))
     a = ap.parse_args()
     rows = [r for r in load([Path(p) for p in a.results]) if is_final(r)]
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
-        groups.setdefault((r["_kit"], r["_card"], r.get("arm", "kit"), r.get("mode", "?")), []).append(r)
+        groups.setdefault(
+            (r["_kit"], r["_card"], r.get("arm", "kit"), r.get("mode", "?")), []
+        ).append(r)
     cells: dict[tuple, dict] = {}
     for (kit, card, arm, mode), rs in groups.items():
         ok = [r for r in rs if r.get("rc", 0) == 0 and r.get("wall_s") is not None]
         # per-rep rows (rep int) vs summary rows (rep == "summary"/absent: wall_s is already a warm median of the runner)
         per_rep = [r for r in ok if isinstance(r.get("rep"), int)]
         summ = [r for r in ok if not isinstance(r.get("rep"), int)]
-        c: dict = {"kit": kit, "card": card, "arm": arm, "mode": mode, "n_rows": len(rs), "failed": len(rs) - len(ok)}
+        c: dict = {
+            "kit": kit,
+            "card": card,
+            "arm": arm,
+            "mode": mode,
+            "n_rows": len(rs),
+            "failed": len(rs) - len(ok),
+        }
         src = per_rep or summ
         if per_rep:
             c["reps"] = len(per_rep)
@@ -99,12 +115,32 @@ def main() -> None:
             c["per"] = warm([r.get("per_design_s") for r in per_rep])
             c["steady"] = warm([r.get("steady") for r in per_rep])
             c["whole"] = warm([r.get("whole") for r in per_rep])
-            c["sps"] = warm([(r.get("kit_steady_s_per_step", r.get("loop_per_step_s")) if arm == "kit" else r.get("loop_per_step_s")) or notes_json(r).get("steady_s_per_step") for r in per_rep])
+            c["sps"] = warm(
+                [
+                    (
+                        r.get("kit_steady_s_per_step", r.get("loop_per_step_s"))
+                        if arm == "kit"
+                        else r.get("loop_per_step_s")
+                    )
+                    or notes_json(r).get("steady_s_per_step")
+                    for r in per_rep
+                ]
+            )
         elif summ:
-            summ.sort(key=lambda x: int((re.search(r"reps=(\d+)", str(x.get("notes"))) or [0, 0])[1]))
+            summ.sort(
+                key=lambda x: int(
+                    (re.search(r"reps=(\d+)", str(x.get("notes"))) or [0, 0])[1]
+                )
+            )
             s = summ[-1]
             m_reps = re.search(r"reps=(\d+)", str(s.get("notes")))
-            c.update(reps=int(m_reps[1]) if m_reps else len(summ), wall=s.get("wall_s"), per=s.get("per_design_s"), steady=s.get("steady"), whole=s.get("whole"))
+            c.update(
+                reps=int(m_reps[1]) if m_reps else len(summ),
+                wall=s.get("wall_s"),
+                per=s.get("per_design_s"),
+                steady=s.get("steady"),
+                whole=s.get("whole"),
+            )
             nj = notes_json(s)
             if nj.get("s_per_step"):  # colabdesign summary rows: lists per repeat
                 lst = [x for x in nj["s_per_step"] if isinstance(x, (int, float))]
@@ -120,11 +156,16 @@ def main() -> None:
         if not src:
             c["why"] = (rs[-1].get("notes") or "")[:160]
         cells[(kit, card, mode)] = c
-    out = ["| kit / model | card | arm / mode | reps | wall s | per design s (comparable time) | s per step | steady util % | whole util % | speedup FoldJet vs this | backend / ACTIVE line |",
-           "|---|---|---|---|---|---|---|---|---|---|---|"]
+    out = [
+        "| kit / model | card | arm / mode | reps | wall s | per design s (comparable time) | s per step | steady util % | whole util % | speedup FoldJet vs this | backend / ACTIVE line |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
     for kit, card in sorted({(k, c) for k, c, _ in cells}):
         fj = cells.get((kit, card, "foldjet"))
-        for mode in sorted({m for k, c, m in cells if (k, c) == (kit, card)}, key=lambda m: ORDER.get(m, 5)):
+        for mode in sorted(
+            {m for k, c, m in cells if (k, c) == (kit, card)},
+            key=lambda m: ORDER.get(m, 5),
+        ):
             c = cells[(kit, card, mode)]
             sp = "-"
             if fj and mode != "foldjet" and c.get("per") and fj.get("per"):
@@ -133,7 +174,9 @@ def main() -> None:
                 sp += f" (s/step {c['sps'] / fj['sps']:.2f}x)"
             tag = "FoldJet" if mode == "foldjet" else f"kit {mode}"
             if c["reps"] == 0:
-                out.append(f"| {kit} | {card} | {tag} | 0 | unmeasured | unmeasured | | | | | {c.get('why', '')} |")
+                out.append(
+                    f"| {kit} | {card} | {tag} | 0 | unmeasured | unmeasured | | | | | {c.get('why', '')} |"
+                )
                 continue
             out.append(
                 f"| {kit} | {card} | {tag} | {c['reps']} | {fmt(c.get('wall'), 1)} | {fmt(c.get('per'), 3 if (c.get('per') or 1) >= 0.05 else 5)} | {fmt(c.get('sps'), 4) if c.get('sps') else '-'} | "

@@ -136,7 +136,7 @@ def capability(device: object | None) -> tuple[int, int] | None:
     return torch.cuda.get_device_capability(index)
 
 
-def choose_backend(  # noqa: PLR0911 - one return per refusal reason
+def choose_backend(
     requested: str, cls: type, device: object | None = None
 ) -> tuple[str, str | None]:
     """``(backend, reason)`` of one engine class: the backend it runs under ``requested`` and, when that is not what was asked for, why.

@@ -1,4 +1,3 @@
-# ruff: noqa: T201 - progress lines of a long command
 """The log row ``step=.. loss=.. ms_per_step=.. data_wait_fraction=..``."""
 
 from __future__ import annotations

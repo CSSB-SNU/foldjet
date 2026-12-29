@@ -44,9 +44,7 @@ def _list_file(path: Path) -> list[str]:
     return entries
 
 
-def expand(
-    specs: Iterable[str | Path], lists: Iterable[str | Path] = ()
-) -> list[Path]:
+def expand(specs: Iterable[str | Path], lists: Iterable[str | Path] = ()) -> list[Path]:
     """The structure files named by ``specs`` and the list files ``lists``, in order, no repeats.
 
     Raises ``ValueError`` for something that names no file, an empty directory or glob, a
@@ -68,7 +66,9 @@ def expand(
             path = relative_to / path
         if path.is_dir():
             files = sorted(
-                p for p in path.iterdir() if p.suffix.lower() in SUFFIXES and p.is_file()
+                p
+                for p in path.iterdir()
+                if p.suffix.lower() in SUFFIXES and p.is_file()
             )
             if not files:
                 message = f"{path}: no {'/'.join(SUFFIXES)} file in this directory"
@@ -77,7 +77,7 @@ def expand(
         elif path.is_file():
             found.append(path)
         elif _GLOB_CHARACTERS & set(text):
-            files = sorted(Path(p) for p in glob.glob(str(path), recursive=True))  # noqa: PTH207
+            files = sorted(Path(p) for p in glob.glob(str(path), recursive=True))
             files = [p for p in files if p.is_file()]
             if not files:
                 message = f"{text}: the pattern matches no file"
@@ -198,7 +198,9 @@ def _residues(value: object) -> tuple[str, ...]:
         if ":" in token:
             entries.append(token)
         elif token[:1].isalpha() and token[1:].lstrip("-").isdigit():
-            entries.append(f"{token[0]}:{token[1:]}")  # LigandMPNN: chain letter + number
+            entries.append(
+                f"{token[0]}:{token[1:]}"
+            )  # LigandMPNN: chain letter + number
         else:
             message = f"{token!r}: a residue reads A12 or A:12 or A:1,5-9"
             raise ValueError(message)
@@ -231,7 +233,9 @@ def _options(record: dict[str, object], where: str) -> Options:
         elif field in ("fixed", "redesigned"):
             out[field] = _residues(value)
         elif field == "omit":
-            out[field] = "".join(value) if isinstance(value, list | tuple) else str(value)
+            out[field] = (
+                "".join(value) if isinstance(value, list | tuple) else str(value)
+            )
         elif field == "bias":
             out[field] = {str(k): float(v) for k, v in dict(value).items()}  # type: ignore[arg-type]
         elif field in ("num", "orders", "seed"):
@@ -240,7 +244,9 @@ def _options(record: dict[str, object], where: str) -> Options:
             first = str(value).split()[0] if isinstance(value, str) else value
             out[field] = float(first)  # type: ignore[arg-type]
         elif field == "ligand":
-            out[field] = bool(int(value)) if isinstance(value, str | int) else bool(value)
+            out[field] = (
+                bool(int(value)) if isinstance(value, str | int) else bool(value)
+            )
     return Options(**out)  # type: ignore[arg-type]
 
 

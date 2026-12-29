@@ -106,7 +106,7 @@ def static_mode(static: str | None, model: str = "") -> str | None:
     Config ``design.static = false`` switches the scopes off for every model, an entry ``"<model>=0"`` of ``design.static_models`` for one
     (``"<model>=weights"`` keeps only the weights static): the A/B tools set them with ``scoped_config``.
     """
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     design = get_config().design
     if static is None or not design.static:
@@ -127,10 +127,10 @@ def _static_scope(static: str | None, model: str) -> AbstractContextManager[Any]
     if mode is None:
         return _Scope(None)
     if mode == "weights":
-        from foldjet.modules.engine.capture import static_weights  # noqa: PLC0415
+        from foldjet.modules.engine.capture import static_weights
 
         return _Scope(static_weights())
-    from foldjet.models.execution import _static_inputs  # noqa: PLC0415
+    from foldjet.models.execution import _static_inputs
 
     return _static_inputs(on=True)
 
@@ -155,4 +155,6 @@ def refresh_static(graph: torch.cuda.CUDAGraph) -> int:
     Calls the engine's ``StaticTables.refresh``; returns the number refreshed (0 for a graph captured without the static scopes).
     """
     tables = getattr(graph, "static_tables", None)
-    return 0 if tables is None or not hasattr(tables, "refresh") else int(tables.refresh())
+    return (
+        0 if tables is None or not hasattr(tables, "refresh") else int(tables.refresh())
+    )

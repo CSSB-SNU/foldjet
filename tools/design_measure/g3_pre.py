@@ -1,6 +1,6 @@
-# ruff: noqa: E501
 """g3_pre.py [B] [L]: device time of the Genie 3 step's pair input (the template term, the broadcast sum, the pair mask, the pad: everything between the frames and the first
 latent block) against the whole step, eager kernels, torch profiler (graph off), and the bytes it moves."""
+
 import sys
 from pathlib import Path
 
@@ -16,7 +16,9 @@ B = int(sys.argv[1]) if len(sys.argv) > 1 else 16
 L = int(sys.argv[2]) if len(sys.argv) > 2 else 100
 N = (L + 63) // 64 * 64
 dev = torch.device("cuda")
-model, _ = load_model(Path.home() / "kitenv/genie3/weights/pretrained/v1", dev, precision="bf16")
+model, _ = load_model(
+    Path.home() / "kitenv/genie3/weights/pretrained/v1", dev, precision="bf16"
+)
 cfg = DDIMConfig()
 static = build_static(model, [L] * B, N, dev)
 run = Run(model, static, cfg, graph=False)
@@ -31,9 +33,16 @@ def pre() -> torch.Tensor:
     mask = static.token_mask
     mf = mask.to(x.dtype)
     rots, trans = net.frames(x, static)
-    s0 = (static.single + net.ts_table.index_select(0, ti.reshape(1))[0]) * mf[..., None]
+    s0 = (static.single + net.ts_table.index_select(0, ti.reshape(1))[0]) * mf[
+        ..., None
+    ]
     zi, zj = net.linear_zi(s0), net.linear_zj(s0)
-    z = zi[:, :, None, :] + zj[:, None, :, :] + static.pair + net._template(trans, rots, static)
+    z = (
+        zi[:, :, None, :]
+        + zj[:, None, :, :]
+        + static.pair
+        + net._template(trans, rots, static)
+    )
     z = z * static.pair_mask[..., None]
     return F.pad(z, (0, 0, cfg_global, tail, cfg_global, tail))
 

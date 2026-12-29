@@ -1,5 +1,4 @@
 # Native AF3 feature dependencies are loaded only for preparation.
-# ruff: noqa: PLC0415
 """Download, prepare or verify the shared CCD database, outside the weight directories.
 
 ``download`` installs the pinned prebuilt database at the default path; where none is

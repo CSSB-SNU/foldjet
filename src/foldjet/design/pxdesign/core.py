@@ -238,7 +238,7 @@ _CHECKPOINT_BLOCKS = False
 
 
 @contextlib.contextmanager
-def checkpointed_blocks(enabled: bool = True) -> Iterator[None]:  # noqa: FBT001, FBT002
+def checkpointed_blocks(enabled: bool = True) -> Iterator[None]:
     """Build the engine stacks inside this block with every block under ``torch.utils.checkpoint`` (one block per segment)."""
     global _CHECKPOINT_BLOCKS  # noqa: PLW0603
     held, _CHECKPOINT_BLOCKS = _CHECKPOINT_BLOCKS, enabled
@@ -252,19 +252,20 @@ def _maybe_checkpointed(stack: torch.nn.Module) -> torch.nn.Module:
     """``stack`` with each block's forward checkpointed when :data:`_CHECKPOINT_BLOCKS` is set (no RNG to preserve: no dropout)."""
     if not _CHECKPOINT_BLOCKS:
         return stack
-    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+    from torch.utils.checkpoint import checkpoint
 
     for block in stack.blocks:
         run = block.forward
 
-        def forward(*args, _run=run, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        def forward(*args, _run=run, **kwargs):
             if not torch.is_grad_enabled():
                 return _run(*args, **kwargs)
-            return checkpoint(_run, *args, use_reentrant=False, preserve_rng_state=False, **kwargs)
+            return checkpoint(
+                _run, *args, use_reentrant=False, preserve_rng_state=False, **kwargs
+            )
 
         block.forward = forward
     return stack
-
 
 
 def engine_atom_transformer(
@@ -322,14 +323,16 @@ def token_tile(
     answers: the design bucket itself.
     """
     tile = _TOKEN_TILES.get(stack.backend, BUCKET)
-    tight = connector.tight_extent_on() and not torch.is_grad_enabled()  # (the training block keeps its granule)
+    tight = (
+        connector.tight_extent_on() and not torch.is_grad_enabled()
+    )  # (the training block keeps its granule)
     if (
         stack.backend == "cuda"
         and dtype is not None
         and device is not None
         and device.type == "cuda"
     ):
-        from foldjet_engine.kernels.integrations.token_dit import (  # noqa: PLC0415
+        from foldjet_engine.kernels.integrations.token_dit import (
             length_tile,
             tight_tile,
         )
@@ -353,8 +356,12 @@ _PADDED_MASKS: dict[tuple, tuple[Any, torch.Tensor]] = {}
 _LATEST: dict[tuple, torch.Tensor] = {}
 
 
-def _kept(store: dict, key: tuple, source: torch.Tensor | None, make, slot: tuple = ()) -> torch.Tensor:  # noqa: ANN001
-    if source is not None:  # the tensor the call's view comes from (a view is made afresh per call; its base lives as long as the design's trunk pair)
+def _kept(
+    store: dict, key: tuple, source: torch.Tensor | None, make, slot: tuple = ()
+) -> torch.Tensor:
+    if (
+        source is not None
+    ):  # the tensor the call's view comes from (a view is made afresh per call; its base lives as long as the design's trunk pair)
         while source._base is not None:
             source = source._base
     hit = store.get(key)
@@ -376,22 +383,42 @@ def _kept(store: dict, key: tuple, source: torch.Tensor | None, make, slot: tupl
 
 def _padded_pair(pair: torch.Tensor, padded: int) -> torch.Tensor:
     key = (pair.data_ptr(), pair._version, tuple(pair.shape), pair.dtype, padded)
-    return _kept(_PADDED_PAIRS, key, pair, lambda: torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded)), slot=(tuple(pair.shape), pair.dtype, padded))
+    return _kept(
+        _PADDED_PAIRS,
+        key,
+        pair,
+        lambda: torch.nn.functional.pad(pair, (0, 0, 0, padded, 0, padded)),
+        slot=(tuple(pair.shape), pair.dtype, padded),
+    )
 
 
-def _padded_mask(mask: torch.Tensor | None, length: int, padded: int, device: torch.device) -> torch.Tensor:
-    key = (None if mask is None else (mask.data_ptr(), mask._version), length, padded, device)
+def _padded_mask(
+    mask: torch.Tensor | None, length: int, padded: int, device: torch.device
+) -> torch.Tensor:
+    key = (
+        None if mask is None else (mask.data_ptr(), mask._version),
+        length,
+        padded,
+        device,
+    )
 
     def make() -> torch.Tensor:
-        head = torch.ones(1, length, dtype=torch.bool, device=device) if mask is None else mask
-        return torch.cat([head, torch.zeros(1, padded, dtype=torch.bool, device=device)], dim=1)
+        head = (
+            torch.ones(1, length, dtype=torch.bool, device=device)
+            if mask is None
+            else mask
+        )
+        return torch.cat(
+            [head, torch.zeros(1, padded, dtype=torch.bool, device=device)], dim=1
+        )
 
     return _kept(_PADDED_MASKS, key, mask, make, slot=(length, padded, device))
 
 
 def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     """Upstream's ``forward(a, s, z, ...)`` on the engine's ``(single, cond, pair)``."""
-    def forward(a, s, z, *args, **kwargs):  # noqa: ANN001, ANN202
+
+    def forward(a, s, z, *args, **kwargs):
         del args, kwargs  # chunking and in-place flags are the torch path's own
         # the sampler hands every sample the same pair, as a broadcast view (stride 0
         # over the sample axes, or an axis of one sample, which upstream's expand to a
@@ -424,8 +451,12 @@ def _engine_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
             # (:func:`token_tile`, the design bucket where the backend tiles nothing)
             # and the padding masked out of the keys, as the folding path pads buckets
             single = torch.nn.functional.pad(single, (0, 0, 0, padded))
-            if cond.shape[0] > 1 and cond.stride(0) == 0:  # one conditioning shared by every sample (stride 0): padded once and expanded again, so the engine's shared-cond GEMMs (L rows, not A x L) still serve it
-                cond = torch.nn.functional.pad(cond[:1], (0, 0, 0, padded)).expand(cond.shape[0], -1, -1, -1)
+            if (
+                cond.shape[0] > 1 and cond.stride(0) == 0
+            ):  # one conditioning shared by every sample (stride 0): padded once and expanded again, so the engine's shared-cond GEMMs (L rows, not A x L) still serve it
+                cond = torch.nn.functional.pad(cond[:1], (0, 0, 0, padded)).expand(
+                    cond.shape[0], -1, -1, -1
+                )
             else:
                 cond = torch.nn.functional.pad(cond, (0, 0, 0, padded))
             pair = _padded_pair(pair, padded)
@@ -503,7 +534,7 @@ def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
     """
     seen: set[tuple] = set()
 
-    def forward(q, c, p, *args, **kwargs):  # noqa: ANN001, ANN202
+    def forward(q, c, p, *args, **kwargs):
         del args, kwargs  # chunking and in-place flags are the torch path's own
         if p.dim() != q.dim() + _PAIR_DIMS - 1:
             msg = (
@@ -524,7 +555,11 @@ def _engine_atom_forward(stack: torch.nn.Module, upstream: torch.nn.Module):
         cond = c.expand(*q.shape[:-1], c.shape[-1])
         cond = cond.reshape(-1, 1, atoms, cond.shape[-1])
         real = _PADDING["atom"]
-        out = stack(single, cond, pair) if real is None else stack(single, cond, pair, real.reshape(1, atoms))
+        out = (
+            stack(single, cond, pair)
+            if real is None
+            else stack(single, cond, pair, real.reshape(1, atoms))
+        )
         return out[:, 0].reshape(*lead, atoms, width)
 
     del upstream
@@ -550,8 +585,11 @@ def _one_sample_encoder(encoder: torch.nn.Module):
     inner = encoder.forward
     kept: dict[str, Any] = {}
 
-    def forward(input_feature_dict, r_l=None, s=None, z=None, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
-        one_s, one_z = _one_sample(s, "the trunk single"), _one_sample(z, "the trunk pair")
+    def forward(input_feature_dict, r_l=None, s=None, z=None, *args, **kwargs):
+        one_s, one_z = (
+            _one_sample(s, "the trunk single"),
+            _one_sample(z, "the trunk pair"),
+        )
         if not (_encoder_once() and _encoder_reusable(encoder, r_l, s, z)):
             kept.clear()
             return inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
@@ -562,14 +600,14 @@ def _one_sample_encoder(encoder: torch.nn.Module):
         # runs upstream's whole encoder and keeps what it hands the atom transformer;
         # the others run what is left of it (the noisy positions, the transformer, the
         # aggregation) on the kept tensors. Same ops on the same values.
-        from protenix.model.utils import aggregate_atom_to_token  # noqa: PLC0415
+        from protenix.model.utils import aggregate_atom_to_token
 
         key = (*_storage_key(s), *_storage_key(z))
         hit = (
             kept.get("key") == key
             and kept["dict"] is input_feature_dict
-            and kept["c"]._version == kept["c_version"]  # noqa: SLF001
-            and kept["p"]._version == kept["p_version"]  # noqa: SLF001
+            and kept["c"]._version == kept["c_version"]
+            and kept["p"]._version == kept["p_version"]
         )
         chunk_size = kwargs.get("chunk_size", args[1] if len(args) > 1 else None)
         if not hit:
@@ -580,7 +618,7 @@ def _one_sample_encoder(encoder: torch.nn.Module):
             kept.clear()
             seen: list[torch.Tensor] = []
 
-            def record(module, call_args):  # noqa: ANN001, ANN202, ARG001
+            def record(module, call_args):
                 seen.extend(call_args[1:3])
 
             handle = encoder.atom_transformer.register_forward_pre_hook(record)
@@ -588,8 +626,12 @@ def _one_sample_encoder(encoder: torch.nn.Module):
                 out = inner(input_feature_dict, r_l, one_s, one_z, *args, **kwargs)
             finally:
                 handle.remove()
-            if len(seen) == 2 and seen[0] is out[2] and seen[1] is out[3]:  # noqa: PLR2004
-                if old and _same_layout(old["c"], seen[0]) and _same_layout(old["p"], seen[1]):
+            if len(seen) == 2 and seen[0] is out[2] and seen[1] is out[3]:
+                if (
+                    old
+                    and _same_layout(old["c"], seen[0])
+                    and _same_layout(old["p"], seen[1])
+                ):
                     # a graph reads the kept tensors: this call's values go into them
                     old["c"].copy_(seen[0])
                     old["p"].copy_(seen[1])
@@ -597,11 +639,14 @@ def _one_sample_encoder(encoder: torch.nn.Module):
                 kept.update(
                     key=key,
                     dict=input_feature_dict,
-                    held=(s, z),  # their storage stays allocated: the key's address names it
+                    held=(
+                        s,
+                        z,
+                    ),  # their storage stays allocated: the key's address names it
                     c=seen[0],
                     p=seen[1],
-                    c_version=seen[0]._version,  # noqa: SLF001
-                    p_version=seen[1]._version,  # noqa: SLF001
+                    c_version=seen[0]._version,
+                    p_version=seen[1]._version,
                 )
             return out
         c_l, p_lm = kept["c"], kept["p"]
@@ -626,13 +671,15 @@ def _one_sample_encoder(encoder: torch.nn.Module):
 def _encoder_once() -> bool:
     return bool(get_config().design.pxdesign.encoder_once)
 
+
 #: Upstream's own empty-cache threshold of the encoder, in atoms.
 _EMPTY_CACHE_ATOMS = 20000
 
 
 def _storage_key(x: torch.Tensor | None) -> tuple:
     """What names the data of ``x`` across the fresh views the sampler makes of it every step:
-    its storage, layout and version (views share their base's version counter)."""
+    its storage, layout and version (views share their base's version counter).
+    """
     if x is None:
         return (None,)
     return (
@@ -641,12 +688,15 @@ def _storage_key(x: torch.Tensor | None) -> tuple:
         tuple(x.shape),
         tuple(x.stride()),
         x.dtype,
-        x._version,  # noqa: SLF001
+        x._version,
     )
 
 
 def _encoder_reusable(
-    encoder: torch.nn.Module, r_l: torch.Tensor | None, s: torch.Tensor | None, z: torch.Tensor | None
+    encoder: torch.nn.Module,
+    r_l: torch.Tensor | None,
+    s: torch.Tensor | None,
+    z: torch.Tensor | None,
 ) -> bool:
     """Inference with coordinates, on the card, outside torch.compile: the encoder's tail can run on kept tensors."""
     return (
@@ -682,7 +732,7 @@ def _same_call(held: tuple, inputs: tuple) -> bool:
     """
     return len(held) == len(inputs) and all(
         was is now
-        and (not isinstance(now, torch.Tensor) or was_version == now._version)  # noqa: SLF001
+        and (not isinstance(now, torch.Tensor) or was_version == now._version)
         for (was, was_version), now in zip(held, inputs, strict=True)
     )
 
@@ -694,7 +744,12 @@ _REFILL = [False]
 
 
 def _same_layout(a: torch.Tensor, b: torch.Tensor) -> bool:
-    return a.shape == b.shape and a.dtype == b.dtype and a.stride() == b.stride() and a.device == b.device
+    return (
+        a.shape == b.shape
+        and a.dtype == b.dtype
+        and a.stride() == b.stride()
+        and a.device == b.device
+    )
 
 
 def _zero_dims(t: torch.Tensor) -> tuple[int, ...]:
@@ -707,7 +762,7 @@ def _one_of(t: torch.Tensor, dims: tuple[int, ...]) -> torch.Tensor:
     return t[tuple(slice(0, 1) if d in dims else slice(None) for d in range(t.dim()))]
 
 
-def _static_copy(value: Any) -> Any:  # noqa: ANN401
+def _static_copy(value: Any) -> Any:
     """A copy of ``value`` (dicts / lists / tuples of tensors and plain scalars) whose tensors are fresh storage.
 
     A broadcast tensor (the stride-0 trunk of the samples) stays one broadcast of one row, so the layout the
@@ -725,10 +780,14 @@ def _static_copy(value: Any) -> Any:  # noqa: ANN401
     raise NotImplementedError(type(value).__name__)
 
 
-def _refill_from(static: Any, live: Any) -> bool:  # noqa: ANN401
+def _refill_from(static: Any, live: Any) -> bool:
     """Write ``live`` into ``static`` in place; False (and nothing promised) if they are not the same structure."""
     if isinstance(static, torch.Tensor):
-        if not isinstance(live, torch.Tensor) or static.shape != live.shape or static.dtype != live.dtype:
+        if (
+            not isinstance(live, torch.Tensor)
+            or static.shape != live.shape
+            or static.dtype != live.dtype
+        ):
             return False
         dims = _zero_dims(static)
         if any(live.stride(d) != 0 for d in dims):
@@ -750,7 +809,7 @@ def _refill_from(static: Any, live: Any) -> bool:  # noqa: ANN401
     return type(static) is type(live) and static == live
 
 
-def _structure_ok(static: Any, live: Any) -> bool:  # noqa: ANN401
+def _structure_ok(static: Any, live: Any) -> bool:
     """Whether ``live`` has ``static``'s structure, shapes, dtypes, broadcast dims and plain values (nothing is written)."""
     if isinstance(static, torch.Tensor):
         return (
@@ -777,8 +836,7 @@ def _structure_ok(static: Any, live: Any) -> bool:  # noqa: ANN401
 def _held(inputs: tuple) -> tuple:
     """Pair each of ``inputs`` with the version it has, for :func:`_same_call`."""
     return tuple(
-        (x, x._version if isinstance(x, torch.Tensor) else None)  # noqa: SLF001
-        for x in inputs
+        (x, x._version if isinstance(x, torch.Tensor) else None) for x in inputs
     )
 
 
@@ -805,14 +863,14 @@ def _hoisted_conditioning(
     inner = module.forward
     kept: dict[str, tuple] = {}
 
-    def forward(  # noqa: ANN202, PLR0917 -- upstream's own signature, in its order
-        t_hat_noise_level,  # noqa: ANN001
-        input_feature_dict,  # noqa: ANN001
-        s_inputs,  # noqa: ANN001
-        s_trunk,  # noqa: ANN001
-        z_trunk,  # noqa: ANN001
-        inplace_safe=False,  # noqa: ANN001, FBT002
-        use_conditioning=True,  # noqa: ANN001, FBT002
+    def forward(
+        t_hat_noise_level,
+        input_feature_dict,
+        s_inputs,
+        s_trunk,
+        z_trunk,
+        inplace_safe=False,
+        use_conditioning=True,
     ):
         if not use_conditioning:
             kept.clear()
@@ -839,7 +897,11 @@ def _hoisted_conditioning(
             single = module.linear_no_bias_s(
                 module.layernorm_s(torch.cat([s_trunk, s_inputs], dim=-1))
             )
-            if old[0] is not None and _same_layout(old[0], pair) and _same_layout(old[1], single):
+            if (
+                old[0] is not None
+                and _same_layout(old[0], pair)
+                and _same_layout(old[1], single)
+            ):
                 # a graph reads the kept tensors: this call's values go into them
                 old[0].copy_(pair)
                 old[1].copy_(single)
@@ -880,6 +942,7 @@ def _hoisted_conditioning(
 def _one_noise_row() -> bool:
     return bool(get_config().design.pxdesign.one_noise)
 
+
 #: Whether the step graph is captured under the engine's ``static_weights`` + ``static_inputs``
 #: (the weight packs and the pair's bias come from the eager steps; config ``design.pxdesign.hoist_static = false``: a
 #: replay re-makes them, as before; the A/B tools set it).
@@ -890,6 +953,7 @@ def _hoist_static() -> bool:
 def config_reuse() -> bool:
     return bool(get_config().design.pxdesign.graph_reuse)
 
+
 #: Set by :func:`_same_noise_level` while the sampler runs a step: every row of
 #: ``t_hat_noise_level`` is the same number.
 _SAME_NOISE_LEVEL = False
@@ -898,7 +962,8 @@ _SAME_NOISE_LEVEL = False
 @contextlib.contextmanager
 def _same_noise_level() -> Iterator[None]:
     """Around the sampler's denoiser call: ``t_hat_noise_level`` is one scalar
-    expanded over the sample axis (the sampler builds it so)."""
+    expanded over the sample axis (the sampler builds it so).
+    """
     global _SAME_NOISE_LEVEL  # noqa: PLW0603
     held, _SAME_NOISE_LEVEL = _SAME_NOISE_LEVEL, True
     try:
@@ -982,7 +1047,7 @@ class _GraphedStep:
             and not torch.compiler.is_compiling()
         )
 
-    def __call__(self, varying: tuple, fixed: tuple, run) -> torch.Tensor:  # noqa: ANN001
+    def __call__(self, varying: tuple, fixed: tuple, run) -> torch.Tensor:
         """``run()`` eagerly, or a replay of it once the step has settled."""
         if not self._usable(varying):
             return run()
@@ -995,19 +1060,35 @@ class _GraphedStep:
         if not same and key == self.key and self._refill(fixed[: len(fixed) - 3], run):
             same = True
         if not same:
-            self.graph, self.out, self.statics, self.tables, self.fixed = None, None, (), None, None
+            self.graph, self.out, self.statics, self.tables, self.fixed = (
+                None,
+                None,
+                (),
+                None,
+                None,
+            )
             self.program = None
             self.key, self.held, self.hits = key, _held(fixed[: len(fixed) - 3]), 0
         if self.graph is None:
             self.hits += 1
-            if self.hits <= STEP_CAPTURE_AFTER or not self._capture(varying, run, fixed[: len(fixed) - 3]):
+            if self.hits <= STEP_CAPTURE_AFTER or not self._capture(
+                varying, run, fixed[: len(fixed) - 3]
+            ):
                 return run()
         for static, live in zip(self.statics, varying, strict=True):
             static.copy_(live)
         self.graph.replay()  # pyright: ignore[reportOptionalMemberAccess]
         return self.out.clone()  # pyright: ignore[reportOptionalMemberAccess]
 
-    def step_program(self, varying: tuple, fixed: tuple, run, factory, signature: tuple, pair: bool = False):  # noqa: ANN001, ANN201
+    def step_program(
+        self,
+        varying: tuple,
+        fixed: tuple,
+        run,
+        factory,
+        signature: tuple,
+        pair: bool = False,
+    ):
         """The step program whose graph holds the sampler's own arithmetic as well (:class:`_StepProgram`), or ``None``.
 
         Same settling as :meth:`__call__` (a new call of the same shape is refilled in place, a new shape captures); the
@@ -1030,14 +1111,22 @@ class _GraphedStep:
         if not same and key == self.key and self._refill(live, run):
             same = True
         if not same:
-            self.graph, self.out, self.statics, self.tables, self.fixed = None, None, (), None, None
+            self.graph, self.out, self.statics, self.tables, self.fixed = (
+                None,
+                None,
+                (),
+                None,
+                None,
+            )
             self.program = self.program_b = None
             self.key, self.held, self.hits = key, _held(live), 0
-        if self.graph is None and not self._capture(varying, run, live, factory, pair=pair):
+        if self.graph is None and not self._capture(
+            varying, run, live, factory, pair=pair
+        ):
             return None
         return (self.program, self.program_b) if pair else self.program
 
-    def _refill(self, live: tuple, run) -> bool:  # noqa: ANN001
+    def _refill(self, live: tuple, run) -> bool:
         """A new call of the same shape: write its inputs into the ones the graph reads and remake what is derived from them.
 
         The graph reads a static copy of the trunk tensors and the input features. The hoists made from them (the
@@ -1064,7 +1153,9 @@ class _GraphedStep:
         self.refills += 1
         return True
 
-    def _capture(self, varying: tuple, run, live: tuple = (), factory=None, *, pair: bool = False) -> bool:  # noqa: ANN001
+    def _capture(
+        self, varying: tuple, run, live: tuple = (), factory=None, *, pair: bool = False
+    ) -> bool:
         statics = tuple(t.clone() for t in varying)
         fixed4 = None
         if config_reuse():
@@ -1078,7 +1169,7 @@ class _GraphedStep:
         if self.stream is None or self.stream.device != statics[0].device:
             self.stream = torch.cuda.Stream(device=statics[0].device)
         try:
-            from foldjet.models.execution import (  # noqa: PLC0415
+            from foldjet.models.execution import (
                 _static_inputs,
                 capture_graph,
             )
@@ -1143,22 +1234,24 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
     inner = module.forward
     cache = _GraphedStep(module)
 
-    def runner(  # noqa: ANN202, PLR0913, PLR0917
-        x_noisy,  # noqa: ANN001
-        t_hat_noise_level,  # noqa: ANN001
-        input_feature_dict,  # noqa: ANN001
-        s_inputs,  # noqa: ANN001
-        s_trunk,  # noqa: ANN001
-        z_trunk,  # noqa: ANN001
-        inplace_safe,  # noqa: ANN001
-        chunk_size,  # noqa: ANN001
-        use_conditioning,  # noqa: ANN001
+    def runner(
+        x_noisy,
+        t_hat_noise_level,
+        input_feature_dict,
+        s_inputs,
+        s_trunk,
+        z_trunk,
+        inplace_safe,
+        chunk_size,
+        use_conditioning,
     ):
-        def run(statics: tuple | None = None, fixed4: tuple | None = None):  # noqa: ANN202
+        def run(statics: tuple | None = None, fixed4: tuple | None = None):
             live = (x_noisy, t_hat_noise_level)
             noisy, level = statics if statics is not None else live
             features, single_in, single_trunk, pair_trunk = (
-                fixed4 if fixed4 is not None else (input_feature_dict, s_inputs, s_trunk, z_trunk)
+                fixed4
+                if fixed4 is not None
+                else (input_feature_dict, s_inputs, s_trunk, z_trunk)
             )
             return inner(
                 x_noisy=noisy,
@@ -1174,19 +1267,27 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
 
         return run
 
-    def forward(  # noqa: ANN202, PLR0917 -- upstream's own signature, in its order
-        x_noisy,  # noqa: ANN001
-        t_hat_noise_level,  # noqa: ANN001
-        input_feature_dict,  # noqa: ANN001
-        s_inputs,  # noqa: ANN001
-        s_trunk,  # noqa: ANN001
-        z_trunk,  # noqa: ANN001
-        inplace_safe=False,  # noqa: ANN001, FBT002
-        chunk_size=None,  # noqa: ANN001
-        use_conditioning=True,  # noqa: ANN001, FBT002
+    def forward(
+        x_noisy,
+        t_hat_noise_level,
+        input_feature_dict,
+        s_inputs,
+        s_trunk,
+        z_trunk,
+        inplace_safe=False,
+        chunk_size=None,
+        use_conditioning=True,
     ):
         run = runner(
-            x_noisy, t_hat_noise_level, input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe, chunk_size, use_conditioning
+            x_noisy,
+            t_hat_noise_level,
+            input_feature_dict,
+            s_inputs,
+            s_trunk,
+            z_trunk,
+            inplace_safe,
+            chunk_size,
+            use_conditioning,
         )
         return cache(
             (x_noisy, t_hat_noise_level),
@@ -1202,27 +1303,43 @@ def _graphed_step(module: torch.nn.Module) -> Callable[..., torch.Tensor]:
             run,
         )
 
-    def step_program(  # noqa: ANN202, PLR0913, PLR0917
-        x_noisy,  # noqa: ANN001
-        t_hat_noise_level,  # noqa: ANN001
-        input_feature_dict,  # noqa: ANN001
-        s_inputs,  # noqa: ANN001
-        s_trunk,  # noqa: ANN001
-        z_trunk,  # noqa: ANN001
-        factory,  # noqa: ANN001
-        signature,  # noqa: ANN001
-        inplace_safe=False,  # noqa: ANN001, FBT002
-        chunk_size=None,  # noqa: ANN001
-        pair=False,  # noqa: ANN001, FBT002
-        use_conditioning=True,  # noqa: ANN001, FBT002
+    def step_program(
+        x_noisy,
+        t_hat_noise_level,
+        input_feature_dict,
+        s_inputs,
+        s_trunk,
+        z_trunk,
+        factory,
+        signature,
+        inplace_safe=False,
+        chunk_size=None,
+        pair=False,
+        use_conditioning=True,
     ):
         """The sampler's step program of this module (:meth:`_GraphedStep.step_program`); ``x_noisy`` and ``t_hat_noise_level`` give the statics' shapes."""
         run = runner(
-            x_noisy, t_hat_noise_level, input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe, chunk_size, use_conditioning
+            x_noisy,
+            t_hat_noise_level,
+            input_feature_dict,
+            s_inputs,
+            s_trunk,
+            z_trunk,
+            inplace_safe,
+            chunk_size,
+            use_conditioning,
         )
         return cache.step_program(
             (x_noisy, t_hat_noise_level),
-            (input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe, chunk_size, use_conditioning),
+            (
+                input_feature_dict,
+                s_inputs,
+                s_trunk,
+                z_trunk,
+                inplace_safe,
+                chunk_size,
+                use_conditioning,
+            ),
             run,
             factory,
             signature,
@@ -1325,7 +1442,7 @@ _INIT_HOMES = (
 )
 
 
-def _torch_trunc_normal(weights: torch.Tensor, scale: float = 1.0, fan: str = "fan_in"):  # noqa: ANN202
+def _torch_trunc_normal(weights: torch.Tensor, scale: float = 1.0, fan: str = "fan_in"):
     """Protenix's ``trunc_normal_init_``, drawn by torch rather than by SciPy.
 
     Same distribution, same bounds, same fan rule; a different generator (torch's,
@@ -1365,7 +1482,7 @@ def drawn_by_torch() -> Iterator[None]:
     sampler starts from the same state either way and the designs of a seed are the
     same designs.
     """
-    import importlib  # noqa: PLC0415
+    import importlib
 
     held = []
     try:
@@ -1398,9 +1515,9 @@ def undrawn_weights() -> Iterator[None]:
     A non-strict run keeps its draws. Only ``init_model`` is patched, and the
     deterministic fills (``zeros_``, ``ones_``) still run.
     """
-    import importlib  # noqa: PLC0415
+    import importlib
 
-    from pxdesign.runner import inference  # noqa: PLC0415
+    from pxdesign.runner import inference
 
     original = inference.InferenceRunner.init_model
 
@@ -1408,7 +1525,7 @@ def undrawn_weights() -> Iterator[None]:
         return tensor
 
     def init_model(self: Any) -> None:
-        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+        from foldjet.design.generation.driver import switched_off
 
         if not self.configs.load_strict or switched_off("undrawn"):
             original(self)
@@ -1458,10 +1575,10 @@ def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
     the files are the files upstream writes. Fewer than :data:`WRITERS_FROM` designs
     are left to upstream's own loop, which a fork would not beat.
     """
-    import multiprocessing  # noqa: PLC0415
-    import os  # noqa: PLC0415
+    import multiprocessing
+    import os
 
-    from pxdesign.runner import dumper  # noqa: PLC0415
+    from pxdesign.runner import dumper
 
     original = dumper.DataDumper._save_structure
 
@@ -1475,7 +1592,7 @@ def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
     ) -> None:
         count = pred_coordinates.shape[0]
         usable = min(workers, len(os.sched_getaffinity(0)))
-        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+        from foldjet.design.generation.driver import switched_off
 
         if count < WRITERS_FROM or usable < 2 or switched_off("writers"):
             return original(
@@ -1486,19 +1603,19 @@ def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
                 atom_array,
                 entity_poly_type,
             )
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
 
         atom_array.set_annotation(
             "b_factor", np.round(np.zeros(len(atom_array)).astype(float), 2)
         )
-        if "occupancy" not in atom_array._annot:  # noqa: SLF001
+        if "occupancy" not in atom_array._annot:
             atom_array.set_annotation(
                 "occupancy", np.round(np.ones(len(atom_array)), 2)
             )
         coordinates = pred_coordinates.detach().cpu().numpy()
 
         def write(indices: range) -> None:
-            import copy  # noqa: PLC0415
+            import copy
 
             for index in indices:
                 pred_atom_array = copy.deepcopy(atom_array)
@@ -1525,18 +1642,20 @@ def parallel_structure_dump(workers: int = WRITERS) -> Iterator[None]:
         if failed:
             msg = f"a structure writer exited with {failed}"
             raise RuntimeError(msg)
+        return None
 
-    dumper.DataDumper._save_structure = save_structure  # noqa: SLF001
+    dumper.DataDumper._save_structure = save_structure
     try:
         yield
     finally:
-        dumper.DataDumper._save_structure = original  # noqa: SLF001
+        dumper.DataDumper._save_structure = original
+
 
 def _ccd_cache(source: str, what: str, suffix: str) -> Path:
     """Where a table derived from the release file ``source`` is kept (name, size, mtime)."""
-    import os  # noqa: PLC0415
+    import os
 
-    from foldjet import paths  # noqa: PLC0415
+    from foldjet import paths
 
     info = os.stat(source)
     name = f"{what}.{Path(source).name}.{info.st_size}.{info.st_mtime_ns}.{suffix}"
@@ -1545,7 +1664,7 @@ def _ccd_cache(source: str, what: str, suffix: str) -> Path:
 
 def _keep(path: Path, write: Callable[[Path], None]) -> None:
     """Write ``path`` through a temporary name; a home that cannot be written is ignored."""
-    import os  # noqa: PLC0415
+    import os
 
     part = path.with_name(f"{path.name}.{os.getpid()}.part")
     try:
@@ -1568,19 +1687,20 @@ class _Item:
 
 class _NativeBlock:
     """One CCD block. ``chem_comp`` items come from the native reader (no biotite); any other
-    category is answered by biotite's own parse of the block, made, and imported, on first use."""
+    category is answered by biotite's own parse of the block, made, and imported, on first use.
+    """
 
     def __init__(self, components: _Components, code: str) -> None:
         self._components = components
         self._code = code
 
-    def __getitem__(self, category: str):  # noqa: ANN204
+    def __getitem__(self, category: str):
         if category == "chem_comp":
             return _NativeChemComp(self._components, self._code)
-        return self._components._biotite_block(self._code)[category]  # noqa: SLF001
+        return self._components._biotite_block(self._code)[category]
 
     def __contains__(self, category: object) -> bool:
-        return category in self._components._biotite_block(self._code)  # noqa: SLF001
+        return category in self._components._biotite_block(self._code)
 
 
 class _NativeChemComp:
@@ -1589,7 +1709,7 @@ class _NativeChemComp:
         self._code = code
 
     def __getitem__(self, item: str) -> _Item:
-        return _Item(self._components._index.chem_comp(self._code, item))  # noqa: SLF001
+        return _Item(self._components._index.chem_comp(self._code, item))
 
 
 class _Components:
@@ -1604,7 +1724,7 @@ class _Components:
     """
 
     def __init__(self, path: str) -> None:
-        from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
+        from foldjet.structure.ccd import CcdIndex
 
         self._path = path
         self._index = CcdIndex(path)
@@ -1613,32 +1733,32 @@ class _Components:
     def __contains__(self, code: object) -> bool:
         return code in self._index
 
-    def __iter__(self):  # noqa: ANN204
+    def __iter__(self):
         return iter(self._index.keys())
 
     def __len__(self) -> int:
         return len(self._index)
 
-    def keys(self):  # noqa: ANN201
+    def keys(self):
         return self._index.keys()
 
-    def _biotite_block(self, code: str):  # noqa: ANN202
+    def _biotite_block(self, code: str):
         if code not in self._blocks:
-            from foldjet.structure.cif import CIFBlock  # noqa: PLC0415
+            from foldjet.structure.cif import CIFBlock
 
             self._blocks[code] = CIFBlock(None, _native=self._index.block(code))
         return self._blocks[code]
 
-    def __getitem__(self, code: str):  # noqa: ANN204
+    def __getitem__(self, code: str):
         if code not in self._index:
             raise KeyError(code)
         return _NativeBlock(self, code)
 
-    def items(self):  # noqa: ANN201
-        return ((code, self[code]) for code in self._index.keys())
+    def items(self):
+        return ((code, self[code]) for code in self._index)
 
-    def values(self):  # noqa: ANN201
-        return (self[code] for code in self._index.keys())
+    def values(self):
+        return (self[code] for code in self._index)
 
 
 class _MolStore:
@@ -1650,9 +1770,9 @@ class _MolStore:
     """
 
     def __init__(self, pickle_path: str) -> None:
-        import os  # noqa: PLC0415
-        import pickle  # noqa: PLC0415
-        import sqlite3  # noqa: PLC0415
+        import os
+        import pickle
+        import sqlite3
 
         self._path = _ccd_cache(pickle_path, "rdkit_mols", "sqlite")
         self._pid, self._db, self._mols, self._seen = os.getpid(), None, None, {}
@@ -1664,7 +1784,10 @@ class _MolStore:
                 part.unlink(missing_ok=True)
                 db = sqlite3.connect(part)
                 db.execute("CREATE TABLE mol (code TEXT PRIMARY KEY, blob BLOB)")
-                rows = ((c, pickle.dumps(m, protocol=pickle.HIGHEST_PROTOCOL)) for c, m in mols.items())
+                rows = (
+                    (c, pickle.dumps(m, protocol=pickle.HIGHEST_PROTOCOL))
+                    for c, m in mols.items()
+                )
                 db.executemany("INSERT INTO mol VALUES (?, ?)", rows)
                 db.commit()
                 db.close()
@@ -1673,19 +1796,23 @@ class _MolStore:
             if not self._path.exists():
                 self._mols = mols  # nowhere to keep it: behave as upstream does
 
-    def get(self, code: str):  # noqa: ANN201
-        import os  # noqa: PLC0415
-        import pickle  # noqa: PLC0415
-        import sqlite3  # noqa: PLC0415
+    def get(self, code: str):
+        import os
+        import pickle
+        import sqlite3
 
         if self._mols is not None:
             return self._mols.get(code)
-        if self._pid != os.getpid():  # a forked loader starts its own connection and memo
+        if (
+            self._pid != os.getpid()
+        ):  # a forked loader starts its own connection and memo
             self._pid, self._db, self._seen = os.getpid(), None, {}
         if code not in self._seen:  # upstream hands back the same molecule every time
             if self._db is None:
                 self._db = sqlite3.connect(f"file:{self._path}?mode=ro", uri=True)
-            row = self._db.execute("SELECT blob FROM mol WHERE code = ?", (code,)).fetchone()
+            row = self._db.execute(
+                "SELECT blob FROM mol WHERE code = ?", (code,)
+            ).fetchone()
             self._seen[code] = None if row is None else pickle.loads(row[0])  # noqa: S301
         return self._seen[code]
 
@@ -1706,7 +1833,7 @@ def ccd_by_the_block() -> Iterator[None]:
     :class:`_MolStore`. Every function of upstream's stays upstream's and unchanged, and
     ``test_ccd_by_the_block`` / the check in docs/guides/DESIGN.md compare what they return.
     """
-    from protenix.data import ccd  # noqa: PLC0415
+    from protenix.data import ccd
 
     components: list[_Components] = []
     store: list[_MolStore] = []
@@ -1716,7 +1843,7 @@ def ccd_by_the_block() -> Iterator[None]:
             components.append(_Components(ccd.COMPONENTS_FILE))
         return components[0]
 
-    def get_component_rdkit_mol(ccd_code: str):  # noqa: ANN202
+    def get_component_rdkit_mol(ccd_code: str):
         if not store:
             store.append(_MolStore(str(ccd.RKDIT_MOL_PKL)))
         return store[0].get(ccd_code)
@@ -1727,16 +1854,28 @@ def ccd_by_the_block() -> Iterator[None]:
     # the same file.
     modules = [ccd]
     try:
-        from pxdesign.data import ccd as pxd_ccd  # noqa: PLC0415
+        from pxdesign.data import ccd as pxd_ccd
     except ImportError:
         pass
     else:
         if str(pxd_ccd.COMPONENTS_FILE) == str(ccd.COMPONENTS_FILE):
             modules.append(pxd_ccd)
     names = ("biotite_load_ccd_cif", "get_component_rdkit_mol")
-    held = [(m, name, getattr(m, name)) for m in modules for name in names if hasattr(m, name)]
+    held = [
+        (m, name, getattr(m, name))
+        for m in modules
+        for name in names
+        if hasattr(m, name)
+    ]
     for module, name, _ in held:
-        setattr(module, name, {"biotite_load_ccd_cif": biotite_load_ccd_cif, "get_component_rdkit_mol": get_component_rdkit_mol}[name])
+        setattr(
+            module,
+            name,
+            {
+                "biotite_load_ccd_cif": biotite_load_ccd_cif,
+                "get_component_rdkit_mol": get_component_rdkit_mol,
+            }[name],
+        )
     try:
         yield
     finally:
@@ -1790,7 +1929,7 @@ def chosen_workers(workers: int | str = "auto") -> Iterator[None]:
         return
     inner = upstream.get_inference_dataloader
 
-    def get_inference_dataloader(*args: Any, **options: Any):  # noqa: ANN202
+    def get_inference_dataloader(*args: Any, **options: Any):
         loader = inner(*args, **options)
         if workers != "auto":
             loader.num_workers = int(workers)
@@ -1817,7 +1956,8 @@ _STREAM: dict[str, Any] = {}
 #: The next seed's batch iterator (``iterator``) and the persistent loader (``loader``: original, replacement) behind it.
 _PREFETCH: dict[str, Any] = {}
 
-def _on_device(obj: Any, pinned: list) -> None:  # noqa: ANN401
+
+def _on_device(obj: Any, pinned: list) -> None:
     """Upstream's ``to_device`` for a batch, but from pinned memory without a wait: the copies queue on the stream."""
     device = torch.device("cuda", torch.cuda.current_device())
     for key, value in obj.items():
@@ -1829,18 +1969,29 @@ def _on_device(obj: Any, pinned: list) -> None:  # noqa: ANN401
             obj[key] = held.to(device, non_blocking=True)
 
 
-def _precompute_trunk(batch: Any) -> None:  # noqa: ANN401
+def _precompute_trunk(batch: Any) -> None:
     """Queue the next seed's condition embedding (upstream's ``get_condition_embedding``) now: its host side has a read of the card in it,
-    which at the start of the next seed would wait for every queued kernel of this one."""
+    which at the start of the next seed would wait for every queued kernel of this one.
+    """
     model = _PREFETCH.get("model")
     data = batch[0][0]
-    if model is None or not isinstance(data, dict) or batch[0][2] or not isinstance(data.get("input_feature_dict"), dict):
+    if (
+        model is None
+        or not isinstance(data, dict)
+        or batch[0][2]
+        or not isinstance(data.get("input_feature_dict"), dict)
+    ):
         return
     owner, chunk_size, amp = model
     features = data["input_feature_dict"]
-    with torch.autocast("cuda", dtype=amp) if amp is not None else contextlib.nullcontext():
+    with (
+        torch.autocast("cuda", dtype=amp)
+        if amp is not None
+        else contextlib.nullcontext()
+    ):
         result = _CONDITION(owner, features, chunk_size)
     _PREFETCH["trunk"] = (features, result)
+
 
 def upload_next_batch() -> None:
     """Take the next seed's batch from the loader (its worker has featurized it while the card sampled) and queue its upload.
@@ -1848,7 +1999,7 @@ def upload_next_batch() -> None:
     Upstream moves a batch with a blocking copy at the start of the seed, which waits for every kernel queued before it: the
     host would then sit out the card's last steps instead of preparing the next seed under them.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("upload"):
         return
@@ -1861,13 +2012,18 @@ def upload_next_batch() -> None:
         return
     pinned: list = []
     data = batch[0][0]
-    if isinstance(data, dict) and not batch[0][2] and isinstance(data.get("input_feature_dict"), dict):
+    if (
+        isinstance(data, dict)
+        and not batch[0][2]
+        and isinstance(data.get("input_feature_dict"), dict)
+    ):
         _on_device(data["input_feature_dict"], pinned)
     _precompute_trunk(batch)
     done = torch.cuda.Event()
     done.record()
     _PREFETCH["first"] = batch
     _PREFETCH["pinned"] = (pinned, done)  # alive until the next seed starts
+
 
 class _SeededItems(torch.utils.data.Dataset):
     """A dataset whose items are drawn as if upstream had just called ``seed_everything(seed)``.
@@ -1878,7 +2034,7 @@ class _SeededItems(torch.utils.data.Dataset):
     """
 
     def __init__(self, dataset: Any) -> None:
-        import multiprocessing  # noqa: PLC0415
+        import multiprocessing
 
         self.dataset = dataset
         self.seed = multiprocessing.get_context("fork").Value("q", 0)
@@ -1887,20 +2043,21 @@ class _SeededItems(torch.utils.data.Dataset):
         return len(self.dataset)
 
     def __getitem__(self, index: int) -> Any:
-        from foldjet.utils.seed import cpu_seed_context  # noqa: PLC0415
+        from foldjet.utils.seed import cpu_seed_context
 
         with cpu_seed_context(self.seed.value):
             return self.dataset[index]
 
 
-
 def _writer_loop(jobs: Any, results: Any) -> None:
     """One persistent writer: a ``target`` message sets the atom array and the directory, a ``design`` message writes one file."""
     with contextlib.suppress(OSError):
-        os.nice(10)  # the files wait for the card's main thread, never the other way round: eight writers and the loader share the job's CPUs with the thread that launches the replays
-    import copy  # noqa: PLC0415
+        os.nice(
+            10
+        )  # the files wait for the card's main thread, never the other way round: eight writers and the loader share the job's CPUs with the thread that launches the replays
+    import copy
 
-    from pxdesign.runner import dumper  # noqa: PLC0415
+    from pxdesign.runner import dumper
 
     targets: dict[int, tuple] = {}
     while (job := jobs.get()) is not None:
@@ -1934,14 +2091,16 @@ class _WriterPool:
     """
 
     def __init__(self, workers: int) -> None:
-        import multiprocessing  # noqa: PLC0415
+        import multiprocessing
 
         context = multiprocessing.get_context("fork")
         self.workers = workers
         self.jobs = [context.Queue() for _ in range(workers)]
         self.results = context.Queue()
         self.children = [
-            context.Process(target=_writer_loop, args=(queue, self.results), daemon=True)
+            context.Process(
+                target=_writer_loop, args=(queue, self.results), daemon=True
+            )
             for queue in self.jobs
         ]
         for child in self.children:
@@ -1989,7 +2148,7 @@ class _Writers:
     design's coordinates -- the file :meth:`DataDumper._save_structure` would write.
     """
 
-    def __init__(  # noqa: PLR0913, PLR0917
+    def __init__(
         self,
         count: int,
         atom_array: Any,
@@ -1998,12 +2157,12 @@ class _Writers:
         directory: str,
         workers: int,
     ) -> None:
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
 
         atom_array.set_annotation(
             "b_factor", np.round(np.zeros(len(atom_array)).astype(float), 2)
         )
-        if "occupancy" not in atom_array._annot:  # noqa: SLF001
+        if "occupancy" not in atom_array._annot:
             atom_array.set_annotation(
                 "occupancy", np.round(np.ones(len(atom_array)), 2)
             )
@@ -2015,7 +2174,16 @@ class _Writers:
         self.marks: list[tuple[Any, Any, str]] = []
         self.pool = _writer_pool(workers)
         for queue in self.pool.jobs:
-            queue.put(("target", self.tid, atom_array, entity_poly_type, sample_name, directory))
+            queue.put(
+                (
+                    "target",
+                    self.tid,
+                    atom_array,
+                    entity_poly_type,
+                    sample_name,
+                    directory,
+                )
+            )
         self.sent = 0
         self.pending: list[tuple[int, Any, Any]] = []
         self.received = 0
@@ -2049,7 +2217,7 @@ class _Writers:
 
     def poll(self) -> bool:
         """Hand over what is ready and take the answers that are in, without waiting; whether every file is written."""
-        import queue  # noqa: PLC0415
+        import queue
 
         self.flush()
         while self.received < self.sent:
@@ -2075,7 +2243,6 @@ class _Writers:
             raise RuntimeError(msg)
 
 
-
 @contextlib.contextmanager
 def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
     """Write chunk k's structures while the card samples chunk k+1.
@@ -2088,29 +2255,31 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
     The files are those of :func:`parallel_structure_dump`, written by the same call;
     only the time moves. ``runtime.off=stream`` leaves it to that one.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("stream"):
         yield
         return
-    from pxdesign.runner import dumper, inference  # noqa: PLC0415
+    from pxdesign.runner import dumper, inference
 
-    run = inference.InferenceRunner._inference  # noqa: SLF001
-    save = dumper.DataDumper._save_structure  # noqa: SLF001
+    run = inference.InferenceRunner._inference
+    save = dumper.DataDumper._save_structure
 
     class Stash:
-        def __init__(self, loader: Any, *, ahead: Any = None, now: int = 0, after: int = 0) -> None:
+        def __init__(
+            self, loader: Any, *, ahead: Any = None, now: int = 0, after: int = 0
+        ) -> None:
             self.loader = loader
             #: The seeded dataset of the persistent loader, or ``None`` (no prefetch of the next seed).
             self.ahead = ahead
             self.now = now
             self.after = after
 
-        def __iter__(self):  # noqa: ANN204
+        def __iter__(self):
             batches = _PREFETCH.pop("iterator", None)
             first = _PREFETCH.pop("first", None)
             if first is not None and batches is not None:
-                import itertools  # noqa: PLC0415
+                import itertools
 
                 batches = itertools.chain([first], batches)
             if batches is None:
@@ -2118,7 +2287,11 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
                     self.ahead.seed.value = self.now
                 batches = iter(self.loader)
             for batch in batches:
-                seed, held, defer = _STREAM.get("seed"), _STREAM.get("dumper"), _STREAM.get("defer", False)
+                seed, held, defer = (
+                    _STREAM.get("seed"),
+                    _STREAM.get("dumper"),
+                    _STREAM.get("defer", False),
+                )
                 _STREAM.clear()
                 _STREAM.update(seed=seed, dumper=held, workers=workers, defer=defer)
                 data, atom_array, message = batch[0]
@@ -2141,7 +2314,12 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
         loader = self.design_test_dl
         seeds = list(getattr(self.configs, "seeds", None) or [])
         # the last seed of a command settles its files before it returns; the others let the next seed do it
-        _STREAM.update(seed=seed, dumper=self.dumper, workers=workers, defer=bool(seeds) and seed != seeds[-1] and not switched_off("defer"))
+        _STREAM.update(
+            seed=seed,
+            dumper=self.dumper,
+            workers=workers,
+            defer=bool(seeds) and seed != seeds[-1] and not switched_off("defer"),
+        )
         ahead = (
             bool(seeds)
             and seed != seeds[-1]
@@ -2180,7 +2358,7 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
             if not ahead:
                 _PREFETCH.clear()
 
-    def save_structure(  # noqa: PLR0913, PLR0917
+    def save_structure(
         self: Any,
         pred_coordinates: Any,
         prediction_save_dir: str,
@@ -2208,36 +2386,53 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
         writers.finish()
         return None
 
-    mark = dumper.DataDumper._mark_task_complete  # noqa: SLF001
+    mark = dumper.DataDumper._mark_task_complete
 
     def mark_task_complete(self: Any, dump_dir: str) -> None:
-        if _DEFERRED and _STREAM.get("defer", False) and os.path.normpath(os.path.join(dump_dir, "predictions")) == os.path.normpath(_DEFERRED[-1].directory):
+        if (
+            _DEFERRED
+            and _STREAM.get("defer", False)
+            and os.path.normpath(os.path.join(dump_dir, "predictions"))
+            == os.path.normpath(_DEFERRED[-1].directory)
+        ):
             _DEFERRED[-1].marks.append((mark, self, dump_dir))
             return
         mark(self, dump_dir)
 
-    from pxdesign.model import pxdesign as released  # noqa: PLC0415
+    from pxdesign.model import pxdesign as released
 
     condition = released.ProtenixDesign.get_condition_embedding
     global _CONDITION  # noqa: PLW0603
     _CONDITION = condition
 
-    def get_condition_embedding(self: Any, input_feature_dict: Any, chunk_size: Any = None) -> Any:  # noqa: ANN401
+    def get_condition_embedding(
+        self: Any, input_feature_dict: Any, chunk_size: Any = None
+    ) -> Any:
         held = _PREFETCH.get("trunk")
         if held is not None and held[0] is input_feature_dict:
             del _PREFETCH["trunk"]
             return held[1]
-        amp = torch.get_autocast_dtype("cuda") if torch.is_autocast_enabled("cuda") else None
+        amp = (
+            torch.get_autocast_dtype("cuda")
+            if torch.is_autocast_enabled("cuda")
+            else None
+        )
         _PREFETCH["model"] = (self, chunk_size, amp)
-        out = condition(self, input_feature_dict=input_feature_dict, chunk_size=chunk_size)
-        return out
+        return condition(
+            self, input_feature_dict=input_feature_dict, chunk_size=chunk_size
+        )
 
-    from protenix.model import generator as _generator  # noqa: PLC0415
+    from protenix.model import generator as _generator
 
     schedule = _generator.InferenceNoiseScheduler.__call__
     schedules: dict[tuple, torch.Tensor] = {}
 
-    def cached_schedule(self: Any, N_step: int = 200, device: Any = None, dtype: Any = torch.float32) -> torch.Tensor:  # noqa: ANN401, N803
+    def cached_schedule(
+        self: Any,
+        N_step: int = 200,  # noqa: N803 - upstream's own keyword
+        device: Any = None,
+        dtype: Any = torch.float32,
+    ) -> torch.Tensor:
         # upstream ends the schedule with ``t[..., -1] = 0``, a host-scalar copy into a card tensor: it waits for every queued kernel.
         # The schedule is a function of its arguments only, and nothing writes into it
         key = (self.sigma_data, self.s_max, self.s_min, self.rho, N_step, device, dtype)
@@ -2247,7 +2442,7 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
 
     to_device = inference.to_device
 
-    def to_device_features_only(obj: Any, device: Any) -> Any:  # noqa: ANN401
+    def to_device_features_only(obj: Any, device: Any) -> Any:
         # a batch's own scalars (N_asym ...) stay on the host: upstream reads them (``.item()``) to log the sample, which on the card would wait for
         # every queued kernel, and only the features reach the model
         if isinstance(obj, dict) and isinstance(obj.get("input_feature_dict"), dict):
@@ -2262,7 +2457,7 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
         if not _DEFERRED:
             empty_cache()
 
-    inference.InferenceRunner._inference = inference_with_stash  # noqa: SLF001
+    inference.InferenceRunner._inference = inference_with_stash
     if not switched_off("todevice"):
         inference.to_device = to_device_features_only
     if not switched_off("sched"):
@@ -2270,14 +2465,14 @@ def streamed_dump(workers: int = WRITERS) -> Iterator[None]:
     if not switched_off("emptycache"):
         torch.cuda.empty_cache = empty_cache_unless_in_flight
     released.ProtenixDesign.get_condition_embedding = get_condition_embedding
-    dumper.DataDumper._save_structure = save_structure  # noqa: SLF001
-    dumper.DataDumper._mark_task_complete = mark_task_complete  # noqa: SLF001
+    dumper.DataDumper._save_structure = save_structure
+    dumper.DataDumper._mark_task_complete = mark_task_complete
     try:
         yield
     finally:
-        inference.InferenceRunner._inference = run  # noqa: SLF001
-        dumper.DataDumper._save_structure = save  # noqa: SLF001
-        dumper.DataDumper._mark_task_complete = mark  # noqa: SLF001
+        inference.InferenceRunner._inference = run
+        dumper.DataDumper._save_structure = save
+        dumper.DataDumper._mark_task_complete = mark
         settle_writers()
         torch.cuda.empty_cache = empty_cache
         inference.to_device = to_device
@@ -2293,7 +2488,7 @@ def _start_writers(count: int) -> _Writers | None:
     if usable < 2:
         return None
     directory = os.path.join(
-        _STREAM["dumper"]._get_dump_dir("", _STREAM["sample"], _STREAM["seed"]),  # noqa: SLF001
+        _STREAM["dumper"]._get_dump_dir("", _STREAM["sample"], _STREAM["seed"]),
         "predictions",
     )
     os.makedirs(directory, exist_ok=True)
@@ -2341,7 +2536,9 @@ _STEP_TABLES: dict[tuple, tuple] = {}
 _RUN: dict[str, int] = {}
 
 
-def _rows(streams: list[torch.Generator], width: int, device: torch.device) -> torch.Tensor:
+def _rows(
+    streams: list[torch.Generator], width: int, device: torch.device
+) -> torch.Tensor:
     """``[len(streams), width]`` standard normals, row ``r`` from ``streams[r]``, on the card."""
     out = torch.empty(len(streams), width, device=device)
     for row, stream in enumerate(streams):
@@ -2354,15 +2551,23 @@ def rotation_from_quaternion(quaternion: torch.Tensor) -> torch.Tensor:
     w, x, y, z = (quaternion / quaternion.norm(dim=-1, keepdim=True)).unbind(-1)
     return torch.stack(
         (
-            1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
-            2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
-            2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
+            1 - 2 * (y * y + z * z),
+            2 * (x * y - z * w),
+            2 * (x * z + y * w),
+            2 * (x * y + z * w),
+            1 - 2 * (x * x + z * z),
+            2 * (y * z - x * w),
+            2 * (x * z - y * w),
+            2 * (y * z + x * w),
+            1 - 2 * (x * x + y * y),
         ),
         dim=-1,
     ).reshape(*quaternion.shape[:-1], 3, 3)
 
 
-def _augmented(x: torch.Tensor, rotation: torch.Tensor, translation: torch.Tensor) -> torch.Tensor:
+def _augmented(
+    x: torch.Tensor, rotation: torch.Tensor, translation: torch.Tensor
+) -> torch.Tensor:
     """Algorithm 19 (centre, rotate, translate) of every row of ``x``, from its own draws.
 
     ``x`` is ``[..., A, 3]`` with one row per ``rotation`` ``[R, 3, 3]`` and ``translation`` ``[R, 3]``.
@@ -2388,10 +2593,28 @@ class _StepProgram:
     for bit the eager steps'.
     """
 
-    def __init__(self, statics: tuple, *, rows: int, width: int, n_atom: int, batch_shape: tuple, total: int, dtype: torch.dtype, device: torch.device) -> None:
+    def __init__(
+        self,
+        statics: tuple,
+        *,
+        rows: int,
+        width: int,
+        n_atom: int,
+        batch_shape: tuple,
+        total: int,
+        dtype: torch.dtype,
+        device: torch.device,
+    ) -> None:
         self.statics = statics
-        self.batch_shape, self.width, self.total, self.dtype = tuple(batch_shape), width, total, dtype
-        self.x_l = torch.zeros(*batch_shape, width, n_atom, 3, device=device, dtype=dtype)
+        self.batch_shape, self.width, self.total, self.dtype = (
+            tuple(batch_shape),
+            width,
+            total,
+            dtype,
+        )
+        self.x_l = torch.zeros(
+            *batch_shape, width, n_atom, 3, device=device, dtype=dtype
+        )
         self.idx = torch.zeros(1, dtype=torch.int64, device=device)
         self.draws = torch.zeros(rows, NOISE_BLOCK, 7 + 3 * n_atom, device=device)
         self.rotation = torch.zeros(rows, NOISE_BLOCK, 3, 3, device=device)
@@ -2410,14 +2633,18 @@ class _StepProgram:
         """Step 0's inputs into the graph's statics (the warm-up pass of the capture runs the module on them)."""
         self.statics[0].copy_(self.x_l)
         level = self.table[0, 0].reshape((1,) * (len(self.batch_shape) + 1))
-        self.statics[1].copy_(level.expand(*self.batch_shape, self.width).to(self.dtype))
+        self.statics[1].copy_(
+            level.expand(*self.batch_shape, self.width).to(self.dtype)
+        )
 
     def refill_block(self, streams: list[torch.Generator], step_t: int) -> None:
         """The draws of steps ``step_t ...`` (one launch per sample, as the eager loop), into the static block."""
         count = min(NOISE_BLOCK, self.total - 1 - step_t)
         for row, stream in enumerate(streams):
             self.draws[row, :count].normal_(generator=stream)
-        self.rotation[:, :count].copy_(rotation_from_quaternion(self.draws[:, :count, :4]))
+        self.rotation[:, :count].copy_(
+            rotation_from_quaternion(self.draws[:, :count, :4])
+        )
 
     def pre(self) -> None:
         """Augment, add the step's noise, write the module's inputs (into the graph's statics)."""
@@ -2428,7 +2655,12 @@ class _StepProgram:
         x_l = _augmented(self.x_l, rotation, draws[:, 4:7]).to(self.dtype)
         noise = self._row[1] * (draws[:, 7:].reshape(x_l.shape).to(self.dtype))
         torch.add(x_l, noise, out=self.statics[0])
-        level = self._row[0].reshape((1,) * (len(self.batch_shape) + 1)).expand(*self.batch_shape, self.width).to(self.dtype)
+        level = (
+            self._row[0]
+            .reshape((1,) * (len(self.batch_shape) + 1))
+            .expand(*self.batch_shape, self.width)
+            .to(self.dtype)
+        )
         self.statics[1].copy_(level)
 
     def post(self, x_denoised: torch.Tensor) -> None:
@@ -2439,7 +2671,9 @@ class _StepProgram:
         self.idx += 1
 
 
-def step_table(sched: torch.Tensor, g1: torch.Tensor, k1: torch.Tensor, eta: torch.Tensor) -> torch.Tensor:
+def step_table(
+    sched: torch.Tensor, g1: torch.Tensor, k1: torch.Tensor, eta: torch.Tensor
+) -> torch.Tensor:
     """``[steps, 3]`` float32 on the card: ``t_hat = c_tau_last * (gamma + 1)``, ``noise_scale_lambda * delta_noise_level`` and ``eta * (c_tau - t_hat)``.
 
     The same float32 products and differences, in the same order, as the eager loop's (the factor ``gamma + 1`` is one float32 value a step, as the
@@ -2481,16 +2715,16 @@ def unblocked_sampler() -> Iterator[None]:
     ``seed_everything`` for the run (a seed of the command line's ``--seeds``).
     ``runtime.off=sampler`` keeps upstream's loop (one ``[N, ...]`` block).
     """
-    from pxdesign.model import pxdesign as released  # noqa: PLC0415
+    from pxdesign.model import pxdesign as released
 
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     original = released.sample_diffusion
     if switched_off("sampler"):
         yield
         return
 
-    def sample_diffusion(  # noqa: PLR0913, PLR0914
+    def sample_diffusion(
         denoise_net: Any,
         input_feature_dict: dict[str, Any],
         s_inputs: torch.Tensor,
@@ -2503,7 +2737,7 @@ def unblocked_sampler() -> Iterator[None]:
         noise_scale_lambda: float = 1.003,
         step_scale_eta: Any = None,
         diffusion_chunk_size: int | None = None,
-        inplace_safe: bool = False,  # noqa: FBT002
+        inplace_safe: bool = False,
         attn_chunk_size: int | None = None,
     ) -> torch.Tensor:
         eta_spec = (
@@ -2544,7 +2778,10 @@ def unblocked_sampler() -> Iterator[None]:
         if held is None or held[0] is not noise_schedule:
             if len(_HOST_SCHEDULE) >= _KEPT_SCHEDULES:
                 _HOST_SCHEDULE.clear()
-            held = _HOST_SCHEDULE[id(noise_schedule)] = (noise_schedule, noise_schedule.cpu())
+            held = _HOST_SCHEDULE[id(noise_schedule)] = (
+                noise_schedule,
+                noise_schedule.cpu(),
+            )
         host = held[1]
 
         def eta_of(step_t: int, count: int) -> float:
@@ -2562,7 +2799,9 @@ def unblocked_sampler() -> Iterator[None]:
             if kind == "cos":
                 return low + 0.5 * (high - low) * (1 - math.cos(math.pi * share))
             if kind in ("piecewise", "piecewise_65", "piecewise_70"):
-                cut = {"piecewise": 0.5, "piecewise_65": 0.65, "piecewise_70": 0.70}[kind]
+                cut = {"piecewise": 0.5, "piecewise_65": 0.65, "piecewise_70": 0.70}[
+                    kind
+                ]
                 return low if share < cut else high
             msg = "Unsupported eta schedule!"
             raise ValueError(msg)
@@ -2571,13 +2810,22 @@ def unblocked_sampler() -> Iterator[None]:
             # the host loop's per-step scalars, as the same expressions on the same host values, kept as float32 on the card. A function of the schedule
             # and the call's scalars, so one set per command: a host-to-card copy of a pageable list waits for every kernel queued before it, which at
             # a seed's start is the last chunk of the seed before (a ~100 ms stall of the host, the card idle through the next seed's set-up)
-            key = (id(noise_schedule), float(gamma0), float(gamma_min), float(noise_scale_lambda), repr(eta_spec), str(device))
+            key = (
+                id(noise_schedule),
+                float(gamma0),
+                float(gamma_min),
+                float(noise_scale_lambda),
+                repr(eta_spec),
+                str(device),
+            )
             held_tables = _STEP_TABLES.get(key)
             if held_tables is None or held_tables[0] is not noise_schedule:
                 g1, k1, eta = [], [], []
                 for step_t in range(len(noise_schedule) - 1):
                     gamma = float(gamma0) if host[step_t + 1] > gamma_min else 0
-                    delta_noise_level = torch.sqrt((host[step_t] * (gamma + 1)) ** 2 - host[step_t] ** 2)
+                    delta_noise_level = torch.sqrt(
+                        (host[step_t] * (gamma + 1)) ** 2 - host[step_t] ** 2
+                    )
                     g1.append(gamma + 1)
                     k1.append(noise_scale_lambda * delta_noise_level)
                     eta.append(eta_of(step_t, len(noise_schedule)))
@@ -2594,7 +2842,9 @@ def unblocked_sampler() -> Iterator[None]:
                 )
             return held_tables[1]
 
-        step_program = getattr(getattr(denoise_net, "forward", None), "engine_step_program", None)
+        step_program = getattr(
+            getattr(denoise_net, "forward", None), "engine_step_program", None
+        )
         fused = (
             step_program is not None
             and get_config().design.pxdesign.fused_step
@@ -2613,7 +2863,10 @@ def unblocked_sampler() -> Iterator[None]:
             rows = math.prod(batch_shape) * width
             streams = [
                 seed_utils.sample_generator(
-                    run_seed, first + row % width if row % width < count else -1 - row, device, "noise"
+                    run_seed,
+                    first + row % width if row % width < count else -1 - row,
+                    device,
+                    "noise",
                 )
                 for row in range(rows)
             ]
@@ -2626,11 +2879,20 @@ def unblocked_sampler() -> Iterator[None]:
             if fused:
                 table = step_constants()
                 x_like = torch.empty_like(x_l)
-                level_like = torch.empty(*batch_shape, width, device=device, dtype=dtype)
+                level_like = torch.empty(
+                    *batch_shape, width, device=device, dtype=dtype
+                )
 
                 def make(statics: tuple) -> _StepProgram:
                     made = _StepProgram(
-                        statics, rows=rows, width=width, n_atom=n_atom, batch_shape=batch_shape, total=total, dtype=dtype, device=device
+                        statics,
+                        rows=rows,
+                        width=width,
+                        n_atom=n_atom,
+                        batch_shape=batch_shape,
+                        total=total,
+                        dtype=dtype,
+                        device=device,
                     )
                     made.load(x_l, table)
                     made.seed_statics()
@@ -2638,8 +2900,16 @@ def unblocked_sampler() -> Iterator[None]:
 
                 with _same_noise_level():
                     program = step_program(
-                        x_like, level_like, input_feature_dict, s_inputs, s_trunk, z_trunk, make, (rows, width, n_atom, total),
-                        inplace_safe=inplace_safe, chunk_size=attn_chunk_size,
+                        x_like,
+                        level_like,
+                        input_feature_dict,
+                        s_inputs,
+                        s_trunk,
+                        z_trunk,
+                        make,
+                        (rows, width, n_atom, total),
+                        inplace_safe=inplace_safe,
+                        chunk_size=attn_chunk_size,
                     )
                 if program is not None:
                     program.load(x_l, table)
@@ -2677,7 +2947,10 @@ def unblocked_sampler() -> Iterator[None]:
                 if slot == 0:
                     # one launch per sample per block: [quaternion(4), translation(3), noise(3A)] a step
                     draws = torch.empty(
-                        rows, min(NOISE_BLOCK, total - 1 - step_t), 7 + 3 * n_atom, device=device
+                        rows,
+                        min(NOISE_BLOCK, total - 1 - step_t),
+                        7 + 3 * n_atom,
+                        device=device,
                     )
                     for row, stream in enumerate(streams):
                         draws[row].normal_(generator=stream)
@@ -2723,19 +2996,30 @@ def unblocked_sampler() -> Iterator[None]:
                 x_l = program.x_l.clone()
             return x_l[..., :count, :, :]
 
-        def pair_chunks(spec_a: tuple[int, int], spec_b: tuple[int, int], *, final: bool = False) -> tuple[torch.Tensor, torch.Tensor] | None:
+        def pair_chunks(
+            spec_a: tuple[int, int], spec_b: tuple[int, int], *, final: bool = False
+        ) -> tuple[torch.Tensor, torch.Tensor] | None:
             # Two chunks of a seed in one step graph (two branches on two streams: ``design.pxdesign.pair_graph``). Each chunk is what
             # :func:`one_chunk` makes of it (its own sample streams, coordinates, step program); only the replay is shared.
             width = PAD_WIDTH
             rows = math.prod(batch_shape) * width
             total = len(noise_schedule)
 
-            def prepare(count: int, first: int) -> tuple[list[torch.Generator], torch.Tensor]:
+            def prepare(
+                count: int, first: int
+            ) -> tuple[list[torch.Generator], torch.Tensor]:
                 streams = [
-                    seed_utils.sample_generator(run_seed, first + row % width if row % width < count else -1 - row, device, "noise")
+                    seed_utils.sample_generator(
+                        run_seed,
+                        first + row % width if row % width < count else -1 - row,
+                        device,
+                        "noise",
+                    )
                     for row in range(rows)
                 ]
-                x_first = noise_schedule[0] * _rows(streams, 3 * n_atom, device).reshape(*batch_shape, width, n_atom, 3).to(dtype)
+                x_first = noise_schedule[0] * _rows(
+                    streams, 3 * n_atom, device
+                ).reshape(*batch_shape, width, n_atom, 3).to(dtype)
                 return streams, x_first
 
             streams_a, x_a = prepare(*spec_a)
@@ -2747,7 +3031,14 @@ def unblocked_sampler() -> Iterator[None]:
 
             def make(statics: tuple) -> _StepProgram:
                 program_made = _StepProgram(
-                    statics, rows=rows, width=width, n_atom=n_atom, batch_shape=batch_shape, total=total, dtype=dtype, device=device
+                    statics,
+                    rows=rows,
+                    width=width,
+                    n_atom=n_atom,
+                    batch_shape=batch_shape,
+                    total=total,
+                    dtype=dtype,
+                    device=device,
                 )
                 program_made.load(x_b if made else x_a, table)
                 program_made.seed_statics()
@@ -2756,8 +3047,17 @@ def unblocked_sampler() -> Iterator[None]:
 
             with _same_noise_level():
                 both = step_program(
-                    x_like, level_like, input_feature_dict, s_inputs, s_trunk, z_trunk, make, (rows, width, n_atom, total),
-                    inplace_safe=inplace_safe, chunk_size=attn_chunk_size, pair=True,
+                    x_like,
+                    level_like,
+                    input_feature_dict,
+                    s_inputs,
+                    s_trunk,
+                    z_trunk,
+                    make,
+                    (rows, width, n_atom, total),
+                    inplace_safe=inplace_safe,
+                    chunk_size=attn_chunk_size,
+                    pair=True,
                 )
             if both is None or both[0] is None or both[1] is None:
                 return None
@@ -2786,7 +3086,9 @@ def unblocked_sampler() -> Iterator[None]:
                     settle_writers(wait=False)
                     if not _DEFERRED:
                         writers.flush()
-            return program_a.x_l.clone()[..., : spec_a[0], :, :], program_b.x_l.clone()[..., : spec_b[0], :, :]
+            return program_a.x_l.clone()[..., : spec_a[0], :, :], program_b.x_l.clone()[
+                ..., : spec_b[0], :, :
+            ]
 
         writers = _start_writers(N_sample)
         padded = get_config().design.pxdesign.pad_chunks
@@ -2804,13 +3106,20 @@ def unblocked_sampler() -> Iterator[None]:
         print("diffusion_chunk_size: ", call)
         pieces = []
         chunks = N_sample // call + (N_sample % call != 0)
-        pairing = fused and padded and chunks % 2 == 0 and get_config().design.pxdesign.pair_graph
+        pairing = (
+            fused
+            and padded
+            and chunks % 2 == 0
+            and get_config().design.pxdesign.pair_graph
+        )
         i = 0
         while i < chunks:
             count = call if i < chunks - 1 else N_sample - i * call
             if pairing and i + 1 < chunks:
                 count_b = call if i + 1 < chunks - 1 else N_sample - (i + 1) * call
-                both = pair_chunks((count, i * call), (count_b, (i + 1) * call), final=i + 2 == chunks)
+                both = pair_chunks(
+                    (count, i * call), (count_b, (i + 1) * call), final=i + 2 == chunks
+                )
                 if both is not None:
                     for k, piece in enumerate(both):
                         pieces.append(piece)
@@ -2825,14 +3134,13 @@ def unblocked_sampler() -> Iterator[None]:
             i += 1
         return torch.cat(pieces, -3)
 
-    from pxdesign.runner import inference  # noqa: PLC0415
+    from pxdesign.runner import inference
 
     seeded = inference.seed_everything
 
     def seed_everything(*args: Any, **options: Any) -> Any:
         _RUN["seed"] = int(options["seed"] if "seed" in options else args[0])
-        out = seeded(*args, **options)
-        return out
+        return seeded(*args, **options)
 
     released.sample_diffusion = sample_diffusion
     inference.seed_everything = seed_everything
@@ -2853,12 +3161,12 @@ def marked() -> Iterator[None]:
     sampler, the dump and each structure write, so that a command's start and end can be
     laid against a shell's ``date +%s.%N``. Nothing is patched.
     """
-    import time  # noqa: PLC0415
+    import time
 
     yield
     return
-    from pxdesign.model import pxdesign as released  # noqa: PLC0415
-    from pxdesign.runner import dumper, inference  # noqa: PLC0415
+    from pxdesign.model import pxdesign as released
+    from pxdesign.runner import dumper, inference
 
     held: list[tuple[Any, str, Any]] = []
 
@@ -2876,7 +3184,15 @@ def marked() -> Iterator[None]:
         setattr(owner, name, timed)
 
     runner = inference.InferenceRunner
-    for name in ("init_env", "init_model", "load_checkpoint", "init_dumper", "init_data", "_inference", "predict"):
+    for name in (
+        "init_env",
+        "init_model",
+        "load_checkpoint",
+        "init_dumper",
+        "init_data",
+        "_inference",
+        "predict",
+    ):
         wrap(runner, name, f"runner.{name}")
     wrap(released.ProtenixDesign, "get_condition_embedding", "trunk")
     wrap(released.ProtenixDesign, "sample_diffusion", "sampler")
@@ -2922,7 +3238,7 @@ def connected_models(
     """
     with contextlib.ExitStack() as held:
         held.enter_context(_px_compat_installed())
-        from pxdesign.model import pxdesign as released  # noqa: PLC0415
+        from pxdesign.model import pxdesign as released
 
         held.enter_context(chosen_workers(workers))
         held.enter_context(ccd_by_the_block())
@@ -2955,7 +3271,7 @@ def connected_models(
 
 def _px_compat_active() -> bool:
     """Whether the ``biotite.*`` names currently resolve to :mod:`foldjet.structure.px_compat`."""
-    import sys  # noqa: PLC0415
+    import sys
 
     return bool(getattr(sys.modules.get("biotite"), "__px_compat__", False))
 
@@ -2974,11 +3290,11 @@ def _px_compat_installed() -> Iterator[None]:
     if not get_config().design.pxdesign.compat:
         yield
         return
-    from foldjet.structure import px_compat  # noqa: PLC0415
+    from foldjet.structure import px_compat
 
     ccd = None
     try:
-        from pxdesign.configs.configs_data import data_configs  # noqa: PLC0415
+        from pxdesign.configs.configs_data import data_configs
 
         ccd = data_configs["ccd_components_file"]
     except ImportError:
@@ -2993,11 +3309,12 @@ def _px_compat_installed() -> Iterator[None]:
 @contextlib.contextmanager
 def _native_cif_serialization() -> Iterator[None]:
     """PXDesign's ``CIFWriter`` serialises with biotite's looped-category method: use the native
-    one (byte-identical output). ``io.native = false`` (``io.native=0``) leaves upstream's own."""
+    one (byte-identical output). ``io.native = false`` (``io.native=0``) leaves upstream's own.
+    """
     if not get_config().io.native or _px_compat_active():
         yield  # io.native off: upstream's own; otherwise px_compat's CIFCategory already serialises natively
         return
-    from foldjet.structure.biotite_speed import fast_cif_serialization  # noqa: PLC0415
+    from foldjet.structure.biotite_speed import fast_cif_serialization
 
     with fast_cif_serialization():
         yield
@@ -3015,14 +3332,19 @@ def deterministic_inference() -> Iterator[None]:
     ``runtime.deterministic=1`` or when the command runs with ``--deterministic`` (torch's deterministic algorithms on); upstream's file is not edited. It also makes the host
     ``torch.cdist`` of the conditional template order-fixed (see below).
     """
-    if not get_config().runtime.deterministic and not torch.are_deterministic_algorithms_enabled():
+    if (
+        not get_config().runtime.deterministic
+        and not torch.are_deterministic_algorithms_enabled()
+    ):
         yield
         return
-    from pxdesign.runner import inference  # noqa: PLC0415
+    from pxdesign.runner import inference
 
     original = inference.seed_everything
     os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-    inference.seed_everything = lambda seed, deterministic: original(seed=seed, deterministic=True)  # noqa: ARG005
+    inference.seed_everything = lambda seed, deterministic: original(
+        seed=seed, deterministic=True
+    )
 
     # The conditional template's distance bins come from ``torch.cdist`` on the host. Above 25
     # points it multiplies matrices (``use_mm_for_euclid_dist_if_necessary``) with a thread
@@ -3032,7 +3354,7 @@ def deterministic_inference() -> Iterator[None]:
     # computation has one order.
     plain_cdist = torch.cdist
 
-    def cdist(x1, x2, p=2.0, compute_mode="donot_use_mm_for_euclid_dist"):  # noqa: ANN001, ANN202
+    def cdist(x1, x2, p=2.0, compute_mode="donot_use_mm_for_euclid_dist"):
         return plain_cdist(x1, x2, p=p, compute_mode=compute_mode)
 
     torch.cdist = cdist
@@ -3041,4 +3363,3 @@ def deterministic_inference() -> Iterator[None]:
     finally:
         torch.cdist = plain_cdist
         inference.seed_everything = original
-

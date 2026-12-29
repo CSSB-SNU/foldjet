@@ -1,5 +1,4 @@
 # Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """Resolve one MiniWorld input into model-specific tensor preparation boundaries."""
 
 from __future__ import annotations
@@ -101,7 +100,7 @@ def _with_af3_query(a3m: str, chain: Chain, modifications: list[dict[str, Any]])
         ).sequence
     lines = a3m.split("\n")
     # not an aligned query row of this chain: leave the text to AF3's own check
-    if len(lines) < 2 or len(lines[1]) != len(derived):  # noqa: PLR2004 - header + query row
+    if len(lines) < 2 or len(lines[1]) != len(derived):
         return a3m
     lines[1] = derived
     return "\n".join(lines)

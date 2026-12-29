@@ -80,7 +80,7 @@ def main() -> None:
     cifs = sorted(raw.glob(PATTERNS[family]), key=sample_index)
     if family.startswith("openfold3"):
         cifs = [p for p in cifs if "sample" in p.name]
-    if len(cifs) != 5:  # noqa: PLR2004 - every reference run draws five samples
+    if len(cifs) != 5:
         message = f"{family} {target} seed {seed}: {len(cifs)} samples in {raw}"
         raise SystemExit(message)
     dest = paths.RELEASE_REFERENCES / target / family / f"seed{seed}"
@@ -105,9 +105,7 @@ def main() -> None:
         )
     manifest = {"family": family, "target": target, "seed": seed, "samples": samples}
     (dest / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    print(  # noqa: T201 - the job log records each seed's pLDDTs
-        f"{family} {target} seed {seed}: {[s['mean_plddt'] for s in samples]}"
-    )
+    print(f"{family} {target} seed {seed}: {[s['mean_plddt'] for s in samples]}")
 
 
 if __name__ == "__main__":

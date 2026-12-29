@@ -57,7 +57,7 @@ def main() -> int:
         loaded = ff.load_inputs(ff.protein("AG"))
         assert loaded.payload["sequences"][0]["protein"]["sequence"] == "AG"
         assert ff.Config().trunk.recycles is None
-    print(  # noqa: T201 - command output
+    print(
         json.dumps(
             {
                 "wheel": str(args.wheel),

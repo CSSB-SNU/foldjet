@@ -10,6 +10,7 @@ from __future__ import annotations
 import enum
 import math
 from collections import defaultdict
+from typing import ClassVar
 
 import numpy as np
 
@@ -17,7 +18,7 @@ from foldjet.structure import bg_cif
 from foldjet.structure.bg_tables import ELEMENTS, RESIDUE_KINDS, RESINFO
 
 
-class NotImplementedInCompat(NotImplementedError):  # noqa: N818
+class NotImplementedInCompat(NotImplementedError):
     """A gemmi name that the BoltzGen code paths never call."""
 
 
@@ -79,8 +80,10 @@ class Element:
     """``gemmi.Element``: by symbol (any case) or atomic number."""
 
     __slots__ = ("_i",)
-    _BY_NAME = {e[3]: i for i, e in enumerate(ELEMENTS[:119])} | {"D": 119}
-    _RAW: dict[str, int] = {}
+    _BY_NAME: ClassVar[dict[str, int]] = {
+        e[3]: i for i, e in enumerate(ELEMENTS[:119])
+    } | {"D": 119}
+    _RAW: ClassVar[dict[str, int]] = {}
 
     def __init__(self, arg=0) -> None:
         if isinstance(arg, str):
@@ -95,6 +98,7 @@ class Element:
     def name(self) -> str:
         return _EL[self._i][0]
         return _EL[self._i][1]
+
     @property
     def atomic_number(self) -> int:
         return _EL[self._i][1]
@@ -164,11 +168,15 @@ def _fmt_g(v: float, digits: int) -> str:
     """``%.{digits}g`` with exact ties rounded away from zero (gemmi's formatter; glibc rounds ties to even)."""
     s = f"%.{digits}g" % v
     mant = ("%.17e" % v).split("e", 1)[0].replace("-", "").replace(".", "")  # noqa: UP031
-    if mant[digits] == "5" and not mant[digits + 1 :].strip("0"):  # a possible tie: decide on the exact value
-        from decimal import ROUND_HALF_UP, Decimal  # noqa: PLC0415
+    if mant[digits] == "5" and not mant[digits + 1 :].strip(
+        "0"
+    ):  # a possible tie: decide on the exact value
+        from decimal import ROUND_HALF_UP, Decimal
 
         d = Decimal(v)
-        r = d.quantize(Decimal(1).scaleb(d.adjusted() - digits + 1), rounding=ROUND_HALF_UP)
+        r = d.quantize(
+            Decimal(1).scaleb(d.adjusted() - digits + 1), rounding=ROUND_HALF_UP
+        )
         return f"%.{digits}g" % float(r)
     return s
 
@@ -178,7 +186,7 @@ def _fmt_double(v: float) -> str:
 
 
 def _fmt_float32(v: float) -> str:
-    """gemmi writes float members (occupancy, B) with ``%g`` (six significant digits)."""
+    """Gemmi writes float members (occupancy, B) with ``%g`` (six significant digits)."""
     return _fmt_g(float(np.float32(v)), 6)
 
 
@@ -200,7 +208,9 @@ class Position:
         return p
 
     def dist(self, other: Position) -> float:
-        return math.sqrt((self.x - other.x) ** 2 + (self.y - other.y) ** 2 + (self.z - other.z) ** 2)
+        return math.sqrt(
+            (self.x - other.x) ** 2 + (self.y - other.y) ** 2 + (self.z - other.z) ** 2
+        )
 
 
 class SeqId:
@@ -222,16 +232,22 @@ class SeqId:
             self.icode = s[i] if i < len(s) else " "
         else:
             self.num = num
-            self.icode = icode if icode else " "
+            self.icode = icode or " "
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, SeqId) and self.num == other.num and self.icode == other.icode
+        return (
+            isinstance(other, SeqId)
+            and self.num == other.num
+            and self.icode == other.icode
+        )
 
     def __hash__(self) -> int:
         return hash((self.num, self.icode))
 
     def __str__(self) -> str:
-        return ("" if self.num is None else str(self.num)) + (self.icode if self.icode != " " else "")
+        return ("" if self.num is None else str(self.num)) + (
+            self.icode if self.icode != " " else ""
+        )
 
     def __repr__(self) -> str:
         return f"<gemmi.SeqId {self}>"
@@ -278,7 +294,21 @@ class Atom:
 class AtomCols:
     """Per-atom columns shared by the residues of one parsed file; residues build their Atom objects on first use."""
 
-    __slots__ = ("_xyz", "alt_prefix", "altlocs", "bf", "charge", "elements", "h_prefix", "names", "occ", "serial", "xs", "ys", "zs")
+    __slots__ = (
+        "_xyz",
+        "alt_prefix",
+        "altlocs",
+        "bf",
+        "charge",
+        "elements",
+        "h_prefix",
+        "names",
+        "occ",
+        "serial",
+        "xs",
+        "ys",
+        "zs",
+    )
 
     def xyz(self):
         a = getattr(self, "_xyz", None)
@@ -299,8 +329,8 @@ class Residue:
         "het_flag",
         "label_seq",
         "name",
-        "seqid",
         "segment",
+        "seqid",
         "subchain",
     )
 
@@ -335,7 +365,17 @@ class Residue:
         c, s, e = self._src
         base = self._serial_base
         P, A = Position._make, Atom._make
-        names, alts, els, xs, ys, zs, occ, bf, ch = c.names, c.altlocs, c.elements, c.xs, c.ys, c.zs, c.occ, c.bf, c.charge
+        names, alts, els, xs, ys, zs, occ, bf, ch = (
+            c.names,
+            c.altlocs,
+            c.elements,
+            c.xs,
+            c.ys,
+            c.zs,
+            c.occ,
+            c.bf,
+            c.charge,
+        )
         xf = self._xf
         if xf is not None:
             m, v = xf
@@ -345,18 +385,51 @@ class Residue:
                 x, y, z = xs[i], ys[i], zs[i]
                 out.append(
                     A(
-                        names[i], alts[i], els[i],
-                        P(m[0][0] * x + m[0][1] * y + m[0][2] * z + v[0], m[1][0] * x + m[1][1] * y + m[1][2] * z + v[1], m[2][0] * x + m[2][1] * y + m[2][2] * z + v[2]),
-                        occ[i], bf[i], ch[i], ser[i] if base is None else base + i - s,
+                        names[i],
+                        alts[i],
+                        els[i],
+                        P(
+                            m[0][0] * x + m[0][1] * y + m[0][2] * z + v[0],
+                            m[1][0] * x + m[1][1] * y + m[1][2] * z + v[1],
+                            m[2][0] * x + m[2][1] * y + m[2][2] * z + v[2],
+                        ),
+                        occ[i],
+                        bf[i],
+                        ch[i],
+                        ser[i] if base is None else base + i - s,
                     )
                 )
             self._atoms = out
             return out
         if base is None:
             ser = c.serial
-            out = [A(names[i], alts[i], els[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], ch[i], ser[i]) for i in range(s, e)]
+            out = [
+                A(
+                    names[i],
+                    alts[i],
+                    els[i],
+                    P(xs[i], ys[i], zs[i]),
+                    occ[i],
+                    bf[i],
+                    ch[i],
+                    ser[i],
+                )
+                for i in range(s, e)
+            ]
         else:
-            out = [A(names[i], alts[i], els[i], P(xs[i], ys[i], zs[i]), occ[i], bf[i], ch[i], base + i - s) for i in range(s, e)]
+            out = [
+                A(
+                    names[i],
+                    alts[i],
+                    els[i],
+                    P(xs[i], ys[i], zs[i]),
+                    occ[i],
+                    bf[i],
+                    ch[i],
+                    base + i - s,
+                )
+                for i in range(s, e)
+            ]
         self._atoms = out
         return out
 
@@ -429,13 +502,19 @@ class Chain:
         return self.residues[i]
 
     def get_polymer(self) -> ResidueSpan:
-        return ResidueSpan([r for r in self.residues if r.entity_type == EntityType.Polymer])
+        return ResidueSpan(
+            [r for r in self.residues if r.entity_type == EntityType.Polymer]
+        )
 
     def get_ligands(self) -> ResidueSpan:
-        return ResidueSpan([r for r in self.residues if r.entity_type == EntityType.NonPolymer])
+        return ResidueSpan(
+            [r for r in self.residues if r.entity_type == EntityType.NonPolymer]
+        )
 
     def get_waters(self) -> ResidueSpan:
-        return ResidueSpan([r for r in self.residues if r.entity_type == EntityType.Water])
+        return ResidueSpan(
+            [r for r in self.residues if r.entity_type == EntityType.Water]
+        )
 
     def get_subchain(self, sub: str) -> ResidueSpan:
         return ResidueSpan([r for r in self.residues if r.subchain == sub])
@@ -479,7 +558,9 @@ class Model:
         return [ResidueSpan(v) for v in out.values()]
 
     def get_subchain(self, sub: str) -> ResidueSpan:
-        return ResidueSpan([r for c in self.chains for r in c.residues if r.subchain == sub])
+        return ResidueSpan(
+            [r for c in self.chains for r in c.residues if r.subchain == sub]
+        )
 
     def all(self):
         for c in self.chains:
@@ -503,7 +584,7 @@ class Entity:
 
 
 class ResidueId:
-    __slots__ = ("name", "seqid", "segment")
+    __slots__ = ("name", "segment", "seqid")
 
     def __init__(self) -> None:
         self.seqid = SeqId(None, " ")
@@ -512,9 +593,16 @@ class ResidueId:
 
 
 class AtomAddress:
-    __slots__ = ("atom_name", "chain_name", "altloc", "res_id")
+    __slots__ = ("altloc", "atom_name", "chain_name", "res_id")
 
-    def __init__(self, chain: str = "", seqid: SeqId | None = None, resname: str = "", atom: str = "", altloc: str = "\0") -> None:
+    def __init__(
+        self,
+        chain: str = "",
+        seqid: SeqId | None = None,
+        resname: str = "",
+        atom: str = "",
+        altloc: str = "\0",
+    ) -> None:
         self.chain_name = chain
         self.res_id = ResidueId()
         if seqid is not None:
@@ -626,7 +714,18 @@ class Structure:
         block.set_pair("_entry.id", q(self.name))
         a, b, c, al, be, ga = self.cell
         block.set_pair("_cell.entry_id", q(self.name))
-        for tag, v in zip(("length_a", "length_b", "length_c", "angle_alpha", "angle_beta", "angle_gamma"), (a, b, c, al, be, ga), strict=True):
+        for tag, v in zip(
+            (
+                "length_a",
+                "length_b",
+                "length_c",
+                "angle_alpha",
+                "angle_beta",
+                "angle_gamma",
+            ),
+            (a, b, c, al, be, ga),
+            strict=True,
+        ):
             block.set_pair("_cell." + tag, _fmt_double(v))
         block.set_pair("_symmetry.entry_id", q(self.name))
         block.set_pair("_symmetry.space_group_name_H-M", q(self.spacegroup_hm))
@@ -635,13 +734,29 @@ class Structure:
             for e in self.entities:
                 loop.add_row([q(e.name), _ENTITY_TYPE_TEXT.get(e.entity_type, "?")])
             polys = [e for e in self.entities if e.entity_type == EntityType.Polymer]
-            loop = block.init_loop("_entity_poly.", ["entity_id", "type", "pdbx_strand_id", "pdbx_seq_one_letter_code"])
+            loop = block.init_loop(
+                "_entity_poly.",
+                ["entity_id", "type", "pdbx_strand_id", "pdbx_seq_one_letter_code"],
+            )
             for e in polys:
                 strands = ",".join(e.subchains) if e.subchains else "?"
-                seq = pdbx_one_letter_code(e.full_sequence, sequence_kind(e.polymer_type)) if e.full_sequence else "?"
-                loop.add_row([q(e.name), _POLY_TYPE_TEXT.get(e.polymer_type, "?"), strands, seq if seq == "?" else q(seq)])
+                seq = (
+                    pdbx_one_letter_code(e.full_sequence, sequence_kind(e.polymer_type))
+                    if e.full_sequence
+                    else "?"
+                )
+                loop.add_row(
+                    [
+                        q(e.name),
+                        _POLY_TYPE_TEXT.get(e.polymer_type, "?"),
+                        strands,
+                        seq if seq == "?" else q(seq),
+                    ]
+                )
             for k in (1, 2):
-                block.init_loop(f"_gemmi_unused{k}.", ["x"])  # empty loops: each prints one blank line
+                block.init_loop(
+                    f"_gemmi_unused{k}.", ["x"]
+                )  # empty loops: each prints one blank line
         model = self.models[0] if self.models else None
         if model is not None:
             names = sorted({r.name for ch in model.chains for r in ch.residues})
@@ -665,8 +780,14 @@ class Structure:
                 loop = block.init_loop("_atom_type.", ["symbol"])
                 for o in els:
                     loop.add_row([Element(o).uname()])
-        seqs = [e for e in self.entities if e.entity_type == EntityType.Polymer and e.full_sequence]
-        loop = block.init_loop("_entity_poly_seq.", ["entity_id", "num", "mon_id", "hetero"])
+        seqs = [
+            e
+            for e in self.entities
+            if e.entity_type == EntityType.Polymer and e.full_sequence
+        ]
+        loop = block.init_loop(
+            "_entity_poly_seq.", ["entity_id", "num", "mon_id", "hetero"]
+        )
         for e in seqs:
             for i, n in enumerate(e.full_sequence, 1):
                 loop.add_row([q(e.name), str(i), q(n), "?"])
@@ -721,7 +842,9 @@ class Structure:
                 row += [
                     q(res.subchain) if res is not None and res.subchain else "?",
                     q(p.res_id.name),
-                    str(res.label_seq) if res is not None and res.label_seq is not None else "?",
+                    str(res.label_seq)
+                    if res is not None and res.label_seq is not None
+                    else "?",
                     q(p.atom_name),
                     "?" if p.altloc == "\0" else q(p.altloc),
                     q(p.chain_name),
@@ -730,7 +853,12 @@ class Structure:
                     "1_555",
                 ]
             dist = con.reported_distance
-            if not dist and atoms[0] is not None and atoms[1] is not None and con.asu in (Asu.Same, Asu.Any):
+            if (
+                not dist
+                and atoms[0] is not None
+                and atoms[1] is not None
+                and con.asu in (Asu.Same, Asu.Any)
+            ):
                 dist = atoms[0].pos.dist(atoms[1].pos)
             row += ["?", "%.4f" % dist if dist else "?"]  # noqa: UP031
             loop.add_row(row)
@@ -764,7 +892,7 @@ class Structure:
                 "pdbx_PDB_model_num",
             ],
         )
-        from foldjet.structure.bg_native import format_atom_site  # noqa: PLC0415
+        from foldjet.structure.bg_native import format_atom_site
 
         ent_type = {e.name: e.entity_type for e in self.entities}  # noqa: F841
         names: list[str] = []
@@ -793,7 +921,9 @@ class Structure:
                     if het == "\0":
                         std_r = std.get(r.name)
                         if std_r is None:
-                            std_r = std[r.name] = find_tabulated_residue(r.name).is_standard()
+                            std_r = std[r.name] = find_tabulated_residue(
+                                r.name
+                            ).is_standard()
                         het = "A" if std_r else "H"
                     groups.append("HETATM" if het == "H" else "ATOM")
                     asym = q(r.subchain) if r.subchain else "?"
@@ -831,4 +961,18 @@ class Structure:
         if names:
             occ32 = np.asarray(occ, np.float32).astype(np.float64)
             b32 = np.asarray(bfac, np.float32).astype(np.float64)
-            loop.set_raw(format_atom_site((xs, ys, zs), occ32, b32, res_of_atom, names, elems, alts, charges, groups, mids, tails))
+            loop.set_raw(
+                format_atom_site(
+                    (xs, ys, zs),
+                    occ32,
+                    b32,
+                    res_of_atom,
+                    names,
+                    elems,
+                    alts,
+                    charges,
+                    groups,
+                    mids,
+                    tails,
+                )
+            )

@@ -317,7 +317,7 @@ class AtomCrossAttEncoder(nn.Module):
     #: Registered in ``__init__`` as a non-persistent buffer.
     atom_pair_edges: torch.Tensor
 
-    def __init__(  # noqa: PLR0915 - one checkpoint parameter layout
+    def __init__(
         self,
         per_token_channels: int = 384,
         per_atom_channels: int = 128,

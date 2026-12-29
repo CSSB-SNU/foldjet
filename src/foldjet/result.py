@@ -1,7 +1,4 @@
 """Public prediction results, independent of CLI parsing and automatic persistence."""
-# ruff: noqa: PLC0415 - output/Torch dependencies stay behind result operations
-
-# ruff: noqa: TC001, TC002, TC003 - public runtime type introspection
 
 from __future__ import annotations
 

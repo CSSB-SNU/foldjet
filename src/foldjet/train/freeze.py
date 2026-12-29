@@ -228,7 +228,7 @@ def apply(model: nn.Module, weights: LossWeights | None = None) -> dict[str, int
     counts: dict[str, int] = {}
     named = dict(model.named_parameters())
     for name, rule in frozen_parameters(model, weights).items():
-        named[name].requires_grad_(False)  # noqa: FBT003 - torch API
+        named[name].requires_grad_(False)
         counts[rule.key] = counts.get(rule.key, 0) + 1
     return counts
 

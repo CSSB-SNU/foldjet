@@ -316,7 +316,7 @@ def _engine_forward(
     tokens are padded up to (:data:`BUCKET`).
     """
 
-    def forward(s, z, mask, pair_mask=None, chunk_size_tri_attn=None):  # noqa: ANN001, ANN202
+    def forward(s, z, mask, pair_mask=None, chunk_size_tri_attn=None):
         del chunk_size_tri_attn  # the torch path's own memory knob
         token = mask > 0 if mask.dtype != torch.bool else mask
         if token.dim() != _MASK_DIMS or token.shape[-1] != z.shape[-2]:
@@ -359,14 +359,16 @@ def _engine_forward(
 _MASK_DIMS = 2
 
 
-def _install(stack: torch.nn.Module, upstream: torch.nn.Module):  # noqa: ANN202
+def _install(stack: torch.nn.Module, upstream: torch.nn.Module):
     """The forward for ``stack``, in the dtype and the bucket its backend takes.
 
     The bucket is the design bucket of 64 for every stack: the H100 ``AttentionPairBias`` of a layer that updates the single track
     trains a ragged length through a differentiable pad to its 128 tile (engine ``backend_versions`` cuda:h100_sm90 8), and every
     other kernel here takes the length itself or pads it.
     """
-    return _engine_forward(stack, _DTYPES.get(stack.backend), connector.fine_bucket(BUCKET))
+    return _engine_forward(
+        stack, _DTYPES.get(stack.backend), connector.fine_bucket(BUCKET)
+    )
 
 
 #: The stacks :func:`connect` moves, each on :func:`engine_pairformer`.
@@ -430,7 +432,7 @@ _INITIALISERS = (
 @contextlib.contextmanager
 def without_random_init() -> Iterator[list[str]]:
     """Silence redundant random weight initializers during checkpoint loading."""
-    import sys  # noqa: PLC0415
+    import sys
 
     silenced: list[str] = []
     initialize = sys.modules.get("boltz.model.layers.initialize")
@@ -490,7 +492,7 @@ def predictor(
 
     ``feats`` is upstream's own batch and is written in place, as upstream writes it.
     """
-    from foldjet.design.readout import Prediction  # noqa: PLC0415
+    from foldjet.design.readout import Prediction
 
     # a boolean-mask index is a ``nonzero`` and so a host synchronisation, which a CUDA
     # graph refuses; the rows are a fixed set, so they are resolved to indices once, here
@@ -513,9 +515,7 @@ def predictor(
             msa[:, 0, :, :] = res_type.detach()
             feats["msa"] = msa
             profile = feats["profile"].clone()
-            profile[:, rows, :] = (
-                msa[:, 0, rows, :].float().mean(dim=1, keepdim=True)
-            )
+            profile[:, rows, :] = msa[:, 0, rows, :].float().mean(dim=1, keepdim=True)
             feats["profile"] = profile
         model.predict_args = {
             **getattr(model, "predict_args", {}),
@@ -547,7 +547,7 @@ def _distogram_checkpointed(
     at a time, so the activations of one round are live instead of four, and the
     numbers are the same ones (the round is deterministic in eval).
     """
-    from torch.utils.checkpoint import checkpoint  # noqa: PLC0415
+    from torch.utils.checkpoint import checkpoint
 
     with torch.set_grad_enabled(True):
         s_inputs = model.input_embedder(feats)
@@ -575,9 +575,11 @@ def _distogram_checkpointed(
                 z = z + model.msa_module(z, s_inputs, feats)
             stack = model.pairformer_module
             if model.is_pairformer_compiled and not model.training:
-                stack = stack._orig_mod  # noqa: SLF001
+                stack = stack._orig_mod
             return stack(s, z, mask=mask, pair_mask=pair_mask)
 
         for _ in range(recycles + 1):
-            s, z = checkpoint(one_round, s, z, s_init, z_init, s_inputs, use_reentrant=False)
+            s, z = checkpoint(
+                one_round, s, z, s_init, z_init, s_inputs, use_reentrant=False
+            )
         return model.distogram_module(z)

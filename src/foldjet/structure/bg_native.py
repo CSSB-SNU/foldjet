@@ -47,7 +47,9 @@ def _dll_fmt() -> C.CDLL:
     d = _dll()
     vp, sz = C.c_void_p, C.c_size_t
     d.fjbg_atom_site.restype = sz
-    d.fjbg_atom_site.argtypes = [sz, sz] + [vp] * 6 + [vp, sz] * 4 + [vp, sz] * 3 + [C.c_int64, vp, sz]
+    d.fjbg_atom_site.argtypes = (
+        [sz, sz] + [vp] * 6 + [vp, sz] * 4 + [vp, sz] * 3 + [C.c_int64, vp, sz]
+    )
     return d
 
 
@@ -72,7 +74,10 @@ def format_atom_site(
     o = np.ascontiguousarray(occ, np.float64)
     b = np.ascontiguousarray(bfac, np.float64)
     ra = np.asarray(res_of_atom, np.int32)
-    blobs = [("\x1f".join(v) + "\x1f").encode() for v in (names, elems, alts, charges, groups, mids, tails)]
+    blobs = [
+        ("\x1f".join(v) + "\x1f").encode()
+        for v in (names, elems, alts, charges, groups, mids, tails)
+    ]
     args: list = [n, len(groups), ptr(x), ptr(y), ptr(z), ptr(o), ptr(b), ptr(ra)]
     for blob in blobs:
         args += [blob, len(blob)]
@@ -85,17 +90,41 @@ def format_atom_site(
     return out.raw[:got].decode()
 
 
-def align(q: list[int], t: list[int], gapo: list[int], match: int, mismatch: int, gapo_open: int, gape: int) -> str:
+def align(
+    q: list[int],
+    t: list[int],
+    gapo: list[int],
+    match: int,
+    mismatch: int,
+    gapo_open: int,
+    gape: int,
+) -> str:
     """Match string of ``fjbg_align``."""
     d = _dll()
     d.fjbg_align.restype = C.c_size_t
-    d.fjbg_align.argtypes = [C.c_void_p, C.c_int, C.c_void_p, C.c_int, C.c_void_p] + [C.c_int] * 4 + [C.c_void_p, C.c_size_t]
+    d.fjbg_align.argtypes = (
+        [C.c_void_p, C.c_int, C.c_void_p, C.c_int, C.c_void_p]
+        + [C.c_int] * 4
+        + [C.c_void_p, C.c_size_t]
+    )
     qa = np.asarray(q, np.int32)
     ta = np.asarray(t, np.int32)
     ga = np.asarray(gapo, np.int32)
     cap = len(q) + len(t) + 8
     out = C.create_string_buffer(cap)
-    got = d.fjbg_align(ptr(qa), len(q), ptr(ta), len(t), ptr(ga), match, mismatch, gapo_open, gape, out, cap)
+    got = d.fjbg_align(
+        ptr(qa),
+        len(q),
+        ptr(ta),
+        len(t),
+        ptr(ga),
+        match,
+        mismatch,
+        gapo_open,
+        gape,
+        out,
+        cap,
+    )
     return out.raw[:got].decode()
 
 
@@ -115,7 +144,10 @@ class FastColumns:
                 self._cats[name] = got = (-1, {})
             else:
                 n = d.fj_res_nitems(self._b._handle, c)
-                items = {d.fj_res_item_name(self._b._handle, c, i).decode().lower(): i for i in range(n)}
+                items = {
+                    d.fj_res_item_name(self._b._handle, c, i).decode().lower(): i
+                    for i in range(n)
+                }
                 self._cats[name] = got = (c, items)
         return got
 

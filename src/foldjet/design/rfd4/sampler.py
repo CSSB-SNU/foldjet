@@ -49,7 +49,9 @@ class _Bundle:
         self.x = {dm: torch.empty_like(v) for dm, v in x.items()}
         self.t = {dm: torch.empty(v.shape[0], device=device) for dm, v in x.items()}
         self.emit = {dm: torch.empty_like(m) for dm, m in masks.items()}
-        self.nn = {dm: {k: torch.empty_like(v) for k, v in nn_out[dm].items()} for dm in x}
+        self.nn = {
+            dm: {k: torch.empty_like(v) for k, v in nn_out[dm].items()} for dm in x
+        }
         self.eps = {dm: torch.empty_like(v) for dm, v in x.items()}
         # per mode: dt, gt, std of the Gaussian
         self.p = torch.zeros(len(x), 3, device=device)
@@ -66,9 +68,11 @@ class _Bundle:
             for k, buf in parts.items():
                 mine.append(buf)
                 theirs.append(nn_out[dm][k])
-        torch._foreach_copy_(mine, theirs)  # noqa: SLF001
+        torch._foreach_copy_(mine, theirs)
 
-    def _step(self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float) -> None:
+    def _step(
+        self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float
+    ) -> None:
         """Upstream's post-network arithmetic of one step, written into ``self.x``."""
         from rfproteina.flow_matching.rdn_flow_matcher import compute_tsr_ratio
 
@@ -78,8 +82,12 @@ class _Bundle:
             bfm = fm.base_flow_matchers[dm]
             x_t, t, emit = self.x[dm], self.t[dm], self.emit[dm]
             nn = dict(self.nn[dm])
-            nn = bfm.nn_out_add_clean_sample_prediction(x_t=x_t, t=t, emit_mask=emit, nn_out=nn)
-            nn = bfm.nn_out_add_simulation_tensor(x_t=x_t, t=t, emit_mask=emit, nn_out=nn)
+            nn = bfm.nn_out_add_clean_sample_prediction(
+                x_t=x_t, t=t, emit_mask=emit, nn_out=nn
+            )
+            nn = bfm.nn_out_add_simulation_tensor(
+                x_t=x_t, t=t, emit_mask=emit, nn_out=nn
+            )
             nn = bfm.nn_out_add_guided_simulation_tensor(nn, None, guidance_w)
             v = nn["v_guided"] if bfm.guidance_enabled else nn["v"]
             dt, gt, std = self.p[i, 0], self.p[i, 1], self.p[i, 2]
@@ -91,7 +99,9 @@ class _Bundle:
             else:
                 ssp = params[i]
                 t_element = t.flatten()[0]
-                tsr_ratio = compute_tsr_ratio(t_element, ssp.get("tsr_k", 1.0), ssp.get("tsr_sigma", 1.0))
+                tsr_ratio = compute_tsr_ratio(
+                    t_element, ssp.get("tsr_k", 1.0), ssp.get("tsr_sigma", 1.0)
+                )
                 tt = t[..., None, None]
                 score = (tt * v - x_t) / (1.0 - t)[..., None, None]
                 scaled_score = score * tsr_ratio
@@ -101,25 +111,35 @@ class _Bundle:
                 else:
                     delta_x = (v_scaled + gt * scaled_score) * dt + std * self.eps[dm]
             x_next = x_t + delta_x
-            x_next = bfm._apply_emit_mask(x_next, emit)  # noqa: SLF001
+            x_next = bfm._apply_emit_mask(x_next, emit)
             if ssp_center(params[i]):
-                x_next = bfm._force_zero_com(x_next, emit)  # noqa: SLF001
+                x_next = bfm._force_zero_com(x_next, emit)
             out[dm] = x_next * emit[..., None].to(x_next.dtype)
         for dm, value in out.items():
             self.x[dm].copy_(value)
 
-    def replay(self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float) -> None:
+    def replay(
+        self, variants: tuple[str, ...], params: tuple[dict, ...], guidance_w: float
+    ) -> None:
         graph = self.graphs.get(variants)
         if graph is None:
-            from foldjet.design.graphs import capture_step  # noqa: PLC0415
+            from foldjet.design.graphs import capture_step
 
             saved = {dm: v.clone() for dm, v in self.x.items()}
 
-            def restore() -> None:  # the warm-up writes the state: nothing is written for good
+            def restore() -> (
+                None
+            ):  # the warm-up writes the state: nothing is written for good
                 for dm, v in saved.items():
                     self.x[dm].copy_(v)
 
-            graph, _ = capture_step(lambda: self._step(variants, params, guidance_w), warmup=1, reset=restore, static=None, model="rfd4")
+            graph, _ = capture_step(
+                lambda: self._step(variants, params, guidance_w),
+                warmup=1,
+                reset=restore,
+                static=None,
+                model="rfd4",
+            )
             self.graphs[variants] = graph
         graph.replay()
 
@@ -128,7 +148,13 @@ def ssp_center(ssp: dict) -> bool:
     return bool(ssp["center_every_step"])
 
 
-def _supported(fm: Any, sampling_model_args: dict, guidance_model: Any, save_every: int, guidance_w: float) -> bool:
+def _supported(
+    fm: Any,
+    sampling_model_args: dict,
+    guidance_model: Any,
+    save_every: int,
+    guidance_w: float,
+) -> bool:
     from rfproteina.flow_matching.rdn_flow_matcher import RDNFlowMatcher
 
     if guidance_model is not None or save_every > 0 or guidance_w != 1.0:
@@ -136,7 +162,10 @@ def _supported(fm: Any, sampling_model_args: dict, guidance_model: Any, save_eve
     for dm in fm.data_modes:
         if not isinstance(fm.base_flow_matchers[dm], RDNFlowMatcher):
             return False
-        if sampling_model_args[dm]["simulation_step_params"]["sampling_mode"] not in {"vf", "vf_tsr"}:
+        if sampling_model_args[dm]["simulation_step_params"]["sampling_mode"] not in {
+            "vf",
+            "vf_tsr",
+        }:
             return False
     return True
 
@@ -161,40 +190,100 @@ def fused_sampler() -> Iterator[None]:
     cls = psfm.ProductSpaceFlowMatcher
     upstream = cls.full_simulation
 
-    def full_simulation(self: Any, batch: dict, predict_for_sampling: Any, recycle_depths: Any, nsteps: int,
-                        nsamples: int, n: int, sampling_model_args: dict, device: torch.device,
-                        save_trajectory_every: int = 0, dump_noisy_trajectories: bool = False,
-                        guidance_w: float = 1.0, guidance_model: Any = None) -> Any:
+    def full_simulation(
+        self: Any,
+        batch: dict,
+        predict_for_sampling: Any,
+        recycle_depths: Any,
+        nsteps: int,
+        nsamples: int,
+        n: int,
+        sampling_model_args: dict,
+        device: torch.device,
+        save_trajectory_every: int = 0,
+        dump_noisy_trajectories: bool = False,
+        guidance_w: float = 1.0,
+        guidance_model: Any = None,
+    ) -> Any:
         global RAW_OUTPUTS  # noqa: PLW0603
         from foldjet.design import rfd4
 
         if (
             not rfd4.NETWORK_GRAPHS
-            or not _supported(self, sampling_model_args, guidance_model, save_trajectory_every, guidance_w)
+            or not _supported(
+                self,
+                sampling_model_args,
+                guidance_model,
+                save_trajectory_every,
+                guidance_w,
+            )
             or len(recycle_depths) != nsteps
         ):
-            return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
-                            sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
-                            guidance_w, guidance_model)
+            return upstream(
+                self,
+                batch,
+                predict_for_sampling,
+                recycle_depths,
+                nsteps,
+                nsamples,
+                n,
+                sampling_model_args,
+                device,
+                save_trajectory_every,
+                dump_noisy_trajectories,
+                guidance_w,
+                guidance_model,
+            )
         padding_mask = batch["padding_mask"]
         if padding_mask.dtype != torch.bool or padding_mask.shape != (nsamples, n):
-            return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
-                            sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
-                            guidance_w, guidance_model)
+            return upstream(
+                self,
+                batch,
+                predict_for_sampling,
+                recycle_depths,
+                nsteps,
+                nsamples,
+                n,
+                sampling_model_args,
+                device,
+                save_trajectory_every,
+                dump_noisy_trajectories,
+                guidance_w,
+                guidance_model,
+            )
 
         plan = _plan(self, nsteps, sampling_model_args, device)
         if plan is None:
-            return upstream(self, batch, predict_for_sampling, recycle_depths, nsteps, nsamples, n,
-                            sampling_model_args, device, save_trajectory_every, dump_noisy_trajectories,
-                            guidance_w, guidance_model)
+            return upstream(
+                self,
+                batch,
+                predict_for_sampling,
+                recycle_depths,
+                nsteps,
+                nsamples,
+                n,
+                sampling_model_args,
+                device,
+                save_trajectory_every,
+                dump_noisy_trajectories,
+                guidance_w,
+                guidance_model,
+            )
         modes, ssps, t_host, variants, p_all = plan
 
         with torch.no_grad():
             coord_cond_mask = batch.get("coord_cond_mask")
             groups = psfm.extract_groups(batch)
             flow_emit_masks = compute_flow_emit_masks(batch)
-            x = self.sample_noise(n, shape=(nsamples,), device=device, emit_masks=flow_emit_masks,
-                                  training=False, coord_cond_mask=coord_cond_mask, groups=groups)
+            x = self.sample_noise(
+                n,
+                shape=(nsamples,),
+                device=device,
+                emit_masks=flow_emit_masks,
+                training=False,
+                coord_cond_mask=coord_cond_mask,
+                groups=groups,
+            )
             x = self.apply_flow_emit_masks(x, batch)
 
             bundle = None
@@ -204,29 +293,45 @@ def fused_sampler() -> Iterator[None]:
                     last = step == nsteps - 1
                     if bundle is not None:
                         pass
-                    t = {dm: torch.full((nsamples,), float(t_host[step, i]), device=device)
-                         for i, dm in enumerate(modes)}
+                    t = {
+                        dm: torch.full(
+                            (nsamples,), float(t_host[step, i]), device=device
+                        )
+                        for i, dm in enumerate(modes)
+                    }
                     batch["x_t"] = x if bundle is None else bundle.x
                     batch["t"] = t
                     RAW_OUTPUTS = not last
                     try:
-                        nn_out = predict_for_sampling(batch, mode="full", recycle_depth=recycle_depths[step])
+                        nn_out = predict_for_sampling(
+                            batch, mode="full", recycle_depth=recycle_depths[step]
+                        )
                     finally:
                         RAW_OUTPUTS = False
                     if bundle is None:
                         key = (
-                            nsamples, n, tuple(modes),
+                            nsamples,
+                            n,
+                            tuple(modes),
                             tuple((dm, tuple(v.shape), v.dtype) for dm, v in x.items()),
-                            tuple((dm, k, tuple(v.shape), v.dtype) for dm in modes for k, v in sorted(nn_out[dm].items())),
+                            tuple(
+                                (dm, k, tuple(v.shape), v.dtype)
+                                for dm in modes
+                                for k, v in sorted(nn_out[dm].items())
+                            ),
                         )
                         bundle = _BUNDLES.get(key)
                         if bundle is None:
-                            bundle = _BUNDLES[key] = _Bundle(self, x, nn_out, flow_emit_masks)
+                            bundle = _BUNDLES[key] = _Bundle(
+                                self, x, nn_out, flow_emit_masks
+                            )
                         bundle.fm = self
                         bundle.load(x, flow_emit_masks)
-                        rfd4.CHANGING_LEAVES = frozenset(id(v) for v in (*bundle.x.values(), *bundle.t.values()))
+                        rfd4.CHANGING_LEAVES = frozenset(
+                            id(v) for v in (*bundle.x.values(), *bundle.t.values())
+                        )
                     bundle.take(nn_out)
-                    for i, dm in enumerate(modes):
+                    for _i, dm in enumerate(modes):
                         bundle.t[dm].copy_(t[dm])
                     bundle.p.copy_(p_all[step])
                     for i, dm in enumerate(modes):
@@ -238,9 +343,21 @@ def fused_sampler() -> Iterator[None]:
                 RAW_OUTPUTS = False
                 rfd4.CHANGING_LEAVES = None
             x_final = {dm: v.clone() for dm, v in bundle.x.items()}
-            insertion = nn_out["insertion"]["logits"].detach() if "insertion" in nn_out and "logits" in nn_out["insertion"] else None
-            sequence = nn_out["sequence"]["logits"].detach() if "sequence" in nn_out and "logits" in nn_out["sequence"] else None
-            return x_final, {"trajectory_steps": [], "insertion_logits": insertion, "sequence_logits": sequence}
+            insertion = (
+                nn_out["insertion"]["logits"].detach()
+                if "insertion" in nn_out and "logits" in nn_out["insertion"]
+                else None
+            )
+            sequence = (
+                nn_out["sequence"]["logits"].detach()
+                if "sequence" in nn_out and "logits" in nn_out["sequence"]
+                else None
+            )
+            return x_final, {
+                "trajectory_steps": [],
+                "insertion_logits": insertion,
+                "sequence_logits": sequence,
+            }
 
     cls.full_simulation = full_simulation
     try:
@@ -271,12 +388,22 @@ def coord_group_forward(upstream: Any) -> Any:
     def forward(self: Any, batch: dict) -> torch.Tensor:
         groups = batch[ff.C_CRDGRP.full_name]
         held = memo.get("held")
-        if held is None or held[0] is not groups:  # kept alive here, so its identity is its own
+        if (
+            held is None or held[0] is not groups
+        ):  # kept alive here, so its identity is its own
             base = groups.long()
             known = base != unknown
             positions = known.reshape(-1).nonzero().squeeze(1)
-            unique, inverse = torch.unique(base.reshape(-1)[positions], return_inverse=True)
-            held = memo["held"] = (groups, base, positions, inverse, int(unique.numel()))
+            unique, inverse = torch.unique(
+                base.reshape(-1)[positions], return_inverse=True
+            )
+            held = memo["held"] = (
+                groups,
+                base,
+                positions,
+                inverse,
+                int(unique.numel()),
+            )
         _, base, positions, inverse, count = held
         out = base.clone()
         if positions.numel():
@@ -307,36 +434,53 @@ def host_free_features() -> Iterator[None]:
 def route_chirality(network: torch.nn.Module, batch: dict) -> None:
     """Put ``ChiralitySeqFeat`` on the engine's ``align_chirality`` kernel while the batch is one the
     kernel serves (it then runs inside the graph, with no host reads), else back on upstream's code
-    (computed on the host before every replay). Called before each capture."""
+    (computed on the host before every replay). Called before each capture.
+    """
     from foldjet_engine.modules import rfd4_seqfeat as seqfeat
 
     def get(mapping: Any, key: str) -> Any:
         return mapping[key] if mapping is not None and key in mapping else None
 
-    chir, frames, owners = get(batch, "chirality"), get(batch, "chiral_frame_atoms"), get(batch, "chiral_slot_owner")
+    chir, frames, owners = (
+        get(batch, "chirality"),
+        get(batch, "chiral_frame_atoms"),
+        get(batch, "chiral_slot_owner"),
+    )
     valid, xt = get(batch, "padding_mask"), get(get(batch, "x_t"), "bb_ca")
     served = not (
-        chir is None or frames is None or owners is None or valid is None or xt is None
-        or not chir.is_cuda or seqfeat._ops().supported(chir.device)  # noqa: SLF001
-        or frames.dtype != torch.int64 or owners.dtype != torch.int64 or valid.dtype != torch.bool
-        or frames.dim() != 4 or frames.shape[-1] > 8 or chir.dim() != 3 or chir.shape[-1] != 3 * frames.shape[2]
+        chir is None
+        or frames is None
+        or owners is None
+        or valid is None
+        or xt is None
+        or not chir.is_cuda
+        or seqfeat._ops().supported(chir.device)
+        or frames.dtype != torch.int64
+        or owners.dtype != torch.int64
+        or valid.dtype != torch.bool
+        or frames.dim() != 4
+        or frames.shape[-1] > 8
+        or chir.dim() != 3
+        or chir.shape[-1] != 3 * frames.shape[2]
     )
     for module in network.modules():
         if type(module).__name__ != "ChiralitySeqFeat":
             continue
         if served:
-            seqfeat._connect_chirality(module)  # noqa: SLF001
+            seqfeat._connect_chirality(module)
         elif getattr(module, "_foldjet_upstream_forward", None) is not None:
-            module.forward = module._foldjet_upstream_forward  # noqa: SLF001
-            del module._foldjet_upstream_forward  # noqa: SLF001
-            module._foldjet_graph_safe = False  # noqa: SLF001
+            module.forward = module._foldjet_upstream_forward
+            del module._foldjet_upstream_forward
+            module._foldjet_graph_safe = False
 
 
 #: The host numbers of a run's steps, per (schedule, device): the same for every design.
 _PLANS: dict[tuple, tuple | None] = {}
 
 
-def _plan(fm: Any, nsteps: int, sampling_model_args: dict, device: torch.device) -> tuple | None:
+def _plan(
+    fm: Any, nsteps: int, sampling_model_args: dict, device: torch.device
+) -> tuple | None:
     """The schedule's host numbers as upstream computes them (``None``: a case upstream's loop must run)."""
     key = (nsteps, repr(sampling_model_args), str(device), tuple(fm.data_modes))
     if key in _PLANS:
@@ -388,8 +532,9 @@ def graphed_autoencoder() -> Iterator[None]:
     draw stays on the generator's stream (the capture puts the state back). A call that cannot
     be captured runs as before. ``runtime.off=aegraph`` switches it off.
     """
-    from foldjet.design import rfd4
     from rfproteina.partial_autoencoder.autoencoder import AutoEncoder
+
+    from foldjet.design import rfd4
 
     cls = AutoEncoder
     upstream_init = cls.encode
@@ -410,10 +555,10 @@ def graphed_autoencoder() -> Iterator[None]:
         if rfd4.NETWORK_GRAPHS:
             if not self.__dict__.get("_foldjet_ae_enc_connected"):
                 try:
-                    from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+                    from foldjet_engine.modules import rfd4_ae
 
                     rfd4_ae.connect(self.encoder)
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001, S110 - connecting the encoder is optional
                     pass
                 self.__dict__["_foldjet_ae_enc_connected"] = True
             runner(self, "_foldjet_encoder_graphs", self.encoder)
@@ -423,10 +568,10 @@ def graphed_autoencoder() -> Iterator[None]:
         if rfd4.NETWORK_GRAPHS:
             if not self.__dict__.get("_foldjet_ae_dec_connected"):
                 try:
-                    from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+                    from foldjet_engine.modules import rfd4_ae
 
                     rfd4_ae.connect(self.decoder)
-                except Exception:  # noqa: BLE001
+                except Exception:  # noqa: BLE001, S110 - connecting the decoder is optional
                     pass
                 self.__dict__["_foldjet_ae_dec_connected"] = True
             runner(self, "_foldjet_decoder_graphs", self.decoder)
@@ -469,7 +614,11 @@ def cached_output_dirs() -> Iterator[None]:
             return result
         return child
 
-    patched = [m for m in list(sys.modules.values()) if getattr(m, "design_output_dir", None) is original]
+    patched = [
+        m
+        for m in list(sys.modules.values())
+        if getattr(m, "design_output_dir", None) is original
+    ]
     for module in patched:
         module.design_output_dir = design_output_dir
     try:
@@ -523,7 +672,9 @@ def sample_streams() -> Iterator[None]:
     def __getitem__(self: Any, idx: int) -> Any:  # noqa: N807
         index = sample_index(self.idx_to_id(idx))
         if RUN_SEED is not None and index is not None:
-            seed_all(sample_seed(RUN_SEED, index))  # a worker's own streams; no restore needed
+            seed_all(
+                sample_seed(RUN_SEED, index)
+            )  # a worker's own streams; no restore needed
         return getitem(self, idx)
 
     def predict_step(self: Any, batch: dict, batch_idx: int) -> Any:
@@ -544,5 +695,3 @@ def sample_streams() -> Iterator[None]:
         ConditionSpecDataset.__getitem__ = getitem
         Proteina.predict_step = predict
         RUN_SEED = None
-
-

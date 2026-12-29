@@ -1,7 +1,7 @@
-# ruff: noqa: E501, T201
 """g3_rpa_gate_ab.py B REPS L[+L..]: same-process alternating CUDA-graph A/B of the Genie 3 sampling loop, the engine's fused ReducedPairAttention
 (B) against the torch statements (A; ``engine.fused_rpa`` False), per length. Each arm's graph is captured with its switch set (the model
 reads it at trace time). cold + 2nd rep dropped. Also prints the max |A - B| of the final structures (same noise)."""
+
 import statistics
 import sys
 import time
@@ -16,7 +16,9 @@ from foldjet.design.genie3.sampler import DDIMConfig, Run
 B, REPS = int(sys.argv[1]), int(sys.argv[2])
 LS = [int(x) for x in sys.argv[3].split("+")]
 dev = torch.device("cuda")
-model, _ = load_model(Path.home() / "kitenv/genie3/weights/pretrained/v1", dev, precision="bf16")
+model, _ = load_model(
+    Path.home() / "kitenv/genie3/weights/pretrained/v1", dev, precision="bf16"
+)
 cfg = DDIMConfig()
 for L in LS:
     n = tight_extent(L, (L + 63) // 64 * 64, 10)
@@ -41,7 +43,10 @@ for L in LS:
             outs[tag] = out[:, :L].clone()
     w = {k: v[2:] for k, v in times.items()}
     e = outs["A"] - outs["B"]
-    print(f"L={L} B={B} n_extent={n} (+10 global): A torch {statistics.median(w['A']) * 1000:.1f} ms [{min(w['A']) * 1000:.1f}..{max(w['A']) * 1000:.1f}]  "
-          f"B fused {statistics.median(w['B']) * 1000:.1f} ms [{min(w['B']) * 1000:.1f}..{max(w['B']) * 1000:.1f}]  A/B {statistics.median(w['A']) / statistics.median(w['B']):.3f}x  reps {REPS}  A-B rms {e.square().mean().sqrt().item():.3e} max {e.abs().max().item():.3e}", flush=True)
+    print(
+        f"L={L} B={B} n_extent={n} (+10 global): A torch {statistics.median(w['A']) * 1000:.1f} ms [{min(w['A']) * 1000:.1f}..{max(w['A']) * 1000:.1f}]  "
+        f"B fused {statistics.median(w['B']) * 1000:.1f} ms [{min(w['B']) * 1000:.1f}..{max(w['B']) * 1000:.1f}]  A/B {statistics.median(w['A']) / statistics.median(w['B']):.3f}x  reps {REPS}  A-B rms {e.square().mean().sqrt().item():.3e} max {e.abs().max().item():.3e}",
+        flush=True,
+    )
     del runs
     torch.cuda.empty_cache()

@@ -6,9 +6,18 @@ rfd4_ae_train = pytest.importorskip("foldjet.design.rfd4.ae_train")
 
 
 def test_arguments_name_the_checkpoint_and_let_overrides_win(tmp_path):
-    argv = rfd4_ae_train.arguments(tmp_path / "w", tmp_path / "out", overrides=["opt.lr=0.0"])
+    argv = rfd4_ae_train.arguments(
+        tmp_path / "w", tmp_path / "out", overrides=["opt.lr=0.0"]
+    )
     assert argv[0] == "rfd4-train-ae"
-    assert any(a.startswith("pretrain_ckpt_path=") and a.endswith("rfd4_proteina_ae-ema.ckpt'") or a.endswith("rfd4_proteina_ae-ema.ckpt") for a in argv)
+    assert any(
+        (
+            a.startswith("pretrain_ckpt_path=")
+            and a.endswith("rfd4_proteina_ae-ema.ckpt'")
+        )
+        or a.endswith("rfd4_proteina_ae-ema.ckpt")
+        for a in argv
+    )
     assert "+single=true" in argv
     assert argv[-1] == "opt.lr=0.0"
 
@@ -40,13 +49,18 @@ def test_the_logged_statistics_are_the_masked_ones_without_a_host_read():
     v = torch.randn(3, 17, 5, generator=generator) * 3 + 1
     mask = torch.rand(3, 17, generator=generator) > 0.3
     model = _Logged(100)
-    rfd4_ae_train._log_statistics(model, bs=3, v=v, log_prefix="train_x", mask=mask, histogram_every_n=5000)
+    rfd4_ae_train._log_statistics(
+        model, bs=3, v=v, log_prefix="train_x", mask=mask, histogram_every_n=5000
+    )
     picked = v[mask].flatten().double()
     reference = {
         "max": picked.max(),
         "min": picked.min(),
         "mean": picked.mean(),
-        "median": v[mask].flatten().median().double(),  # torch's lower median, as upstream
+        "median": v[mask]
+        .flatten()
+        .median()
+        .double(),  # torch's lower median, as upstream
         "std": picked.std(),
     }
     assert set(model.rows) == {f"train_x/{k}" for k in reference}
@@ -68,4 +82,6 @@ def test_only_every_50th_step_logs_and_a_histogram_step_is_upstream_s():
     assert not model.rows
     model.global_step = 5000
     with pytest.raises(AssertionError, match="upstream path"):
-        rfd4_ae_train._log_statistics(model, bs=1, v=v, log_prefix="train_x", mask=mask, histogram_every_n=5000)
+        rfd4_ae_train._log_statistics(
+            model, bs=1, v=v, log_prefix="train_x", mask=mask, histogram_every_n=5000
+        )

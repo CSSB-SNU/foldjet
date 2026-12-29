@@ -1,5 +1,4 @@
 """``foldjet fold-batch``: many inputs on one or more GPUs (`foldjet.batch.predict_batch`)."""
-# ruff: noqa: PLC0415 - Torch and the input stack load only when the command runs
 
 from __future__ import annotations
 
@@ -121,7 +120,7 @@ def _warn_unfolded_seeds(
         f"{path.name} ({','.join(str(s) for s in seeds)})"
         for path, seeds in list(dropped.items())[:3]
     )
-    more = f" and {len(dropped) - 3} more" if len(dropped) > 3 else ""  # noqa: PLR2004 - three names fit one line
+    more = f" and {len(dropped) - 3} more" if len(dropped) > 3 else ""
     one_input = len(dropped) == 1
     asks = "input asks" if one_input else "inputs ask"
     seed_word = (
@@ -144,7 +143,6 @@ def _warn_unfolded_seeds(
     )
 
 
-
 @dataclass(frozen=True)
 class _InputFailure:
     """An input that could not be read or checked, kept so the rest are checked too."""
@@ -164,11 +162,7 @@ def _report_broken(broken: list[tuple[Path, Exception]]) -> None:
     if not broken:
         return
     shown = "\n".join(f"  {path}: {error}" for path, error in broken[:5])
-    more = (
-        f"\n  ... and {len(broken) - 5} more"
-        if len(broken) > 5  # noqa: PLR2004 - five lines fit a screen
-        else ""
-    )
+    more = f"\n  ... and {len(broken) - 5} more" if len(broken) > 5 else ""
     head = (
         "this input cannot be folded:"
         if len(broken) == 1
@@ -239,7 +233,7 @@ def _check_name(path: Path, name: str, seen: dict[str, Path]) -> None:
 def _warn_without_msa(without_msa: list[str], examined: int) -> None:
     """Name the inputs whose protein chains have no MSA, in one warning."""
     shown = ", ".join(without_msa[:3])
-    more = f" and {len(without_msa) - 3} more" if len(without_msa) > 3 else ""  # noqa: PLR2004 - three names fit one line
+    more = f" and {len(without_msa) - 3} more" if len(without_msa) > 3 else ""
     one = len(without_msa) == 1
     # "1 of 5 inputs has": the noun follows the 5, the verb follows the 1
     has = "has" if one else "have"
@@ -258,7 +252,7 @@ def _warn_without_msa(without_msa: list[str], examined: int) -> None:
     )
 
 
-def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four checks `foldjet fold` makes on its one
+def _check_inputs(
     model: str,
     files: list[Path],
     fold: Any,

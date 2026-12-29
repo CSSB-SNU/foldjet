@@ -1,12 +1,11 @@
-# ruff: noqa: E501, T201
 """seq_tight_ab.py esm3 LEN [B] [REPS]: same-process alternating A/B of one ESM3 trunk forward (captured graph, sequence track) at the 64-token bucket width (A) and the tight 8-row width (B), real tokens LEN + 2; accuracy of B against A on the real tokens."""
+
 import statistics
 import sys
 import time
 
 import torch
 
-from foldjet.design.esm3 import constants as C
 from foldjet.design.esm3.generate import Esm3
 
 LEN = int(sys.argv[2])
@@ -41,7 +40,13 @@ for r in range(REPS + 2):
         out[tag] = o[:, :real_n].float().clone()
 for tag in "AB":
     w = times[tag][2:]
-    print(f"{tag} ms/forward reps {[round(x * 1e3, 3) for x in w]} median {statistics.median(w) * 1e3:.3f} spread {(max(w) - min(w)) / statistics.median(w) * 100:.2f}%")
-print(f"speedup A/B median {statistics.median(times['A'][2:]) / statistics.median(times['B'][2:]):.3f}x")
+    print(
+        f"{tag} ms/forward reps {[round(x * 1e3, 3) for x in w]} median {statistics.median(w) * 1e3:.3f} spread {(max(w) - min(w)) / statistics.median(w) * 100:.2f}%"
+    )
+print(
+    f"speedup A/B median {statistics.median(times['A'][2:]) / statistics.median(times['B'][2:]):.3f}x"
+)
 e = out["B"] - out["A"]
-print(f"B vs A on real tokens: rms {e.square().mean().sqrt().item():.3e} max {e.abs().max().item():.3e} (logit rms {out['A'].square().mean().sqrt().item():.3f})")
+print(
+    f"B vs A on real tokens: rms {e.square().mean().sqrt().item():.3e} max {e.abs().max().item():.3e} (logit rms {out['A'].square().mean().sqrt().item():.3f})"
+)

@@ -1,4 +1,3 @@
-# ruff: noqa: DTZ007, PLR2004, T201, PTH123, S603, S607, BLE001
 """Shared plumbing of the Anthropic-kit comparison runners (``tools/design_measure/kits/<kit>.py``).
 
 Stdlib only: a runner is started with ANY python (the FoldJet pixi python is fine) inside ONE ``sbatch`` GPU job; it never
@@ -42,9 +41,22 @@ from pathlib import Path
 _TOOLS = Path(__file__).resolve().parent.parent  # tools/design_measure
 if str(_TOOLS) not in sys.path:
     sys.path.insert(0, str(_TOOLS))
-import window  # noqa: E402  (the one steady window; never edited)
+import window
 
-REQUIRED = ("kit", "mode", "model", "input", "n", "wall_s", "per_design_s", "steady", "whole", "backend_line", "env", "notes")
+REQUIRED = (
+    "kit",
+    "mode",
+    "model",
+    "input",
+    "n",
+    "wall_s",
+    "per_design_s",
+    "steady",
+    "whole",
+    "backend_line",
+    "env",
+    "notes",
+)
 
 
 @dataclass
@@ -71,7 +83,7 @@ class Run:
         return hit[-1].strip() if hit else ""
 
 
-def results_path(kit: str, model: str | None = None) -> Path:  # noqa: ARG001
+def results_path(kit: str, model: str | None = None) -> Path:
     d = Path(os.environ.get("KIT_RESULTS_DIR", str(Path.home() / "kit-results")))
     d.mkdir(parents=True, exist_ok=True)
     return d / f"{kit}.jsonl"
@@ -82,7 +94,13 @@ def measure_window(smi_csv: str, t0: float, t1: float) -> dict:
     nan = float("nan")
     w = window.window(samples) if samples else None
     if w is None:
-        return {"steady": nan, "whole": whole if samples else nan, "window_s": 0.0, "min1s": nan, "idle": nan}
+        return {
+            "steady": nan,
+            "whole": whole if samples else nan,
+            "window_s": 0.0,
+            "min1s": nan,
+            "idle": nan,
+        }
     lo, hi = w
     win = samples[lo:hi]
     bins = [win[i : i + 10] for i in range(0, len(win) - 9, 10)]
@@ -102,7 +120,13 @@ def _run(argv, cwd, env, wrapper, log, timeout) -> Run:
     smi = str(log) + ".smi.csv"
     with open(smi, "w") as sf:
         sampler = subprocess.Popen(
-            ["nvidia-smi", "--query-gpu=timestamp,utilization.gpu", "--format=csv,noheader,nounits", "-lms", "100"],
+            [
+                "nvidia-smi",
+                "--query-gpu=timestamp,utilization.gpu",
+                "--format=csv,noheader,nounits",
+                "-lms",
+                "100",
+            ],
             stdout=sf,
             stderr=subprocess.DEVNULL,
         )
@@ -110,7 +134,15 @@ def _run(argv, cwd, env, wrapper, log, timeout) -> Run:
         t0 = time.time()
         with open(log, "w") as lf:
             try:
-                rc = subprocess.run(cmd, cwd=cwd, env=full_env, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout, check=False).returncode
+                rc = subprocess.run(
+                    cmd,
+                    cwd=cwd,
+                    env=full_env,
+                    stdout=lf,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout,
+                    check=False,
+                ).returncode
             except subprocess.TimeoutExpired:
                 rc = 124
         t1 = time.time()
@@ -143,15 +175,47 @@ def write_row(path, **row) -> dict:
     return row
 
 
-def row_from_run(run: Run, *, kit, arm, mode, model, input, n, backend_line="", env="", notes="", per_design_s=None, **extra) -> dict:  # noqa: A002
+def row_from_run(
+    run: Run,
+    *,
+    kit,
+    arm,
+    mode,
+    model,
+    input,  # noqa: A002 - the kit's own column name
+    n,
+    backend_line="",
+    env="",
+    notes="",
+    per_design_s=None,
+    **extra,
+) -> dict:
     """The one row of a run: wall / steady / whole come from ``run``; ``n`` = designs produced (count them from the outputs)."""
     wall = round(run.wall_s, 2)
-    pd = per_design_s if per_design_s is not None else (round(wall / n, 3) if n else None)
+    pd = (
+        per_design_s
+        if per_design_s is not None
+        else (round(wall / n, 3) if n else None)
+    )
     return {
-        "kit": kit, "arm": arm, "mode": mode, "model": model, "input": input, "n": n, "wall_s": wall, "per_design_s": pd,
-        "steady": run.stats.get("steady"), "whole": run.stats.get("whole"), "backend_line": backend_line, "env": env,
-        "notes": f"rc={run.rc}; {notes}".strip("; "), "rc": run.rc, "window_s": run.stats.get("window_s"), "log": run.log, **extra,
-    }  # noqa: E501
+        "kit": kit,
+        "arm": arm,
+        "mode": mode,
+        "model": model,
+        "input": input,
+        "n": n,
+        "wall_s": wall,
+        "per_design_s": pd,
+        "steady": run.stats.get("steady"),
+        "whole": run.stats.get("whole"),
+        "backend_line": backend_line,
+        "env": env,
+        "notes": f"rc={run.rc}; {notes}".strip("; "),
+        "rc": run.rc,
+        "window_s": run.stats.get("window_s"),
+        "log": run.log,
+        **extra,
+    }
 
 
 def warm_median(values: list[float], drop: int = 2) -> float | None:
@@ -168,12 +232,29 @@ def count_files(root: str, pattern: str) -> int:
 
 def common_args(ap, *, modes: str = "off,exact,fast"):
     """The options every kit runner shares (``ap``: an ``argparse.ArgumentParser``)."""
-    ap.add_argument("--modes", default=modes, help="kit modes to run (comma list of off|exact|fast|big)")
+    ap.add_argument(
+        "--modes",
+        default=modes,
+        help="kit modes to run (comma list of off|exact|fast|big)",
+    )
     ap.add_argument("--arms", default="kit,foldjet", help="kit,foldjet")
-    ap.add_argument("--reps", type=int, default=2, help="repeats per arm (cold, 2nd, then warm); >=5 for final numbers")
+    ap.add_argument(
+        "--reps",
+        type=int,
+        default=2,
+        help="repeats per arm (cold, 2nd, then warm); >=5 for final numbers",
+    )
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--tag", default="smoke", help="run tag; 'smoke' rows are setup checks, never final numbers")
-    ap.add_argument("--work", default=str(Path.home() / "kit-runs"), help="outputs (deleted after each run)")
+    ap.add_argument(
+        "--tag",
+        default="smoke",
+        help="run tag; 'smoke' rows are setup checks, never final numbers",
+    )
+    ap.add_argument(
+        "--work",
+        default=str(Path.home() / "kit-runs"),
+        help="outputs (deleted after each run)",
+    )
     return ap
 
 

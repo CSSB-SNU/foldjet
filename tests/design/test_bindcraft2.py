@@ -13,7 +13,6 @@ import pytest
 import torch
 
 from foldjet.design.hallucination import bindcraft2 as bc2
-from foldjet.design.hallucination import losses as bl
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination.spec import BINDCRAFT, BINDCRAFT2, SPECS
 
@@ -39,7 +38,13 @@ def test_row_values():
     assert s.pae_columns == "binder" and s.i_pae_columns == "target"
     assert s.mutation_weighting == "interface_iptm"
     assert s.stage_checks["final"] == (0.7, 0.7)
-    assert [st.name for st in s.stages] == ["screen", "refine", "anneal", "harden", "mutate"]
+    assert [st.name for st in s.stages] == [
+        "screen",
+        "refine",
+        "anneal",
+        "harden",
+        "mutate",
+    ]
     assert [st.iters for st in s.stages] == [50, 25, 45, 5, 15]
     assert s.stages[3].resume_best and s.stages[3].clear_best
 
@@ -105,7 +110,9 @@ def test_activation_checkpointing_is_decided_on_the_padded_length():
     assert checkpoint_blocks(175) is None  # binder 60, unpadded
     assert checkpoint_blocks(192) is None  # binder 60, bucket 64
     assert checkpoint_blocks(215) is None  # binder 100, unpadded
-    assert checkpoint_blocks(256) == 1  # binder 100, bucket 64: 38 GiB of pools without it
+    assert (
+        checkpoint_blocks(256) == 1
+    )  # binder 100, bucket 64: 38 GiB of pools without it
     assert checkpoint_blocks(320) == 1
 
 
@@ -128,10 +135,16 @@ def test_pad_features_masks_the_padding_and_keeps_the_real_rows():
     assert padded["msa_mask"][0, total:].sum() == 0
     assert padded["template_all_atom_mask"][:, total:].sum() == 0
     assert padded["asym_id"][total:].tolist() == [feats["asym_id"][-1].item()] * 5
-    assert padded["residue_index"][total:].tolist() == [feats["residue_index"][-1].item() + k for k in range(1, 6)]
+    assert padded["residue_index"][total:].tolist() == [
+        feats["residue_index"][-1].item() + k for k in range(1, 6)
+    ]
     assert padded["atom37_atom_exists"][total:].sum() == 0
     for key, value in feats.items():
-        axis = 1 if value.ndim > 1 and value.shape[1] == total and value.shape[0] != total else 0
+        axis = (
+            1
+            if value.ndim > 1 and value.shape[1] == total and value.shape[0] != total
+            else 0
+        )
         assert torch.equal(padded[key].narrow(axis, 0, total), value), key
     assert pad_features(feats, total)["seq_mask"].shape == feats["seq_mask"].shape
 
@@ -186,12 +199,16 @@ def test_haiku_mpnn_weights_load_strictly_into_the_engine_module():
     arrays = _haiku_arrays()
     state, neighbours = v.haiku_state_dict(arrays)
     assert neighbours == 48
-    model = ProteinMPNN(ProteinMPNNConfig(k_neighbors=neighbours, neighbor_scale=30), backend="pytorch")
+    model = ProteinMPNN(
+        ProteinMPNNConfig(k_neighbors=neighbours, neighbor_scale=30), backend="pytorch"
+    )
     load_dauparas_state_dict(model, state)  # strict: every name and shape
     # a haiku linear is [in, out], a torch one [out, in]
     key = "protein_mpnn/~/W_e|w"
     assert torch.equal(state["W_e.weight"], torch.as_tensor(arrays[key]).T)
-    assert torch.equal(state["W_s.weight"], torch.as_tensor(arrays["protein_mpnn/~/embed_token|W_s"]))
+    assert torch.equal(
+        state["W_s.weight"], torch.as_tensor(arrays["protein_mpnn/~/embed_token|W_s"])
+    )
     arrays["protein_mpnn/~/stray|w"] = arrays[key]
     with pytest.raises(ValueError, match="not placed"):
         v.haiku_state_dict(arrays)
@@ -233,28 +250,52 @@ def test_pdae_is_the_best_anchored_tm_score():
     pos, mask = _complex()
     good, bad = torch.zeros(11, 11), torch.full((11, 11), 25.0)
     assert v.interface_pdae(pos, mask, good, 6) == pytest.approx(1.0)
-    assert v.interface_pdae(pos, mask, bad, 6) < v.interface_pdae(pos, mask, torch.full((11, 11), 5.0), 6)
+    assert v.interface_pdae(pos, mask, bad, 6) < v.interface_pdae(
+        pos, mask, torch.full((11, 11), 5.0), 6
+    )
 
 
 def _prediction(plddt, iptm=0.8, ptm=0.7, alone=0.9, pae=3.0):
     from foldjet.design.hallucination import validate as v
 
     pos, mask = _complex()
-    return v.Prediction(pos, mask, torch.full((11,), plddt), torch.full((11, 11), pae), ptm, iptm,
-                        torch.full((5,), alone), 6)
+    return v.Prediction(
+        pos,
+        mask,
+        torch.full((11,), plddt),
+        torch.full((11, 11), pae),
+        ptm,
+        iptm,
+        torch.full((5,), alone),
+        6,
+    )
 
 
 def test_filters_pass_fail_and_refuse_the_unknown():
     from foldjet.design.hallucination import validate as v
 
-    settings = {"min_iptm_final": 0.7, "min_plddt_final": 0.7,
-                "filters": {"pTM": {"threshold": 0.55}, "i_pAE": {"threshold": 0.35, "higher": False},
-                            "Unbound_Binder_pLDDT": {"threshold": 0.8}}}
+    settings = {
+        "min_iptm_final": 0.7,
+        "min_plddt_final": 0.7,
+        "filters": {
+            "pTM": {"threshold": 0.55},
+            "i_pAE": {"threshold": 0.35, "higher": False},
+            "Unbound_Binder_pLDDT": {"threshold": 0.8},
+        },
+    }
     filters = v.stage_filters(settings)
-    assert [f.name for f in filters] == ["i_pTM", "pLDDT", "pTM", "i_pAE", "Unbound_Binder_pLDDT"]
+    assert [f.name for f in filters] == [
+        "i_pTM",
+        "pLDDT",
+        "pTM",
+        "i_pAE",
+        "Unbound_Binder_pLDDT",
+    ]
     failed, values = v.evaluate_filters(filters, _prediction(0.9))
     assert failed == [] and values["i_pAE"] == pytest.approx(3.0 / 31.0)
-    failed, _ = v.evaluate_filters(filters, _prediction(0.6, iptm=0.5, alone=0.5, pae=20.0))
+    failed, _ = v.evaluate_filters(
+        filters, _prediction(0.6, iptm=0.5, alone=0.5, pae=20.0)
+    )
     assert failed == ["i_pTM", "pLDDT", "i_pAE", "Unbound_Binder_pLDDT"]
     with pytest.raises(ValueError, match="not computed"):
         v.stage_filters({"filters": {"Surface_Hydrophobicity": {"threshold": 0.3}}})
@@ -265,9 +306,13 @@ def test_ensemble_credits_the_sets_that_did_not_run_with_the_best_value():
 
     one = _prediction(0.6, iptm=0.4)
     mean = v.ensemble([one, _prediction(0.8, iptm=0.6)])
-    assert float(mean.plddt[0]) == pytest.approx(0.7) and mean.iptm == pytest.approx(0.5)
+    assert float(mean.plddt[0]) == pytest.approx(0.7) and mean.iptm == pytest.approx(
+        0.5
+    )
     best = v.ensemble([one], count=4, higher=True)
-    assert float(best.plddt[0]) == pytest.approx((0.6 + 3) / 4) and best.iptm == pytest.approx((0.4 + 3) / 4)
+    assert float(best.plddt[0]) == pytest.approx(
+        (0.6 + 3) / 4
+    ) and best.iptm == pytest.approx((0.4 + 3) / 4)
     low = v.ensemble([_prediction(0.6, pae=10.0)], count=4, higher=False)
     assert float(low.pae[0, 0]) == pytest.approx(10.0 / 4)
     assert float(low.plddt[0]) == pytest.approx(0.6 / 4)
@@ -276,12 +321,20 @@ def test_ensemble_credits_the_sets_that_did_not_run_with_the_best_value():
 def _validator(fold, **settings):
     from foldjet.design.hallucination import validate as v
 
-    base = {"sequence_candidates": 4, "kept_sequences": 1, "enough_passing_sequences": 3,
-            "min_iptm_final": 0.7, "min_plddt_final": 0.7, "validation_recycles": 3}
+    base = {
+        "sequence_candidates": 4,
+        "kept_sequences": 1,
+        "enough_passing_sequences": 3,
+        "min_iptm_final": 0.7,
+        "min_plddt_final": 0.7,
+        "validation_recycles": 3,
+    }
     return v.Validator(None, fold, 3, {**base, **settings})
 
 
-def test_validator_stops_a_candidate_at_the_first_failing_set_and_ranks_by_pdae(monkeypatch, tmp_path):
+def test_validator_stops_a_candidate_at_the_first_failing_set_and_ranks_by_pdae(
+    monkeypatch, tmp_path
+):
     from foldjet.design.hallucination import validate as v
 
     calls = []
@@ -299,10 +352,21 @@ def test_validator_stops_a_candidate_at_the_first_failing_set_and_ranks_by_pdae(
         # DDDDD refolds with a tight PAE (a better i_pDAE) than AAAAA
         return _prediction(0.9, pae=1.0 if binder == "DDDDD" else 8.0)
 
-    validator = v.Validator(None, fold, 3, {
-        "sequence_candidates": 4, "kept_sequences": 1, "enough_passing_sequences": 0,
-        "min_iptm_final": 0.7, "min_plddt_final": 0.7, "validation_recycles": 3,
-        "filters": {"Unbound_Binder_pLDDT": {"threshold": 0.8}}}, tmp_path)
+    validator = v.Validator(
+        None,
+        fold,
+        3,
+        {
+            "sequence_candidates": 4,
+            "kept_sequences": 1,
+            "enough_passing_sequences": 0,
+            "min_iptm_final": 0.7,
+            "min_plddt_final": 0.7,
+            "validation_recycles": 3,
+            "filters": {"Unbound_Binder_pLDDT": {"threshold": 0.8}},
+        },
+        tmp_path,
+    )
     pos, mask = _complex()
     kept = validator.run("d", pos, mask, "ARNDCQ", "WWWWW", torch.arange(11), seed=1)
     assert [c.sequence for c in kept] == ["DDDDD"]
@@ -314,7 +378,9 @@ def test_validator_stops_a_candidate_at_the_first_failing_set_and_ranks_by_pdae(
     assert (tmp_path / "d_candidate3.pdb").read_text().startswith("ATOM")
 
 
-def test_validator_gives_up_when_the_remaining_sets_cannot_save_a_candidate(monkeypatch):
+def test_validator_gives_up_when_the_remaining_sets_cannot_save_a_candidate(
+    monkeypatch,
+):
     from foldjet.design.hallucination import validate as v
 
     monkeypatch.setattr(v, "redesign", lambda *a, **k: ["AAAAA"])
@@ -322,12 +388,16 @@ def test_validator_gives_up_when_the_remaining_sets_cannot_save_a_candidate(monk
 
     def fold(sequence, alone, index, recycles):
         seen.append(index)
-        return _prediction(0.9, iptm=0.1)  # i_pTM 0.1 of 3 sets: (0.1 + 2) / 3 = 0.70 -> still reachable? no: < 0.7
+        return _prediction(
+            0.9, iptm=0.1
+        )  # i_pTM 0.1 of 3 sets: (0.1 + 2) / 3 = 0.70 -> still reachable? no: < 0.7
 
     validator = _validator(fold, filters={})
     pos, mask = _complex()
     # the confidence check itself fails at once on i_pTM 0.1 < 0.7
-    assert validator.run("d", pos, mask, "ARNDCQ", "WWWWW", torch.arange(11), seed=0) == []
+    assert (
+        validator.run("d", pos, mask, "ARNDCQ", "WWWWW", torch.arange(11), seed=0) == []
+    )
     assert seen == [0]
 
 
@@ -341,9 +411,7 @@ class _StubTrunk(torch.nn.Module):
         self.register_buffer("w", torch.randn(width, 3, generator=generator))
         self.register_buffer("bias", torch.zeros(()))
 
-    def forward(  # noqa: ANN202
-        self, feats, *, soft_sequence, hard_sequence, num_recycles
-    ):
+    def forward(self, feats, *, soft_sequence, hard_sequence, num_recycles):
         from types import SimpleNamespace
 
         x = soft_sequence
@@ -393,8 +461,14 @@ def test_a_captured_refold_returns_what_the_eager_one_returns():
 
     def build(*, graph: bool) -> ValidationFold:
         return ValidationFold(
-            model, _StubBank(model, 2), feats=feats, target_onehot=target_onehot,
-            letters=letters, width=width, device=device, graph=graph,
+            model,
+            _StubBank(model, 2),
+            feats=feats,
+            target_onehot=target_onehot,
+            letters=letters,
+            width=width,
+            device=device,
+            graph=graph,
             blank=lambda size: {"seq_mask": torch.ones(size, device=device)},
         )
 
@@ -426,12 +500,16 @@ def test_a_replay_does_not_hand_back_the_previous_candidates_buffers():
     width, target, binder = 20, 6, 5
     model = _StubTrunk(width, seed=3).to(device)
     fold = ValidationFold(
-        model, _StubBank(model, 1),
+        model,
+        _StubBank(model, 1),
         feats={"seq_mask": torch.ones(target + binder, device=device)},
         target_onehot=torch.nn.functional.one_hot(
             torch.arange(target, device=device) % width, width
         ).float(),
-        letters="ACDEFGHIKLMNPQRSTVWY"[:width], width=width, device=device, graph=True,
+        letters="ACDEFGHIKLMNPQRSTVWY"[:width],
+        width=width,
+        device=device,
+        graph=True,
     )
     bound = False
     first = fold("ACDEFGHIKLM", bound, 0, 1)
@@ -460,7 +538,9 @@ def test_backend_line_counts_engine_modules_in_the_one_format():
     assert modules["OuterProductMean"] == "pytorch x2"
     assert modules["MSARowAttentionWithPairBias"] == "upstream x2"
     assert modules["IPA"] == "cuda x1"
-    line = report.backends_line("bindcraft2", modules, detail="AlphaFold 2 pair stack on engine kernels")
+    line = report.backends_line(
+        "bindcraft2", modules, detail="AlphaFold 2 pair stack on engine kernels"
+    )
     assert line.startswith("bindcraft2: backends: TriangleMultiplicationAF2=cuda x4, ")
     assert line.endswith("(AlphaFold 2 pair stack on engine kernels; Triton: none)")
 

@@ -215,7 +215,7 @@ def clone_parts(parts: DeviceParts) -> DeviceParts:
     Device ops, no sync.
     """
     # lazy: import cycle (step imports this module)
-    from foldjet.train.step import DeviceParts  # noqa: PLC0415
+    from foldjet.train.step import DeviceParts
 
     out = DeviceParts(
         parts.passes, (parts.w_diffusion, parts.w_bond, parts.w_distogram)
@@ -349,7 +349,7 @@ class StepGraph:
         )
 
     # -- the call ----------------------------------------------------------------------
-    def __call__(  # noqa: C901 - one ordered lookup / capture / replay, kept linear
+    def __call__(
         self,
         model: Any,
         example: TrainBatch,
@@ -404,7 +404,7 @@ class StepGraph:
         return clone_parts(entry.parts)
 
     # -- capture -----------------------------------------------------------------------
-    def _capture(  # noqa: C901, PLR0915 - one ordered warm-up / capture sequence, kept linear
+    def _capture(
         self,
         model: Any,
         example: TrainBatch,
@@ -418,7 +418,7 @@ class StepGraph:
         records ``micro_step_device``.
         """
         # lazy: import cycle (step imports this module)
-        from foldjet.train.step import micro_step_device  # noqa: PLC0415
+        from foldjet.train.step import micro_step_device
 
         t0 = time.time()
         marks = engine_capture.cache_marks()
@@ -531,7 +531,7 @@ def micro_step_device(
     passes: int,
     *,
     scale: float = 1.0,
-    timer: PhaseTimer | None = None,  # noqa: ARG001 - signature of step.micro_step_device
+    timer: PhaseTimer | None = None,
 ) -> DeviceParts | None:
     """Run ``step.micro_step_device`` through the model's :class:`StepGraph`.
 

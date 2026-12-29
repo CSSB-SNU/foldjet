@@ -1,5 +1,4 @@
 # Chemistry and model implementations are imported at each tested boundary.
-# ruff: noqa: TC003
 """Shared CCD ownership regressions.
 
 The pairformer composition is tested in test_engine_graph.py.

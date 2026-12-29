@@ -59,7 +59,7 @@ def test_pairformer_block_policy_matches_pytorch():
     assert rms(actual[1], expected[1]) < 0.03
     served = report_observations(block)["modules"]
     ran = {name: stats["served_host_calls"] for name, stats in served.items()}
-    print(ran)  # noqa: T201 - served backends land in the GPU job log
+    print(ran)
     major = torch.cuda.get_device_capability()[0]
     if major == 9:
         assert any("cuda" in calls for calls in ran.values()), ran

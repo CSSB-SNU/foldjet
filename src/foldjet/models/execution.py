@@ -114,10 +114,14 @@ class _GraphKeepingCache(torch.cuda.graph):
     def __enter__(self) -> None:
         torch.cuda.synchronize()
         self.stream_ctx.__enter__()
-        self.cuda_graph.capture_begin(*self.pool, capture_error_mode=self.capture_error_mode)
+        self.cuda_graph.capture_begin(
+            *self.pool, capture_error_mode=self.capture_error_mode
+        )
 
 
-def make_graphed(module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any) -> Any:
+def make_graphed(
+    module_or_fn: Any, sample_args: tuple, *, num_warmup_iters: int = 3, **kwargs: Any
+) -> Any:
     """``torch.cuda.make_graphed_callables`` (forward AND backward graphs) with its own cuBLAS workspace and autocast OFF.
 
     The captured backward must not be recorded under autocast (the ``GraphedGradModule`` fix, 32a1f95): the caller enters the autocast of the
@@ -174,10 +178,16 @@ def make_graphed_accumulating(
         torch.cuda.synchronize()
         with torch.cuda.stream(torch.cuda.Stream()):
             probe = tuple(module(*static_in))
-            found = _reachable_leaves(tuple(o for o in probe if o.requires_grad), {id(a) for a in static_in})
+            found = _reachable_leaves(
+                tuple(o for o in probe if o.requires_grad), {id(a) for a in static_in}
+            )
             del probe
         torch.cuda.synchronize()
-        params = list(dict.fromkeys([*(p for p in module.parameters() if p.requires_grad), *found]))
+        params = list(
+            dict.fromkeys(
+                [*(p for p in module.parameters() if p.requires_grad), *found]
+            )
+        )
         surface = [static_in[i] for i in wanted] + params
         got: tuple = (None,) * len(surface)
         with torch.cuda.stream(torch.cuda.Stream()):
@@ -186,12 +196,20 @@ def make_graphed_accumulating(
                 og = tuple(o for o in outs if o.requires_grad)
                 if og:
                     got = torch.autograd.grad(
-                        og, surface, tuple(torch.empty_like(o) for o in og), only_inputs=True, allow_unused=True
+                        og,
+                        surface,
+                        tuple(torch.empty_like(o) for o in og),
+                        only_inputs=True,
+                        allow_unused=True,
                     )
-            used = [g is not None for g in got[len(wanted) :]]  # a parameter this module never reads keeps ``.grad`` None (the optimiser skips it)
+            used = [
+                g is not None for g in got[len(wanted) :]
+            ]  # a parameter this module never reads keeps ``.grad`` None (the optimiser skips it)
             del outs, og, got
         # BEFORE the capture: a buffer allocated inside it would live in the graph's pool
-        buffers = [grad_buffer(p) if u else None for p, u in zip(params, used, strict=True)]
+        buffers = [
+            grad_buffer(p) if u else None for p, u in zip(params, used, strict=True)
+        ]
         torch.cuda.synchronize()
         pool = torch.cuda.graph_pool_handle()
         fwd_graph, bwd_graph = torch.cuda.CUDAGraph(), torch.cuda.CUDAGraph()
@@ -202,7 +220,9 @@ def make_graphed_accumulating(
         static_gi: tuple = ()
         if og:
             with torch.cuda.graph(bwd_graph, pool=pool):
-                grads = torch.autograd.grad(og, surface, static_go, only_inputs=True, allow_unused=True)
+                grads = torch.autograd.grad(
+                    og, surface, static_go, only_inputs=True, allow_unused=True
+                )
                 static_gi = tuple(grads[: len(wanted)])
                 targets, values = [], []
                 for buffer, g in zip(buffers, grads[len(wanted) :], strict=True):
@@ -211,14 +231,14 @@ def make_graphed_accumulating(
                     targets.append(buffer)
                     values.append(g if g.dtype == buffer.dtype else g.to(buffer.dtype))
                 if targets:
-                    torch._foreach_add_(targets, values)  # noqa: SLF001
+                    torch._foreach_add_(targets, values)
                 del targets, values, grads
-    grad_slots = {j: i for j, i in enumerate(wanted)}
+    grad_slots = dict(enumerate(wanted))
     out_requires = [o.requires_grad for o in static_outs]
 
     class Graphed(torch.autograd.Function):
         @staticmethod
-        def forward(ctx: Any, anchor: torch.Tensor, *inputs: torch.Tensor) -> tuple:  # noqa: ANN401, ARG004
+        def forward(ctx: Any, anchor: torch.Tensor, *inputs: torch.Tensor) -> tuple:  # noqa: ARG004
             for static, live in zip(static_in, inputs, strict=True):
                 if static.data_ptr() != live.data_ptr():
                     static.copy_(live)
@@ -227,7 +247,7 @@ def make_graphed_accumulating(
 
         @staticmethod
         @torch.autograd.function.once_differentiable
-        def backward(ctx: Any, *grads: torch.Tensor) -> tuple:  # noqa: ANN401, ARG004
+        def backward(ctx: Any, *grads: torch.Tensor) -> tuple:  # noqa: ARG004
             it = iter(zip(out_requires, grads, strict=True))
             targets = [g for need, g in it if need]
             for static, g in zip(static_go, targets, strict=True):
@@ -242,7 +262,9 @@ def make_graphed_accumulating(
                 result[i + 1] = None if g is None else g.detach()
             return tuple(result)
 
-    anchor = torch.zeros((), device=static_in[0].device if static_in else "cuda", requires_grad=True)
+    anchor = torch.zeros(
+        (), device=static_in[0].device if static_in else "cuda", requires_grad=True
+    )
 
     def graphed(*user_args: torch.Tensor) -> tuple:
         # ``anchor`` makes the outputs require grad even when no argument does (the parameters are not inputs here)
@@ -667,7 +689,7 @@ class SamplerScope:
     def __call__(self):
         self.denoiser.bypass += 1
         try:
-            with _static_inputs(True) as tables:  # noqa: FBT003 - engine context enable flag
+            with _static_inputs(True) as tables:
                 yield tables
         finally:
             self.denoiser.bypass -= 1

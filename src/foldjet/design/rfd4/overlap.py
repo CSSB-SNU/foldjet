@@ -85,19 +85,19 @@ class Pending(dict):
     def __len__(self) -> int:
         return len(self.whole())
 
-    def keys(self):  # noqa: ANN201, D102
+    def keys(self):
         return self.whole().keys()
 
-    def values(self):  # noqa: ANN201, D102
+    def values(self):
         return self.whole().values()
 
-    def items(self):  # noqa: ANN201, D102
+    def items(self):
         return self.whole().items()
 
-    def copy(self) -> dict:  # noqa: D102
+    def copy(self) -> dict:
         return self.whole()
 
-    def __bool__(self) -> bool:  # noqa: D105
+    def __bool__(self) -> bool:
         return True
 
 
@@ -130,22 +130,23 @@ class _Worker:
 @contextlib.contextmanager
 def overlapped_host_work() -> Iterator[None]:
     """Enter around an RFD4 run, once upstream's package can be imported."""
-    from rfproteina import proteina  # noqa: PLC0415
-    from rfproteina.metrics.utils import metrics_utils  # noqa: PLC0415
+    from rfproteina import proteina
+    from rfproteina.metrics.utils import metrics_utils
 
     model_class = proteina.Proteina
     pool_class = metrics_utils.MetricsPool
     original = (
-        model_class._process_single_sample_to_atom_array,  # noqa: SLF001
-        model_class._build_staged_payload,  # noqa: SLF001
+        model_class._process_single_sample_to_atom_array,
+        model_class._build_staged_payload,
         pool_class.submit_generated_structure,
     )
     convert, build, submit = original
     worker = _Worker()
+
     # looked up when called: a hand-off hook (``--mpnn``) wraps it after this context is
     # entered
     def stage(*args: Any) -> Any:
-        return metrics_utils._stage_generated_structure(*args)  # noqa: SLF001
+        return metrics_utils._stage_generated_structure(*args)
 
     def to_host(value: Any) -> Any:
         return value.detach().cpu() if hasattr(value, "detach") else value
@@ -162,23 +163,23 @@ def overlapped_host_work() -> Iterator[None]:
         return Deferred(lambda: build(self, sample, *args, **kw))
 
     def submit_one(self: Any, design_key: Any, payload: Any, fallback_mm: Any) -> None:
-        if not isinstance(payload, Deferred) or self._executor is not None:  # noqa: SLF001
+        if not isinstance(payload, Deferred) or self._executor is not None:
             if isinstance(payload, Deferred):
                 payload = payload.build()
             return submit(self, design_key, payload, fallback_mm)
         future = worker.submit(lambda: stage(payload.build(), fallback_mm))
-        self._futures.append((design_key, future))  # noqa: SLF001
+        self._futures.append((design_key, future))
         return None
 
-    model_class._process_single_sample_to_atom_array = process  # noqa: SLF001
-    model_class._build_staged_payload = staged  # noqa: SLF001
+    model_class._process_single_sample_to_atom_array = process
+    model_class._build_staged_payload = staged
     pool_class.submit_generated_structure = submit_one
     try:
         yield
     finally:
         worker.close()
         (
-            model_class._process_single_sample_to_atom_array,  # noqa: SLF001
-            model_class._build_staged_payload,  # noqa: SLF001
+            model_class._process_single_sample_to_atom_array,
+            model_class._build_staged_payload,
             pool_class.submit_generated_structure,
         ) = original

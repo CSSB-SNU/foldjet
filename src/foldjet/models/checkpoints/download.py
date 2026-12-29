@@ -4,7 +4,6 @@ A release is converted straight to the file inference loads and then deleted; on
 fully verified conversion products are published into the checkpoint tree. Converters
 run in a separate interpreter.
 """
-# ruff: noqa: PLC0415 - downloading never imports Torch in the caller
 
 from __future__ import annotations
 
@@ -428,7 +427,7 @@ def _download(artifact: Artifact, partial: Path) -> None:
     if have == artifact.size:
         return
     with urllib.request.urlopen(request, timeout=60) as incoming:  # noqa: S310
-        resumed = have and incoming.status == 206  # noqa: PLR2004 - Partial Content
+        resumed = have and incoming.status == 206
         if not resumed:
             have = 0
         name = Path(artifact.name).name
@@ -892,7 +891,7 @@ class DownloadResult:
 
 
 def _keep_originals() -> bool:
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     return get_config().runtime.keep_originals
 

@@ -20,11 +20,9 @@ from foldjet.structure.bg_gemmi import (
     Chain,
     Connection,
     ConnectionType,
-    Element,
     Entity,
     EntityType,
     Model,
-    NotImplementedInCompat,
     PolymerType,
     Position,
     Residue,
@@ -80,7 +78,26 @@ class _Raw:
         self.resolution = 0.0
 
 
-_MONTH = {m: i for i, m in enumerate("JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split(), 1)}
+_MONTH = {
+    m: i
+    for i, m in enumerate(
+        [
+            "JAN",
+            "FEB",
+            "MAR",
+            "APR",
+            "MAY",
+            "JUN",
+            "JUL",
+            "AUG",
+            "SEP",
+            "OCT",
+            "NOV",
+            "DEC",
+        ],
+        1,
+    )
+}
 
 
 def _iso_date(s: str) -> str:
@@ -92,16 +109,18 @@ def _iso_date(s: str) -> str:
     return f"{year:04d}-{_MONTH[m.group(2)]:02d}-{int(m.group(1)):02d}"
 
 
-_REC = re.compile(r"^(?:SEQRES|HEADER|EXPDTA|LINK  |SSBOND|CRYST1|REMARK 350).*$", re.M)
+_REC = re.compile(
+    r"^(?:SEQRES|HEADER|EXPDTA|LINK  |SSBOND|CRYST1|REMARK 350).*$", re.MULTILINE
+)
 
 
 def _pdb_columns(data: bytes):
     """ATOM / HETATM columns of every model from the native reader: ``(n, dict of arrays and tables)``."""
-    import ctypes as C  # noqa: PLC0415
+    import ctypes as C
 
-    from foldjet.structure._lib import lib  # noqa: PLC0415
-    from foldjet.structure.bg_native import intern_spans  # noqa: PLC0415
-    from foldjet.structure.io import _Buffer, _f64, _i32, _view_spans  # noqa: PLC0415
+    from foldjet.structure._lib import lib
+    from foldjet.structure.bg_native import intern_spans
+    from foldjet.structure.io import _Buffer, _f64, _i32, _view_spans
 
     buf = _Buffer(data)
     d = lib()
@@ -112,9 +131,11 @@ def _pdb_columns(data: bytes):
     finally:
         d.fj_free(handle)
     _ = C
+
     def interned(i):
         ids, table = intern_spans(buf.address, sp[i])
         return ids, np.array(table, dtype=object)
+
     cols = {"n": n}
     cols["g"] = interned(0)
     cols["name"] = interned(2)
@@ -137,12 +158,12 @@ def _pdb_columns(data: bytes):
 
 def read_pdb_string(text: str, name: str) -> Structure:
     """``gemmi.read_structure`` of PDB text (chain parts merged, subchains assigned)."""
-    from foldjet.structure.bg_gemmi_read import _populate  # noqa: PLC0415
+    from foldjet.structure.bg_gemmi_read import _populate
 
     st = Structure()
     st.name = name
     raw = _Raw()
-    st._pdb = raw  # noqa: SLF001
+    st._pdb = raw
     data = text if isinstance(text, bytes) else text.encode()
     for m in _REC.finditer(text if isinstance(text, str) else text.decode()):
         line = m.group(0)
@@ -169,14 +190,16 @@ def read_pdb_string(text: str, name: str) -> Structure:
         g_ids, g_tbl = c["g"]
         nm_ids, nm_tbl = c["name"]
         a_ids, a_tbl = c["alt"]
-        a_tbl = np.array(["." if s in ("", " ") else s for s in a_tbl.tolist()], dtype=object)
+        a_tbl = np.array(
+            ["." if s in ("", " ") else s for s in a_tbl.tolist()], dtype=object
+        )
         e_ids, e_tbl = c["elem"]
         e_names = e_tbl.tolist()
         if "" in e_names:
             # blank element column: guess from the atom name
             el_l = [e_names[i] for i in e_ids.tolist()]
             nm_l = nm_tbl[nm_ids].tolist()
-            el_l = [e if e else _guess_element(nm) for e, nm in zip(el_l, nm_l, strict=True)]
+            el_l = [e or _guess_element(nm) for e, nm in zip(el_l, nm_l, strict=True)]
             uniq = sorted(set(el_l))
             e_tbl = np.array(uniq, dtype=object)
             lut = {u: i for i, u in enumerate(uniq)}
@@ -188,9 +211,17 @@ def read_pdb_string(text: str, name: str) -> Structure:
                 if len(s) == 2 and s[0] in "0123456789" and s[1] in "+-":
                     charge[i] = int(s[0]) * (1 if s[1] == "+" else -1)
         sr_ids, sr_tbl = c["serial"]
-        serial = np.array([int(s) if s.isdigit() else i + 1 for i, s in enumerate(sr_tbl[sr_ids].tolist())], np.int32)
+        serial = np.array(
+            [
+                int(s) if s.isdigit() else i + 1
+                for i, s in enumerate(sr_tbl[sr_ids].tolist())
+            ],
+            np.int32,
+        )
         i_ids, i_tbl = c["icode"]
-        i_tbl = np.array(["?" if s in ("", " ") else s for s in i_tbl.tolist()], dtype=object)
+        i_tbl = np.array(
+            ["?" if s in ("", " ") else s for s in i_tbl.tolist()], dtype=object
+        )
         model_ids = c["model"]
         m_uniq = np.unique(model_ids)
         m_tbl = np.array([str(int(k)) for k in m_uniq], dtype=object)
@@ -198,10 +229,37 @@ def read_pdb_string(text: str, name: str) -> Structure:
         z0 = np.zeros(n, np.int32)
         null_int = -(2**31)
         _populate(
-            st, {}, n, g_ids, g_tbl, e_ids, e_tbl, nm_ids, nm_tbl, a_ids, a_tbl, *c["res"], z0, np.array([""], dtype=object), z0,
-            np.array([""], dtype=object), i_ids, i_tbl, *c["chain"], m_ids, m_tbl, null_int, np.full(n, null_int, np.int32), c["seq"],
-            serial, c["x"].tolist(), c["y"].tolist(), c["z"].tolist(), c["occ"].astype(np.float32).tolist(),
-            c["bf"].astype(np.float32).tolist(), charge,
+            st,
+            {},
+            n,
+            g_ids,
+            g_tbl,
+            e_ids,
+            e_tbl,
+            nm_ids,
+            nm_tbl,
+            a_ids,
+            a_tbl,
+            *c["res"],
+            z0,
+            np.array([""], dtype=object),
+            z0,
+            np.array([""], dtype=object),
+            i_ids,
+            i_tbl,
+            *c["chain"],
+            m_ids,
+            m_tbl,
+            null_int,
+            np.full(n, null_int, np.int32),
+            c["seq"],
+            serial,
+            c["x"].tolist(),
+            c["y"].tolist(),
+            c["z"].tolist(),
+            c["occ"].astype(np.float32).tolist(),
+            c["bf"].astype(np.float32).tolist(),
+            charge,
         )
     _ = 0
     _cell_from_cryst1(st, raw)
@@ -230,7 +288,9 @@ def _merge_chain_parts(st: Structure) -> None:
 def _cell_from_cryst1(st: Structure, raw: _Raw) -> None:
     if raw.cryst1:
         ln = raw.cryst1
-        st.cell = tuple(float(ln[i : i + 9]) for i in (6, 15, 24)) + tuple(float(ln[i : i + 7]) for i in (33, 40, 47))
+        st.cell = tuple(float(ln[i : i + 9]) for i in (6, 15, 24)) + tuple(
+            float(ln[i : i + 7]) for i in (33, 40, 47)
+        )
         st.spacegroup_hm = ln[55:66].strip()
 
 
@@ -268,20 +328,83 @@ def _assign_subchains(st: Structure) -> None:
                     r.subchain = f"{ch.name}x{_ligand_suffix(k)}"
     # SEQRES entities own the polymer subchain of their chain
     for e in st.entities:
-        e.subchains = [f"{e.name}xp"] if any(r.subchain == f"{e.name}xp" for m in st.models[:1] for c in m.chains for r in c.residues) else []
+        e.subchains = (
+            [f"{e.name}xp"]
+            if any(
+                r.subchain == f"{e.name}xp"
+                for m in st.models[:1]
+                for c in m.chains
+                for r in c.residues
+            )
+            else []
+        )
 
 
 def _connections_from_links(st: Structure, raw: _Raw) -> None:
     for rec, line in raw.links:
         if rec == "LINK  ":
-            a = (line[12:16].strip(), line[16:17], line[17:20].strip(), line[21:22].strip(), line[22:26].strip(), line[26:27])
-            b = (line[42:46].strip(), line[46:47], line[47:50].strip(), line[51:52].strip(), line[52:56].strip(), line[56:57])
+            a = (
+                line[12:16].strip(),
+                line[16:17],
+                line[17:20].strip(),
+                line[21:22].strip(),
+                line[22:26].strip(),
+                line[26:27],
+            )
+            b = (
+                line[42:46].strip(),
+                line[46:47],
+                line[47:50].strip(),
+                line[51:52].strip(),
+                line[52:56].strip(),
+                line[56:57],
+            )
             kind = ConnectionType.Covale
-            if a[0] in ("ZN", "MG", "FE", "CA", "MN", "NA", "K", "CU", "CO", "NI", "CD", "HG") or b[0] in ("ZN", "MG", "FE", "CA", "MN", "NA", "K", "CU", "CO", "NI", "CD", "HG"):
+            if a[0] in (
+                "ZN",
+                "MG",
+                "FE",
+                "CA",
+                "MN",
+                "NA",
+                "K",
+                "CU",
+                "CO",
+                "NI",
+                "CD",
+                "HG",
+            ) or b[0] in (
+                "ZN",
+                "MG",
+                "FE",
+                "CA",
+                "MN",
+                "NA",
+                "K",
+                "CU",
+                "CO",
+                "NI",
+                "CD",
+                "HG",
+            ):
                 kind = ConnectionType.MetalC
         else:
-            a = ("SG", " ", "CYS", line[15:16].strip(), line[17:21].strip(), line[21:22])
-            b = ("SG", " ", "CYS", line[29:30].strip(), line[31:35].strip(), line[35:36])
+            a = (
+                "SG",
+                " ",
+                "CYS",
+                line[15:16].strip(),
+                line[17:21].strip(),
+                line[21:22],
+            )
+            b = (
+                "SG",
+                " ",
+                "CYS",
+                line[29:30].strip(),
+                line[31:35].strip(),
+                line[35:36],
+            )
             kind = ConnectionType.Disulf
         con = Connection()
         con.type = kind
@@ -309,29 +432,41 @@ def _connections_from_links(st: Structure, raw: _Raw) -> None:
 def _remark350(raw: _Raw, line: str) -> None:
     m = re.match(r"REMARK 350 BIOMOLECULE:\s*(\S+)", line)
     if m:
-        raw._cur = m.group(1)  # noqa: SLF001
-        raw.biomt.setdefault(raw._cur, {})  # noqa: SLF001
+        raw._cur = m.group(1)
+        raw.biomt.setdefault(raw._cur, {})
         return
     m = re.match(r"REMARK 350 APPLY THE FOLLOWING TO CHAINS:\s*(.*)", line)
     if m and hasattr(raw, "_cur"):
-        raw._chains = [c.strip() for c in m.group(1).replace(" ", "").split(",") if c.strip()]  # noqa: SLF001
+        raw._chains = [
+            c.strip() for c in m.group(1).replace(" ", "").split(",") if c.strip()
+        ]
         return
     m = re.match(r"REMARK 350\s+AND CHAINS:\s*(.*)", line)
     if m and hasattr(raw, "_chains"):
-        raw._chains += [c.strip() for c in m.group(1).replace(" ", "").split(",") if c.strip()]  # noqa: SLF001
+        raw._chains += [
+            c.strip() for c in m.group(1).replace(" ", "").split(",") if c.strip()
+        ]
         return
-    m = re.match(r"REMARK 350\s+BIOMT([123])\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)", line)
+    m = re.match(
+        r"REMARK 350\s+BIOMT([123])\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)", line
+    )
     if m and hasattr(raw, "_cur"):
         row, op = int(m.group(1)), int(m.group(2))
-        ops = raw.biomt[raw._cur].setdefault(op, [[], [], []])  # noqa: SLF001
+        ops = raw.biomt[raw._cur].setdefault(op, [[], [], []])
         ops[row - 1] = [float(m.group(i)) for i in (3, 4, 5, 6)]
-        raw.biomt_chains.setdefault(raw._cur, [])  # noqa: SLF001
-        gen_key = (raw._cur, tuple(getattr(raw, "_chains", [])))  # noqa: SLF001
-        raw.__dict__.setdefault("_gens", {}).setdefault(gen_key, []).append(op) if op not in raw.__dict__.get("_gens", {}).get(gen_key, []) else None
+        raw.biomt_chains.setdefault(raw._cur, [])
+        gen_key = (raw._cur, tuple(getattr(raw, "_chains", [])))
+        raw.__dict__.setdefault("_gens", {}).setdefault(gen_key, []).append(
+            op
+        ) if op not in raw.__dict__.get("_gens", {}).get(gen_key, []) else None
 
 
 def _assemblies_from_biomt(raw: _Raw):
-    from foldjet.structure.bg_gemmi_read import Assembly, Generator, Operator  # noqa: PLC0415
+    from foldjet.structure.bg_gemmi_read import (
+        Assembly,
+        Generator,
+        Operator,
+    )
 
     gens = raw.__dict__.get("_gens", {})
     out: dict[str, Assembly] = {}
@@ -380,7 +515,15 @@ def setup_entities(self: Structure) -> None:
     # deduplicate polymer entities with equal sequences
     kept: list[Entity] = []
     for e in poly:
-        same = next((k for k in kept if k.full_sequence == e.full_sequence and k.polymer_type == e.polymer_type), None)
+        same = next(
+            (
+                k
+                for k in kept
+                if k.full_sequence == e.full_sequence
+                and k.polymer_type == e.polymer_type
+            ),
+            None,
+        )
         if same is None:
             kept.append(e)
         else:
@@ -415,7 +558,17 @@ def setup_entities(self: Structure) -> None:
 
 # ------------------------------------------------------------------------------------ alignment
 class AlignmentScoring:
-    def __init__(self, match=1, mismatch=-1, gapo=-1, gape=-1, good_gapo=0, bad_gapo=-2, score_matrix=None, matrix_encoding=None) -> None:
+    def __init__(
+        self,
+        match=1,
+        mismatch=-1,
+        gapo=-1,
+        gape=-1,
+        good_gapo=0,
+        bad_gapo=-2,
+        score_matrix=None,
+        matrix_encoding=None,
+    ) -> None:
         self.match = match
         self.mismatch = mismatch
         self.gapo = gapo
@@ -432,6 +585,7 @@ class AlignmentResult:
 
 def _connected(prev: Residue, cur: Residue) -> bool:
     """Whether two consecutive polymer residues are bonded (C - N or O3' - P within 2 A)."""
+
     def atom(r, nm):
         return next((a for a in r.atoms if a.name == nm), None)
 
@@ -442,32 +596,39 @@ def _connected(prev: Residue, cur: Residue) -> bool:
     return False
 
 
-def align_sequence_to_polymer(full_seq, polymer, polymer_type, scoring=None) -> AlignmentResult:
+def align_sequence_to_polymer(
+    full_seq, polymer, polymer_type, scoring=None
+) -> AlignmentResult:
     """Align the polymer's residue names onto the full sequence (affine gaps, free ends of the sequence)."""
     sc = scoring or AlignmentScoring()
     q = list(full_seq)
     t = [r.name for r in polymer]
-    n, m = len(q), len(t)
+    _n, m = len(q), len(t)
     gapo = [sc.bad_gapo] * (m + 1)
     for i in range(1, m):
-        gapo[i] = sc.bad_gapo if _connected(polymer[i - 1], polymer[i]) else sc.good_gapo
-    from foldjet.structure.bg_native import align  # noqa: PLC0415
+        gapo[i] = (
+            sc.bad_gapo if _connected(polymer[i - 1], polymer[i]) else sc.good_gapo
+        )
+    from foldjet.structure.bg_native import align
 
     ids: dict[str, int] = {}
     qi = [ids.setdefault(x, len(ids)) for x in q]
     ti = [ids.setdefault(x, len(ids)) for x in t]
-    return AlignmentResult(align(qi, ti, gapo, sc.match, sc.mismatch, sc.gapo, sc.gape), 0)
+    return AlignmentResult(
+        align(qi, ti, gapo, sc.match, sc.mismatch, sc.gapo, sc.gape), 0
+    )
 
 
 # ------------------------------------------------------------------------------------ block
 class StructureBlock(bg_cif.Block):
     """What ``Structure.make_mmcif_block()`` returns for a structure read from a PDB file: the parser reads the
-    metadata through ``find`` and the structure itself through :func:`make_structure_from_block`."""
+    metadata through ``find`` and the structure itself through :func:`make_structure_from_block`.
+    """
 
     def __init__(self, st: Structure) -> None:
         super().__init__(st.name)
         self.structure = st
-        raw: _Raw = st._pdb  # noqa: SLF001
+        raw: _Raw = st._pdb
         q = bg_cif.quote
         rows = [("_pdbx_database_status.recvd_initial_deposition_date", raw.deposited)]
         for tag, value in rows:
@@ -477,7 +638,9 @@ class StructureBlock(bg_cif.Block):
             loop = self.init_loop("_exptl.", ["entity_id", "method"])
             for m in raw.expdta:
                 loop.add_row([q(st.name.upper()), q(m)])
-        loop = self.init_loop("_entity_poly_seq.", ["entity_id", "num", "mon_id", "hetero"])
+        loop = self.init_loop(
+            "_entity_poly_seq.", ["entity_id", "num", "mon_id", "hetero"]
+        )
         for e in st.entities:
             if e.entity_type == EntityType.Polymer:
                 for i, n in enumerate(e.full_sequence, 1):
@@ -490,7 +653,7 @@ def make_mmcif_block(self: Structure) -> StructureBlock:
 
 def structure_from_block(block: StructureBlock) -> Structure:
     """The structure the mmCIF writer + reader give back: same residues, entity ids written as the entity names."""
-    import copy  # noqa: PLC0415
+    import copy
 
     st = block.structure
     out = Structure()
@@ -501,14 +664,19 @@ def structure_from_block(block: StructureBlock) -> Structure:
     out.cell = st.cell
     out.spacegroup_hm = st.spacegroup_hm
     by_sub = {s: e for e in out.entities for s in e.subchains}
-    mk_atom, mk_pos = Atom._make, Position._make
+    _mk_atom, _mk_pos = Atom._make, Position._make
     for model in st.models:
         nm = Model(model.num)
         for ch in model.chains:
             nc = Chain(ch.name)
             for r in ch.residues:
                 nr = Residue()
-                nr.name, nr.seqid, nr.label_seq, nr.subchain = r.name, r.seqid, r.label_seq, r.subchain
+                nr.name, nr.seqid, nr.label_seq, nr.subchain = (
+                    r.name,
+                    r.seqid,
+                    r.label_seq,
+                    r.subchain,
+                )
                 nr.het_flag, nr.segment, nr.flag = r.het_flag, r.segment, r.flag
                 e = by_sub.get(r.subchain)
                 nr.entity_id = e.name if e is not None else ""

@@ -1,5 +1,4 @@
 # Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """Checkpoint tensor-layout conversion for the common inference runtime."""
 
 from __future__ import annotations
@@ -52,7 +51,7 @@ PREFETCH_STATS: dict[str, int] = {
 
 def _payload_key(
     payload: dict[str, Any],
-    bucketing: bool,  # noqa: FBT001 - private helper, called positionally
+    bucketing: bool,
     glycan_leaving: str = "drop",
 ) -> str:
     # a family that featurises glycans its own way does not share the features
@@ -70,7 +69,7 @@ def _payload_key(
 _PROVIDED: dict[str, tuple] = {}
 
 
-def _spec_signature(target: Any, trunk_seed: int, bucketing: bool) -> str:  # noqa: FBT001 - signature is public API of the worker hand-over
+def _spec_signature(target: Any, trunk_seed: int, bucketing: bool) -> str:
     digest = hashlib.sha1()  # noqa: S324 - a cache key, not a security hash
     digest.update(
         json.dumps(
@@ -102,9 +101,9 @@ def _featurise(
     fold_input: Any,
     ccd: Any,
     database: Any,
-    bucketing: bool,  # noqa: FBT001 - private helper, called positionally
-    structural: bool,  # noqa: FBT001 - private helper, called positionally
-    verbose: bool,  # noqa: FBT001 - private helper, called positionally
+    bucketing: bool,
+    structural: bool,
+    verbose: bool,
     glycan_leaving: str = "drop",
 ) -> tuple[list, list, list]:
     """Featurise one input; also the structural-layout captures and the bond orders.
@@ -141,7 +140,7 @@ def _prefetch_job(
     model: str,
     trunk_seed: int,
     ccd_db: str,
-    bucketing: bool,  # noqa: FBT001 - submitted positionally to the executor
+    bucketing: bool,
 ) -> tuple[str, tuple, Any]:
     """One prefetch: payload -> fold input -> featurisation.
 
@@ -168,7 +167,7 @@ def _prefetch_job(
             database,
             bucketing,
             spec.structural_tokens,
-            False,  # noqa: FBT003 - verbose, positional like the other call
+            False,
             spec.glycan_leaving_atoms,
         ),
         None,
@@ -287,10 +286,10 @@ def _log_checkpoint(model: str, report: Any, *, verbose: bool) -> None:
         line = f"Loaded {model} weights: {report['checkpoint']}"
     else:
         line = f"Loaded {report}"
-    print(line, flush=True)  # noqa: T201 - CLI progress
+    print(line, flush=True)
 
 
-def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:  # noqa: PLR0915, C901, PLR0912 - case tensors stay alive through the decode closure
+def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:
     import numpy as np
     import torch
 
@@ -436,13 +435,13 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                         )
                         main = la[j][:60] if j is not None else None
                         prefetch = lb[j][:60] if j is not None else None
-                        print(  # noqa: T201 - FF_PREFETCH_DEBUG diagnostics
+                        print(
                             f"PREFETCH_STALE_DETAIL seq{s_i} {k}: lines {len(la)} vs "
                             f"{len(lb)}, first diff at line {j}: main={main!r} "
                             f"prefetch={prefetch!r}",
                             flush=True,
                         )
-            print(  # noqa: T201 - FF_PREFETCH_DEBUG diagnostics
+            print(
                 f"PREFETCH_STALE {payload.get('name')} seed={args.trunk_seed}: "
                 f"differs in {diff}",
                 flush=True,
@@ -699,7 +698,7 @@ def install_msa_feature_cache(max_entries: int = 24) -> None:
                     cache.popitem(last=False)
         return hit[0].copy(), hit[1].copy()
 
-    cached._ff_cached = True  # type: ignore[attr-defined]  # noqa: SLF001 - our own marker attribute on the patch
+    cached._ff_cached = True  # type: ignore[attr-defined]
     msa.extract_features = cached
 
 
@@ -763,7 +762,7 @@ def _sample_cifs(empty: Any, coords: Any, plddt: Any) -> list[str]:
     from foldjet.eval import ranking
 
     executor = ranking.executor()
-    if executor is None or len(coords) < 2:  # noqa: PLR2004 - one sample stays here
+    if executor is None or len(coords) < 2:
         return [_sample_cif((empty, xyz, plddt[i])) for i, xyz in enumerate(coords)]
     blob = pickle.dumps(empty, protocol=pickle.HIGHEST_PROTOCOL)
     jobs = [(blob, xyz, plddt[i]) for i, xyz in enumerate(coords)]

@@ -8,7 +8,6 @@ SLURM (``srun --ntasks-per-node=N``, see :func:`arguments`): the model is not wr
 DDP (the backward runs in a CUDA graph its reducer never sees); the gradients are
 averaged over the ranks once per optimizer update instead.
 """
-# ruff: noqa: PLC0415 - the upstream package and the engine are optional
 
 from __future__ import annotations
 
@@ -68,7 +67,11 @@ _METADATA = ("extra_info", "task", "specification", "metrics_tags")
 
 
 #: upstream callbacks with a gradient or optimizer hook that read no gradient
-_PASSIVE_CALLBACKS = ("LightningTimingCallback", "SkipNanGradCallback", "TLossMonitoringCallback")
+_PASSIVE_CALLBACKS = (
+    "LightningTimingCallback",
+    "SkipNanGradCallback",
+    "TLossMonitoringCallback",
+)
 
 #: optimizer steps the host may be ahead of the GPU (bounds the batches held)
 _AHEAD = 4
@@ -77,11 +80,11 @@ _AHEAD = 4
 _BUCKET = 256 << 20
 
 
-def _skips_nan(trainer) -> bool:  # noqa: ANN001
+def _skips_nan(trainer) -> bool:
     return any(type(c).__name__ == "SkipNanGradCallback" for c in trainer.callbacks)
 
 
-def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN001, ANN202
+def _optimizer_graph(module, optimizers: list, clip: float | None):
     """Return the model's optimizer graph, or None while it cannot be one.
 
     The first step is upstream's own (it makes the optimizer states); a callback
@@ -123,9 +126,10 @@ def _optimizer_graph(module, optimizers: list, clip: float | None):  # noqa: ANN
     return graph
 
 
-def _average_callback(module):  # noqa: ANN001, ANN202
+def _average_callback(module):
     """Upstream's EMA callback and its average when the optimizer kernels may update it:
-    every step, torch's EMA function, already started (else (None, None))."""
+    every step, torch's EMA function, already started (else (None, None)).
+    """
     for callback in module.trainer.callbacks:
         if type(callback).__name__ != "SimpleEMA":
             continue
@@ -140,15 +144,19 @@ def _average_callback(module):  # noqa: ANN001, ANN202
     return None, None
 
 
-def _average_pairs(average, module) -> dict:  # noqa: ANN001
+def _average_pairs(average, module) -> dict:
     """id(model parameter) -> its average (the averaged copy has the model's parameter order)."""
     return {
         id(theirs): mine
-        for mine, theirs in zip(average.module.parameters(), module.parameters(), strict=True)
+        for mine, theirs in zip(
+            average.module.parameters(), module.parameters(), strict=True
+        )
     }
 
 
-def _leave_to_kernels(average, module, optimizers: list, served: set, pairs: dict) -> None:  # noqa: ANN001
+def _leave_to_kernels(
+    average, module, optimizers: list, served: set, pairs: dict
+) -> None:
     """Drop from the callback's update what it need not do any more.
 
     The parameters the optimizer kernels average (``served``), and the frozen ones no
@@ -191,7 +199,7 @@ def _runner(
     return runner
 
 
-def _precapture(module, runner: rfd4.TrainStepRunner, batch: dict) -> None:  # noqa: ANN001
+def _precapture(module, runner: rfd4.TrainStepRunner, batch: dict) -> None:
     """Capture every graph the recycle schedule can ask for, with the first batch's layout.
 
     One graph per recycle depth, and per depth above one per draw of "condition on the
@@ -209,14 +217,18 @@ def _precapture(module, runner: rfd4.TrainStepRunner, batch: dict) -> None:  # n
     conditioned = getattr(network, "condition_on_recycle_remaining", False)
     for depth in range(1, maximum + 1):
         for condition in (None,) if depth == 1 or not conditioned else (False, True):
-            variant = {k: v for k, v in batch.items() if k not in _METADATA and k != rfd4._CONDITION}  # noqa: SLF001
+            variant = {
+                k: v
+                for k, v in batch.items()
+                if k not in _METADATA and k != rfd4._CONDITION
+            }
             variant["n_recycle"] = depth
             if condition is not None:
-                variant[rfd4._CONDITION] = condition  # noqa: SLF001
+                variant[rfd4._CONDITION] = condition
             leaves, spec = tree_flatten(variant)
-            key = (*rfd4.NetworkRunner._layout(leaves, spec), module.training)  # noqa: SLF001
+            key = (*rfd4.NetworkRunner._layout(leaves, spec), module.training)
             if key not in runner.graphs and key not in runner.failed:
-                runner._try_capture(key, leaves, spec)  # noqa: SLF001
+                runner._try_capture(key, leaves, spec)
 
 
 def _has_nan(grads: list[torch.Tensor]) -> bool:
@@ -225,7 +237,7 @@ def _has_nan(grads: list[torch.Tensor]) -> bool:
     A norm is NaN exactly when its tensor holds one (an overflow gives inf). Upstream
     asks every parameter in turn, about a thousand launches per step.
     """
-    return bool(torch.stack(torch._foreach_norm(grads)).isnan().any())  # noqa: SLF001
+    return bool(torch.stack(torch._foreach_norm(grads)).isnan().any())
 
 
 def _update_average(average: torch.nn.Module, model: torch.nn.Module) -> None:
@@ -247,9 +259,10 @@ def _update_average(average: torch.nn.Module, model: torch.nn.Module) -> None:
         average.n_averaged += 1
 
 
-def _average_lists(average, model) -> None:  # noqa: ANN001
+def _average_lists(average, model) -> None:
     """The (average, current) tensor lists per dtype, made once: the tensors are the same
-    objects at every step. Without those the optimizer kernels average (``_foldjet_skip``)."""
+    objects at every step. Without those the optimizer kernels average (``_foldjet_skip``).
+    """
     skip = average.__dict__.get("_foldjet_skip", set())
     averaged = [*average.module.parameters(), *average.module.buffers()]
     current = [*model.parameters(), *model.buffers()]
@@ -258,11 +271,12 @@ def _average_lists(average, model) -> None:  # noqa: ANN001
         if id(theirs) not in skip:
             groups.setdefault(mine.dtype, []).append((mine, theirs))
     average.__dict__["_foldjet_pairs"] = [
-        ([m.detach() for m, _ in group], [t.detach() for _, t in group]) for group in groups.values()
+        ([m.detach() for m, _ in group], [t.detach() for _, t in group])
+        for group in groups.values()
     ]
 
 
-def _scalars(data):  # noqa: ANN001, ANN202
+def _scalars(data):
     """Lightning's ``convert_tensors_to_scalars``: every GPU scalar in one transfer."""
     from lightning.fabric.utilities.apply_func import (
         apply_to_collection,
@@ -320,12 +334,17 @@ def _cheap_callbacks() -> Iterator[None]:
     except ImportError:
         CoordinatedGC = None
 
-    skip_nan, average = SkipNanGradCallback.on_after_backward, SimpleEMA.on_train_batch_end
-    orig_gc_batch_start = CoordinatedGC.on_train_batch_start if CoordinatedGC is not None else None
+    skip_nan, average = (
+        SkipNanGradCallback.on_after_backward,
+        SimpleEMA.on_train_batch_end,
+    )
+    orig_gc_batch_start = (
+        CoordinatedGC.on_train_batch_start if CoordinatedGC is not None else None
+    )
     orig_save_ckpt = L.Trainer.save_checkpoint
     last_saved: dict[tuple[int, int, int, bool], Path] = {}
 
-    def on_after_backward(self, trainer, pl_module) -> None:  # noqa: ANN001
+    def on_after_backward(self, trainer, pl_module) -> None:
         self.iter += 1
         if pl_module.__dict__.get("_foldjet_optim") is not None:
             return  # the optimizer graph checks, without the host waiting
@@ -337,12 +356,12 @@ def _cheap_callbacks() -> Iterator[None]:
                 stacklevel=2,
             )
             # upstream drops the gradients; the graphs need these very tensors
-            torch._foreach_zero_(grads)  # noqa: SLF001
+            torch._foreach_zero_(grads)
             pl_module.__dict__["_foldjet_dropped"] = True
         else:
             pl_module.__dict__["_foldjet_dropped"] = False
 
-    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:  # noqa: ANN001
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx) -> None:
         step = trainer.global_step
         if step == self._last_seen_step:
             return
@@ -350,23 +369,34 @@ def _cheap_callbacks() -> Iterator[None]:
         if step % self.update_every_n == 0:
             _update_average(self.ema_model, pl_module)
 
-    def gc_on_train_batch_start(self, trainer, pl_module, batch, batch_idx) -> None:  # noqa: ANN001
+    def gc_on_train_batch_start(self, trainer, pl_module, batch, batch_idx) -> None:
         min_interval = 4096 if _world() == 1 else 1024
-        if self.interval_batches < min_interval:
-            self.interval_batches = min_interval
+        self.interval_batches = max(self.interval_batches, min_interval)
         orig_gc_batch_start(self, trainer, pl_module, batch, batch_idx)
 
-    def dedup_save_checkpoint(self, filepath, weights_only=False, storage_options=None):  # noqa: ANN001, ANN202
-        key = (id(self), int(self.current_epoch), int(self.global_step), bool(weights_only))
+    def dedup_save_checkpoint(self, filepath, weights_only=False, storage_options=None):
+        key = (
+            id(self),
+            int(self.current_epoch),
+            int(self.global_step),
+            bool(weights_only),
+        )
         dst = Path(str(filepath))
         prev = last_saved.get(key)
-        if prev is not None and prev != dst and prev.is_file() and storage_options is None:
+        if (
+            prev is not None
+            and prev != dst
+            and prev.is_file()
+            and storage_options is None
+        ):
             dst.parent.mkdir(parents=True, exist_ok=True)
             tmp = dst.with_name(f".{dst.name}.tmp")
             shutil.copy2(prev, tmp)
             os.replace(tmp, dst)
             return None
-        res = orig_save_ckpt(self, filepath, weights_only=weights_only, storage_options=storage_options)
+        res = orig_save_ckpt(
+            self, filepath, weights_only=weights_only, storage_options=storage_options
+        )
         if dst.is_file():
             last_saved.clear()
             last_saved[key] = dst
@@ -377,7 +407,10 @@ def _cheap_callbacks() -> Iterator[None]:
         result,
     )
 
-    converters = (logger_connector.convert_tensors_to_scalars, result.convert_tensors_to_scalars)
+    converters = (
+        logger_connector.convert_tensors_to_scalars,
+        result.convert_tensors_to_scalars,
+    )
     logger_connector.convert_tensors_to_scalars = _scalars
     result.convert_tensors_to_scalars = _scalars
     SkipNanGradCallback.on_after_backward = on_after_backward
@@ -390,7 +423,10 @@ def _cheap_callbacks() -> Iterator[None]:
             yield
     finally:
         SkipNanGradCallback.on_after_backward = skip_nan
-        logger_connector.convert_tensors_to_scalars, result.convert_tensors_to_scalars = converters
+        (
+            logger_connector.convert_tensors_to_scalars,
+            result.convert_tensors_to_scalars,
+        ) = converters
         SimpleEMA.on_train_batch_end = average
         if CoordinatedGC is not None:
             CoordinatedGC.on_train_batch_start = orig_gc_batch_start
@@ -410,14 +446,17 @@ def _direct_checkpoint_write() -> Iterator[None]:
     from lightning.fabric.plugins.io import torch_io
     from lightning.fabric.utilities import cloud_io
 
-    upstream = cloud_io._atomic_save  # noqa: SLF001
+    upstream = cloud_io._atomic_save
 
-    def atomic_save(checkpoint, filepath) -> None:  # noqa: ANN001
+    def atomic_save(checkpoint, filepath) -> None:
         target = os.fspath(filepath)
         if "://" in target:
             upstream(checkpoint, filepath)
             return
-        temporary = os.path.join(os.path.dirname(target) or ".", f".{os.path.basename(target)}.{os.getpid()}.tmp")
+        temporary = os.path.join(
+            os.path.dirname(target) or ".",
+            f".{os.path.basename(target)}.{os.getpid()}.tmp",
+        )
         try:
             with open(temporary, "wb", buffering=1 << 20) as handle:
                 torch.save(checkpoint, handle)
@@ -426,13 +465,13 @@ def _direct_checkpoint_write() -> Iterator[None]:
             if os.path.exists(temporary):
                 os.unlink(temporary)
 
-    cloud_io._atomic_save = atomic_save  # noqa: SLF001
-    torch_io._atomic_save = atomic_save  # noqa: SLF001
+    cloud_io._atomic_save = atomic_save
+    torch_io._atomic_save = atomic_save
     try:
         yield
     finally:
-        cloud_io._atomic_save = upstream  # noqa: SLF001
-        torch_io._atomic_save = upstream  # noqa: SLF001
+        cloud_io._atomic_save = upstream
+        torch_io._atomic_save = upstream
 
 
 #: classes of the models whose strict full load :func:`_assigned_load` takes over (the flow model and the autoencoder)
@@ -452,8 +491,13 @@ def _assigned_load() -> Iterator[None]:
     """
     original = torch.nn.Module.load_state_dict
 
-    def load(self, state_dict, strict=True, assign=False):  # noqa: ANN001, ANN202, FBT002
-        if strict and not assign and type(self).__name__ in _ASSIGNED_MODELS and not _has_ties(self):
+    def load(self, state_dict, strict=True, assign=False):
+        if (
+            strict
+            and not assign
+            and type(self).__name__ in _ASSIGNED_MODELS
+            and not _has_ties(self)
+        ):
             assign = True
         return original(self, state_dict, strict=strict, assign=assign)
 
@@ -488,19 +532,22 @@ def overwritten_init(module: str) -> Iterator[None]:
     owner = importlib.import_module(module)
     upstream = owner.get_model_n_ckpt_resume
 
-    def replaced(cfg) -> bool:  # noqa: ANN001
+    def replaced(cfg) -> bool:
         try:
             start = cfg.get("hf_ckpt_path") or cfg.get("pretrain_ckpt_path")
             return (
-                bool(start) and not rfd4.PSK and not (cfg.get("lora") or {}).get("r") and cfg.get("weight_loading") is None
+                bool(start)
+                and not rfd4.PSK
+                and not (cfg.get("lora") or {}).get("r")
+                and cfg.get("weight_loading") is None
             )
         except (AttributeError, TypeError):
             return False
 
     @functools.wraps(upstream)
-    def get_model_n_ckpt_resume(cfg_exp, *args, **options):  # noqa: ANN001, ANN202
+    def get_model_n_ckpt_resume(cfg_exp, *args, **options):
         if replaced(cfg_exp):
-            with rfd4._no_draws(), _assigned_load():  # noqa: SLF001
+            with rfd4._no_draws(), _assigned_load():
                 return upstream(cfg_exp, *args, **options)
         return upstream(cfg_exp, *args, **options)
 
@@ -511,7 +558,9 @@ def overwritten_init(module: str) -> Iterator[None]:
         owner.get_model_n_ckpt_resume = upstream
 
 
-_fast_ckpt_load = loading.mmap_torch_load  # one owner (``foldjet.design.loading``); the name stays for callers
+_fast_ckpt_load = (
+    loading.mmap_torch_load
+)  # one owner (``foldjet.design.loading``); the name stays for callers
 
 
 @contextlib.contextmanager
@@ -527,7 +576,7 @@ def _without_gradients(parameters: list, *, hide: bool) -> Iterator[None]:
             parameter.grad = grad
 
 
-def _connect_engine(module) -> None:  # noqa: ANN001
+def _connect_engine(module) -> None:
     """Put the engine kernels into the network (once): AE encoder, pair embedding, per-token features."""
     if module.__dict__.get("_foldjet_ae"):
         return
@@ -562,7 +611,11 @@ def _connect_engine(module) -> None:  # noqa: ANN001
     if getattr(module, "global_rank", 0) == 0:
         from foldjet.design.training import loop
 
-        loop.announce("rfd4", {"AE encoder, pair embedding, features, heads, losses": "engine"}, detail="training, flow model")
+        loop.announce(
+            "rfd4",
+            {"AE encoder, pair embedding, features, heads, losses": "engine"},
+            detail="training, flow model",
+        )
 
 
 #: attribute of a moved batch: the per-token feature host tensors (on the GPU) to merge into it
@@ -571,19 +624,22 @@ _HOSTED = "_foldjet_host_inputs"
 _HOST_COUNTS = "_foldjet_host_counts"
 
 
-def _host_inputs(module, batch) -> tuple[dict, dict]:  # noqa: ANN001
+def _host_inputs(module, batch) -> tuple[dict, dict]:
     """The connected per-token feature factories' host inputs for a host batch (any mapping):
-    (tensors, pinned; ints, which stay on the host: read on the GPU they would cost a wait)."""
+    (tensors, pinned; ints, which stay on the host: read on the GPU they would cost a wait).
+    """
     try:
         from foldjet_engine.modules import rfd4_seqfeat
     except ImportError:
         return {}, {}
     extra = rfd4_seqfeat.host_inputs(module.nn, dict(batch.items()))
-    tensors = {k: v.pin_memory() for k, v in extra.items() if isinstance(v, torch.Tensor)}
+    tensors = {
+        k: v.pin_memory() for k, v in extra.items() if isinstance(v, torch.Tensor)
+    }
     return tensors, {k: v for k, v in extra.items() if not isinstance(v, torch.Tensor)}
 
 
-def _group_counts(batch):  # noqa: ANN001, ANN202
+def _group_counts(batch):
     """While the network runs ``batch``: its host ints (the engine's coordinate-group count)."""
     counts = getattr(batch, _HOST_COUNTS, None)
     if not counts:
@@ -593,7 +649,7 @@ def _group_counts(batch):  # noqa: ANN001, ANN202
     return rfd4_seqfeat.group_counts(counts)
 
 
-def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
+def _packed_to_device(batch, device: torch.device):
     """Move every CPU tensor of ``batch`` with one pinned, asynchronous copy per dtype.
 
     Lightning moves a batch tensor by tensor; from pageable memory each copy is staged by
@@ -606,7 +662,11 @@ def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
     from lightning_utilities.core.apply_func import apply_to_collection
 
     leaves: list[torch.Tensor] = []
-    apply_to_collection(batch, torch.Tensor, lambda t: leaves.append(t) if t.device.type == "cpu" else None)
+    apply_to_collection(
+        batch,
+        torch.Tensor,
+        lambda t: leaves.append(t) if t.device.type == "cpu" else None,
+    )
     groups: dict[torch.dtype, list[torch.Tensor]] = {}
     for leaf in leaves:
         if leaf.numel() and not leaf.requires_grad and not leaf.is_sparse:
@@ -618,7 +678,9 @@ def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
         torch.cat([t.reshape(-1) for t in members], out=host)
         flat = host.to(device, non_blocking=True)
         _KEPT.append(flat)
-        for t, piece in zip(members, flat.split([t.numel() for t in members]), strict=True):
+        for t, piece in zip(
+            members, flat.split([t.numel() for t in members]), strict=True
+        ):
             moved[id(t)] = piece.view(t.shape)
 
     def other(t: torch.Tensor) -> torch.Tensor:
@@ -636,7 +698,7 @@ def _packed_to_device(batch, device: torch.device):  # noqa: ANN001, ANN202
 _KEPT: list[torch.Tensor] = []
 
 
-def _hand_over_batch(moved, side: torch.cuda.Stream) -> None:  # noqa: ANN001
+def _hand_over_batch(moved, side: torch.cuda.Stream) -> None:
     """:func:`rfd4.hand_over` for a batch: once per packed tensor, not once per view."""
     if not _KEPT:
         rfd4.hand_over(dict(moved.items()), side)
@@ -649,24 +711,32 @@ def _hand_over_batch(moved, side: torch.cuda.Stream) -> None:  # noqa: ANN001
 
 
 @contextlib.contextmanager
-def _side_transfer(side: torch.cuda.Stream | None, *, engine: bool = False) -> Iterator[None]:
+def _side_transfer(
+    side: torch.cuda.Stream | None, *, engine: bool = False
+) -> Iterator[None]:
     """Move training batches to the GPU on ``side``, beside the running step."""
     from lightning.pytorch.strategies import Strategy
 
     transfer = Strategy.batch_to_device
 
-    def move(strategy, batch, *args, **kwargs):  # noqa: ANN001, ANN202
+    def move(strategy, batch, *args, **kwargs):
         return transfer(strategy, batch, *args, **kwargs)
 
-    def batch_to_device(self, batch, *args, **kwargs):  # noqa: ANN001, ANN202
+    def batch_to_device(self, batch, *args, **kwargs):
         extra, counts = {}, {}
-        if engine and self.lightning_module.trainer.training and hasattr(batch, "items"):
+        if (
+            engine
+            and self.lightning_module.trainer.training
+            and hasattr(batch, "items")
+        ):
             _connect_engine(self.lightning_module)
             extra, counts = _host_inputs(self.lightning_module, batch)
         if side is None or not self.lightning_module.trainer.training:
             moved = transfer(self, batch, *args, **kwargs)
             if extra:
-                object.__setattr__(moved, _HOSTED, transfer(self, extra, *args, **kwargs))
+                object.__setattr__(
+                    moved, _HOSTED, transfer(self, extra, *args, **kwargs)
+                )
             if counts:
                 object.__setattr__(moved, _HOST_COUNTS, counts)
             return moved
@@ -695,7 +765,7 @@ def _world() -> int:
     return dist.get_world_size() if dist.is_available() and dist.is_initialized() else 1
 
 
-def _broadcast_parameters(module) -> None:  # noqa: ANN001
+def _broadcast_parameters(module) -> None:
     """Every rank starts from rank 0's parameters and buffers (what DDP does when it wraps a model)."""
     import torch.distributed as dist
 
@@ -705,7 +775,7 @@ def _broadcast_parameters(module) -> None:  # noqa: ANN001
                 dist.broadcast(tensor.data, src=0)
 
 
-def _all_reduce_gradients(module) -> None:  # noqa: ANN001
+def _all_reduce_gradients(module) -> None:
     """Average every trainable parameter's gradient over the ranks: DDP's all-reduce, once per update.
 
     A gradient no micro-step reached is a zero tensor (every rank sends the same list).
@@ -723,10 +793,12 @@ def _all_reduce_gradients(module) -> None:  # noqa: ANN001
         runs.setdefault(parameter.grad.dtype, []).append(parameter.grad)
 
     def reduce(bucket: list) -> None:
-        flat = torch._utils._flatten_dense_tensors(bucket)  # noqa: SLF001
+        flat = torch._utils._flatten_dense_tensors(bucket)
         dist.all_reduce(flat)
         flat.mul_(scale)
-        for grad, part in zip(bucket, torch._utils._unflatten_dense_tensors(flat, bucket), strict=True):  # noqa: SLF001
+        for grad, part in zip(
+            bucket, torch._utils._unflatten_dense_tensors(flat, bucket), strict=True
+        ):
             grad.copy_(part)
 
     for grads in runs.values():
@@ -756,7 +828,7 @@ def _undistributed_model() -> Iterator[None]:
         DDPStrategy.configure_ddp = configure
 
 
-def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:  # noqa: ANN001
+def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:
     """Step the optimizers (or their graph) as one ``global_step``, then the schedulers."""
     from lightning.pytorch.trainer import call
 
@@ -769,7 +841,7 @@ def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:  # 
             )
     else:
         for optimizer in optimizers:
-            for hook in (call._call_callback_hooks, call._call_lightning_module_hook):  # noqa: SLF001
+            for hook in (call._call_callback_hooks, call._call_lightning_module_hook):
                 hook(module.trainer, "on_before_optimizer_step", optimizer)
         optimizer_graph()
     progress = module.trainer.fit_loop.epoch_loop.manual_optimization
@@ -780,8 +852,8 @@ def _update(module, optimizers: list, optimizer_graph, clip: float) -> None:  # 
             if optimizer_graph is None:
                 optimizer.step()
             else:  # Lightning's step counting, without the step
-                optimizer._on_before_step()  # noqa: SLF001
-                optimizer._on_after_step()  # noqa: SLF001
+                optimizer._on_before_step()
+                optimizer._on_after_step()
             # weights_changed(optimizer.optimizer), with the parameter list made once
             bumped = optimizer.__dict__.get("_foldjet_bumped")
             if bumped is None:
@@ -826,10 +898,10 @@ def graph_training_step(
     side = torch.cuda.Stream() if graph else None
     ahead: collections.deque = collections.deque()
 
-    def aside():  # noqa: ANN202
+    def aside():
         return contextlib.nullcontext() if side is None else torch.cuda.stream(side)
 
-    def training_step(self, batch: dict, batch_idx: int) -> dict:  # noqa: ANN001
+    def training_step(self, batch: dict, batch_idx: int) -> dict:
         if batch_idx == -1:  # the validation loss
             return upstream(self, batch, batch_idx)
         world = _world()
@@ -867,7 +939,7 @@ def graph_training_step(
         if not self.__dict__.get("_foldjet_batch_told"):
             self.__dict__["_foldjet_batch_told"] = True
             if self.global_rank == 0:
-                print(  # noqa: T201 - once per run, as upstream's own startup lines
+                print(
                     f"global batch: {examples} examples x {world} GPUs x "
                     f"{accumulation} accumulated = {examples * world * accumulation} "
                     f"examples per update ({exploration_k} candidates each)",
@@ -889,8 +961,8 @@ def graph_training_step(
         loss = scaled * accumulation
         # upstream's callbacks hear of the backward from manual_backward, which the
         # graph does not go through
-        call._call_callback_hooks(self.trainer, "on_before_backward", loss)  # noqa: SLF001
-        call._call_callback_hooks(self.trainer, "on_after_backward")  # noqa: SLF001
+        call._call_callback_hooks(self.trainer, "on_before_backward", loss)
+        call._call_callback_hooks(self.trainer, "on_after_backward")
 
         self.log_losses(bs=examples, losses=losses, log_prefix="train", batch={"t": t})
         for name, value in (("train/loss", loss), ("train_loss", loss)):
@@ -905,7 +977,9 @@ def graph_training_step(
         if boundary:
             if world > 1:
                 _all_reduce_gradients(self)
-            _update(self, optimizers, optimizer_graph, self.cfg_exp.opt.gradient_clip_val)
+            _update(
+                self, optimizers, optimizer_graph, self.cfg_exp.opt.gradient_clip_val
+            )
 
         if side is not None:
             done = torch.cuda.Event()
@@ -920,7 +994,12 @@ def graph_training_step(
 
     Proteina.training_step = training_step
     try:
-        with _cheap_callbacks(), _deferred_logging(), _side_transfer(side, engine=engine), _undistributed_model():
+        with (
+            _cheap_callbacks(),
+            _deferred_logging(),
+            _side_transfer(side, engine=engine),
+            _undistributed_model(),
+        ):
             yield runners
     finally:
         Proteina.training_step = upstream
@@ -962,7 +1041,7 @@ def arguments(
     if recipe is None:
         start = [
             f"experiment={experiment}",
-            f"hf_ckpt_path={rfd4._quoted(weights)}",  # noqa: SLF001
+            f"hf_ckpt_path={rfd4._quoted(weights)}",
             "pretrain_ckpt_path=null",
         ]
     else:
@@ -996,9 +1075,8 @@ def arguments(
         start = [
             f"experiment={experiment}",
             "hf_ckpt_path=null",
-            "pretrain_ckpt_path="
-            + ("null" if init is None else rfd4._quoted(init)),  # noqa: SLF001
-            f"autoencoder_ckpt_path={rfd4._quoted(autoencoder)}",  # noqa: SLF001
+            "pretrain_ckpt_path=" + ("null" if init is None else rfd4._quoted(init)),
+            f"autoencoder_ckpt_path={rfd4._quoted(autoencoder)}",
             # the batch the accumulation was computed from, so an inherited default
             # cannot change it quietly
             f"dataloaders.batch_size={_RECIPE_ROWS}",
@@ -1025,7 +1103,7 @@ def arguments(
     return [
         "rfd4-train",
         *start,
-        f"+out_dir={rfd4._quoted(out)}",  # noqa: SLF001
+        f"+out_dir={rfd4._quoted(out)}",
         *placement,
         "log.log_wandb=false",
         "nn.use_torch_compile=false",

@@ -178,7 +178,7 @@ class _Tiles(torch.nn.Module):
     def backend(self) -> str:
         return self._backend
 
-    def forward(  # noqa: ANN202
+    def forward(
         self,
         single: torch.Tensor,
         cond: torch.Tensor,
@@ -439,9 +439,11 @@ def test_one_noise_row_is_upstreams_single_for_the_samples_of_a_step(monkeypatch
             assert torch.equal(pair, their_pair)
             full, _ = hoisted(t_hat_noise_level=level, **kwargs)
             assert torch.equal(full, theirs), "outside the sampler: every sample row"
-            with config.scoped_config({"design.pxdesign.one_noise": False}):
-                with pxdesign._same_noise_level():
-                    off, _ = hoisted(t_hat_noise_level=level, **kwargs)
+            with (
+                config.scoped_config({"design.pxdesign.one_noise": False}),
+                pxdesign._same_noise_level(),
+            ):
+                off, _ = hoisted(t_hat_noise_level=level, **kwargs)
             assert torch.equal(off, theirs), "the switch off: every sample row"
 
 
@@ -544,10 +546,13 @@ def test_the_encoders_trunk_terms_are_built_once_a_call(monkeypatch):
         )
 
     trunk, r_ls = _encoder_inputs(73), noisy(4)
-    with torch.no_grad(), pxdesign.connect(
-        model,
-        backend="pytorch",
-        parts=["encoder_atom", "decoder_atom", "encoder_pair"],
+    with (
+        torch.no_grad(),
+        pxdesign.connect(
+            model,
+            backend="pytorch",
+            parts=["encoder_atom", "decoder_atom", "encoder_pair"],
+        ),
     ):
         theirs = whole(trunk, r_ls)
         assert built == 4
@@ -575,7 +580,9 @@ def test_a_replayed_step_is_the_eager_step(monkeypatch):
     arithmetic on the eager call's data -- and a new trunk has to re-capture rather
     than replay a graph that points at the old one.
     """
-    monkeypatch.setattr(pxdesign.core, "config_reuse", lambda: False)  # with the reuse on a new trunk is refilled (tests/design/test_pxdesign_graph_reuse.py)
+    monkeypatch.setattr(
+        pxdesign.core, "config_reuse", lambda: False
+    )  # with the reuse on a new trunk is refilled (tests/design/test_pxdesign_graph_reuse.py)
 
     class Step(torch.nn.Module):
         """A stand-in with the diffusion module's signature and no randomness."""
@@ -585,7 +592,7 @@ def test_a_replayed_step_is_the_eager_step(monkeypatch):
             self.project = torch.nn.Linear(3, 3)
             self.calls = 0
 
-        def forward(  # noqa: PLR0917
+        def forward(
             self,
             x_noisy: torch.Tensor,
             t_hat_noise_level: torch.Tensor,
@@ -593,9 +600,9 @@ def test_a_replayed_step_is_the_eager_step(monkeypatch):
             s_inputs: torch.Tensor,
             s_trunk: torch.Tensor,
             z_trunk: torch.Tensor,
-            inplace_safe: bool = False,  # noqa: FBT001, FBT002 -- upstream's own
+            inplace_safe: bool = False,
             chunk_size: int | None = None,
-            use_conditioning: bool = True,  # noqa: FBT001, FBT002 -- upstream's own
+            use_conditioning: bool = True,
         ) -> torch.Tensor:
             del input_feature_dict, inplace_safe, chunk_size, use_conditioning
             self.calls += 1
@@ -743,12 +750,14 @@ def test_only_the_parts_asked_for_are_moved():
     model = Model()
     with pxdesign.connect(model, backend="pytorch", parts=["token"]) as moved:
         assert moved == {"token": BLOCKS}
-    with pytest.raises(ValueError, match="no part"), pxdesign.connect(
-        model, backend="pytorch", parts=["trunk"]
+    with (
+        pytest.raises(ValueError, match="no part"),
+        pxdesign.connect(model, backend="pytorch", parts=["trunk"]),
     ):
         pass
-    with pytest.raises(ValueError, match="encoder_pair part needs"), pxdesign.connect(
-        model, backend="pytorch", parts=["encoder_pair"]
+    with (
+        pytest.raises(ValueError, match="encoder_pair part needs"),
+        pxdesign.connect(model, backend="pytorch", parts=["encoder_pair"]),
     ):
         pass
 
@@ -761,7 +770,6 @@ def test_the_trunk_is_narrowed_to_one_sample_only_when_it_is_broadcast():
     assert pxdesign._one_sample(None, "z") is None
     with pytest.raises(ValueError, match="not one broadcast over the samples"):
         pxdesign._one_sample(shared.contiguous(), "z")
-
 
 
 def test_ccd_by_the_block_is_the_parsed_files_answers(tmp_path, monkeypatch):
@@ -811,13 +819,16 @@ def test_ccd_by_the_block_is_the_parsed_files_answers(tmp_path, monkeypatch):
     assert len(list((tmp_path / "home" / "ccd").glob("block_index.*.npz"))) == 1
 
 
-def _toy_denoiser(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN202
-    return 0.9 * x_noisy + 0.01 * t_hat_noise_level[..., None, None] * torch.tanh(x_noisy)
+def _toy_denoiser(x_noisy, t_hat_noise_level, **_kwargs):
+    return 0.9 * x_noisy + 0.01 * t_hat_noise_level[..., None, None] * torch.tanh(
+        x_noisy
+    )
 
 
-def _sampled(sampler, seed: int, sync_debug: str = "default", n_sample: int = 25, chunk: int = 10):  # noqa: ANN001, ANN202, PLR0913
-    import numpy as np  # noqa: PLC0415
-    from protenix.model.generator import InferenceNoiseScheduler  # noqa: PLC0415
+def _sampled(
+    sampler, seed: int, sync_debug: str = "default", n_sample: int = 25, chunk: int = 10
+):
+    from protenix.model.generator import InferenceNoiseScheduler
 
     pxdesign._RUN["seed"] = seed  # what the runner's seed_everything records
     schedule = InferenceNoiseScheduler()(N_step=24, device=torch.device("cuda"))
@@ -831,7 +842,7 @@ def _sampled(sampler, seed: int, sync_debug: str = "default", n_sample: int = 25
         torch.cuda.set_sync_debug_mode("default")
 
 
-def _run(sampler, schedule, features, single, n_sample=25, chunk=10):  # noqa: ANN001, ANN202, PLR0913
+def _run(sampler, schedule, features, single, n_sample=25, chunk=10):
     return sampler(
         denoise_net=_toy_denoiser,
         input_feature_dict=features,
@@ -845,9 +856,9 @@ def _run(sampler, schedule, features, single, n_sample=25, chunk=10):  # noqa: A
     )
 
 
-def _waits(sampler) -> int:  # noqa: ANN001
+def _waits(sampler) -> int:
     """How many times ``sampler`` stops for the card (torch's sync debug mode, counted)."""
-    import warnings  # noqa: PLC0415
+    import warnings
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -888,7 +899,9 @@ def test_rotation_from_quaternion_is_a_rotation():
     r = pxdesign.rotation_from_quaternion(q)
     eye = torch.eye(3, dtype=torch.float64).expand(64, 3, 3)
     assert torch.allclose(r @ r.transpose(-1, -2), eye, atol=1e-12)
-    assert torch.allclose(torch.linalg.det(r), torch.ones(64, dtype=torch.float64), atol=1e-12)
+    assert torch.allclose(
+        torch.linalg.det(r), torch.ones(64, dtype=torch.float64), atol=1e-12
+    )
     identity = pxdesign.rotation_from_quaternion(torch.tensor([[2.0, 0, 0, 0]]))
     assert torch.allclose(identity[0], torch.eye(3))
 
@@ -897,31 +910,45 @@ def test_augmentation_centres_rotates_and_translates_each_row_by_its_own_draws()
     x = torch.randn(3, 11, 3)
     draws = torch.randn(3, 7 + 33)
     rotation = pxdesign.rotation_from_quaternion(draws[:, :4])
-    out = pxdesign._augmented(x, rotation, draws[:, 4:7])  # noqa: SLF001
+    out = pxdesign._augmented(x, rotation, draws[:, 4:7])
     centred = x - x.mean(dim=-2, keepdim=True)
     # a rigid map: pairwise distances of the centred coordinates are kept
-    assert torch.allclose(torch.cdist(out, out), torch.cdist(centred, centred), atol=1e-5)
+    assert torch.allclose(
+        torch.cdist(out, out), torch.cdist(centred, centred), atol=1e-5
+    )
     assert torch.allclose(out.mean(dim=-2), draws[:, 4:7], atol=1e-5)
-    assert torch.equal(pxdesign._augmented(x[1:2], rotation[1:2], draws[1:2, 4:7]), out[1:2])  # noqa: SLF001
+    assert torch.equal(
+        pxdesign._augmented(x[1:2], rotation[1:2], draws[1:2, 4:7]), out[1:2]
+    )
 
 
-def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkeypatch):  # noqa: ANN001
+def test_a_denoiser_that_rounds_by_batch_size_still_gives_the_same_sample(monkeypatch):
     """Every call has the chunk's width, so the rounding of a row does not depend on N."""
     released = pytest.importorskip("pxdesign.model.pxdesign")
 
-    def by_size(x_noisy, t_hat_noise_level, **_kwargs):  # noqa: ANN001, ANN202
-        return _toy_denoiser(x_noisy, t_hat_noise_level) * (1 + 1e-3 * x_noisy.shape[-3])
+    def by_size(x_noisy, t_hat_noise_level, **_kwargs):
+        return _toy_denoiser(x_noisy, t_hat_noise_level) * (
+            1 + 1e-3 * x_noisy.shape[-3]
+        )
 
-    def sampled(n_sample: int, chunk: int = 4):  # noqa: ANN202
-        pxdesign._RUN["seed"] = 9  # noqa: SLF001
-        from protenix.model.generator import InferenceNoiseScheduler  # noqa: PLC0415
+    def sampled(n_sample: int, chunk: int = 4):
+        pxdesign._RUN["seed"] = 9
+        from protenix.model.generator import InferenceNoiseScheduler
 
         schedule = InferenceNoiseScheduler()(N_step=8, device=torch.device("cuda"))
         single = torch.zeros(1, 4, device="cuda")
-        features = {"atom_to_token_idx": torch.zeros(5, dtype=torch.long, device="cuda")}
+        features = {
+            "atom_to_token_idx": torch.zeros(5, dtype=torch.long, device="cuda")
+        }
         return released.sample_diffusion(
-            denoise_net=by_size, input_feature_dict=features, s_inputs=single, s_trunk=single,
-            z_trunk=single, noise_schedule=schedule, N_sample=n_sample, diffusion_chunk_size=chunk,
+            denoise_net=by_size,
+            input_feature_dict=features,
+            s_inputs=single,
+            s_trunk=single,
+            z_trunk=single,
+            noise_schedule=schedule,
+            N_sample=n_sample,
+            diffusion_chunk_size=chunk,
             step_scale_eta={"type": "const", "min": 2.5, "max": 2.5},
         )
 
@@ -939,36 +966,67 @@ class _GraphedToy:
 
     def __init__(self) -> None:
         class Toy(torch.nn.Module):
-            def forward(self, x_noisy, t_hat_noise_level, input_feature_dict, s_inputs, s_trunk, z_trunk, inplace_safe=False, chunk_size=None, use_conditioning=True):  # noqa: ANN001, ANN202, ARG002, PLR0913, PLR0917
+            def forward(
+                self,
+                x_noisy,
+                t_hat_noise_level,
+                input_feature_dict,
+                s_inputs,
+                s_trunk,
+                z_trunk,
+                inplace_safe=False,
+                chunk_size=None,
+                use_conditioning=True,
+            ):
                 return _toy_denoiser(x_noisy, t_hat_noise_level) + 1e-3 * s_trunk.sum()
 
         self.module = Toy().cuda().eval()
-        self.forward = pxdesign._graphed_step(self.module)  # noqa: SLF001
+        self.forward = pxdesign._graphed_step(self.module)
 
-    def __call__(self, **kwargs):  # noqa: ANN003, ANN204
+    def __call__(self, **kwargs):
         return self.forward(**kwargs)
 
 
 def test_the_fused_step_is_the_eager_loops_step_bit_for_bit():
     """Augmentation, noise and the Euler update held in the step graph give the loop's own sample, across the draw blocks, chunks and a second call."""
     released = pytest.importorskip("pxdesign.model.pxdesign")
-    def run(fused: bool, den, n_sample: int = 14):  # noqa: ANN001, ANN202
-        pxdesign._RUN["seed"] = 7  # noqa: SLF001
+
+    def run(fused: bool, den, n_sample: int = 14):
+        pxdesign._RUN["seed"] = 7
         # 39 steps (two full draw blocks and a partial one) from 160 down through the noise-adding branch (above 1.0) to 0
-        schedule = torch.cat((torch.logspace(2.2, -0.5, 39, device="cuda"), torch.zeros(1, device="cuda")))
+        schedule = torch.cat(
+            (
+                torch.logspace(2.2, -0.5, 39, device="cuda"),
+                torch.zeros(1, device="cuda"),
+            )
+        )
         single = torch.linspace(-1, 1, 4, device="cuda")[None]
-        features = {"atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")}
-        with config.scoped_config({"design.pxdesign.fused_step": fused}), torch.no_grad():
+        features = {
+            "atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")
+        }
+        with (
+            config.scoped_config({"design.pxdesign.fused_step": fused}),
+            torch.no_grad(),
+        ):
             return released.sample_diffusion(
-                denoise_net=den, input_feature_dict=features, s_inputs=single, s_trunk=single, z_trunk=single, noise_schedule=schedule,
-                N_sample=n_sample, diffusion_chunk_size=10, step_scale_eta={"type": "linear", "min": 1.0, "max": 2.5},
+                denoise_net=den,
+                input_feature_dict=features,
+                s_inputs=single,
+                s_trunk=single,
+                z_trunk=single,
+                noise_schedule=schedule,
+                N_sample=n_sample,
+                diffusion_chunk_size=10,
+                step_scale_eta={"type": "linear", "min": 1.0, "max": 2.5},
             )
 
     with pxdesign.unblocked_sampler():
         eager = run(False, _GraphedToy())
         den = _GraphedToy()
         fused = run(True, den)
-        assert den.forward.engine_runner.program is not None, den.forward.engine_runner.off
+        assert den.forward.engine_runner.program is not None, (
+            den.forward.engine_runner.off
+        )
         again = run(True, den)  # the same graph, written with a new call's inputs
         assert den.forward.engine_runner.captured == 1
         assert torch.equal(eager, fused)
@@ -981,15 +1039,29 @@ def test_the_two_chunks_of_a_seed_in_one_graph_are_the_single_chunks_bit_for_bit
     second call; an odd number of chunks runs unpaired."""
     released = pytest.importorskip("pxdesign.model.pxdesign")
 
-    def run(options: dict, den, n_sample: int):  # noqa: ANN001, ANN202
-        pxdesign._RUN["seed"] = 7  # noqa: SLF001
-        schedule = torch.cat((torch.logspace(2.2, -0.5, 39, device="cuda"), torch.zeros(1, device="cuda")))
+    def run(options: dict, den, n_sample: int):
+        pxdesign._RUN["seed"] = 7
+        schedule = torch.cat(
+            (
+                torch.logspace(2.2, -0.5, 39, device="cuda"),
+                torch.zeros(1, device="cuda"),
+            )
+        )
         single = torch.linspace(-1, 1, 4, device="cuda")[None]
-        features = {"atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")}
+        features = {
+            "atom_to_token_idx": torch.zeros(37, dtype=torch.long, device="cuda")
+        }
         with config.scoped_config(options), torch.no_grad():
             return released.sample_diffusion(
-                denoise_net=den, input_feature_dict=features, s_inputs=single, s_trunk=single, z_trunk=single, noise_schedule=schedule,
-                N_sample=n_sample, diffusion_chunk_size=10, step_scale_eta={"type": "linear", "min": 1.0, "max": 2.5},
+                denoise_net=den,
+                input_feature_dict=features,
+                s_inputs=single,
+                s_trunk=single,
+                z_trunk=single,
+                noise_schedule=schedule,
+                N_sample=n_sample,
+                diffusion_chunk_size=10,
+                step_scale_eta={"type": "linear", "min": 1.0, "max": 2.5},
             )
 
     with pxdesign.unblocked_sampler():

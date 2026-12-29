@@ -9,7 +9,6 @@ Every padded shape gets one CUDA graph of forward + backward; the optimizer step
 outside it. ``--compile`` turns on ``torch.compile`` (off by default: it retraces every
 padded shape, which the precapture would pay at start-up for 8 of the 32 shapes only).
 """
-# ruff: noqa: T201 - progress lines of a long command
 
 from __future__ import annotations
 
@@ -395,7 +394,7 @@ class MPNNTrainer(loop.Trainer):
             prefetch=8,
         )
 
-    def precapture(self, first: dict | None) -> None:  # noqa: ARG002
+    def precapture(self, first: dict | None) -> None:
         """Capture the graphs before the first step."""
         if self.config.graph and self.config.precapture:
             began = time.time()

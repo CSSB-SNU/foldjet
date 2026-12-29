@@ -35,7 +35,7 @@ def rodrigues(omega: Tensor) -> Tensor:
     c = torch.cos(theta)[..., None]
     R = I + s * K + (1 - c) * (K @ K)
     # For very small angles, use 1st order approx
-    small = (theta.squeeze(-1) < 1e-4)[..., None, None]  # noqa: PLR2004 - small angle
+    small = (theta.squeeze(-1) < 1e-4)[..., None, None]
     R_small = I + hat_so3(omega)
     return torch.where(small, R_small, R)
 
@@ -61,7 +61,7 @@ def exp_se3(omega: Tensor, v: Tensor) -> tuple[Tensor, Tensor]:
 
 def apply_rt(R: Tensor, T: Tensor, pts: Tensor) -> Tensor:
     """Apply (R,T) to points. R:(B,3,3) or (3,3), T:(B,3) or (3,), pts:(...,3)."""
-    if R.dim() == 2:  # noqa: PLR2004 - a single (3, 3) rotation
+    if R.dim() == 2:
         return pts @ R.mT + T
     # batch over first dim of pts assumed to match R,T or be broadcastable
     return (pts @ R.transpose(-1, -2)) + T.unsqueeze(-2)
@@ -72,7 +72,7 @@ def apply_chain_rt(
     R: Tensor,
     T: Tensor,
     atom_to_combine: Tensor | Mapping[object, tuple[int, int]],
-    inverse: bool = False,  # noqa: FBT001, FBT002 - public signature
+    inverse: bool = False,
 ) -> Tensor:
     """Apply chain-specific RT.
 
@@ -129,7 +129,7 @@ def log_so3(R: Tensor) -> Tensor:
     cos_theta = ((tr - 1) / 2).clamp(-1.0, 1.0)
     theta = torch.acos(cos_theta)
     # For small angles, use approximation
-    small = theta < 1e-4  # noqa: PLR2004 - small angle
+    small = theta < 1e-4
     if small.any():
         # skew = (R - R^T)/2, vee(skew) is approx omega
         skew = 0.5 * (R - R.transpose(-1, -2))

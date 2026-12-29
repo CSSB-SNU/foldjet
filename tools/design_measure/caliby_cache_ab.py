@@ -1,10 +1,10 @@
-# ruff: noqa: E501, T201
 """caliby_cache_ab.py STRUCTURE [--q 1 2 8 32] [--calls 6] [--reps 7] [--ckpt CKPT]: Caliby graph reuse across calls, same process, alternating.
 
 A session of ``--calls`` consecutive ``generate`` calls on one structure (different seeds, so different samples, the same shape) under three policies:
 ``eager`` (graph=False), ``capture`` (a graph captured by every call, the former behaviour: ``GRAPH_CACHE`` off, every Q) and ``cache`` (kept graphs: the
 first call of a shape captures, later calls bind their model into the kept block). Reps alternate the policies; the cache policy's cache is cleared before
 rep 0 only, so rep 0 is its cold session and reps 2+ the warm ones (a long design run). Also checks that cache == capture == eager draw the same sequences."""
+
 import argparse
 import statistics
 import time
@@ -22,9 +22,18 @@ p.add_argument("--reps", type=int, default=7)
 p.add_argument("--ckpt", default=None)
 a = p.parse_args()
 structure = read_structure(a.structure)
-model = generate.load_model(a.ckpt, device="cuda", precision="fp32", random_seed=0) if a.ckpt is None else generate.load_model(a.ckpt, device="cuda", precision="fp32")
-generate.graph_limit = lambda device: 10**9  # the policies are forced by the flags below, not by the limit
-print(f"{a.structure}: {len(structure.sequence)} residues, {torch.cuda.get_device_name()}", flush=True)
+model = (
+    generate.load_model(a.ckpt, device="cuda", precision="fp32", random_seed=0)
+    if a.ckpt is None
+    else generate.load_model(a.ckpt, device="cuda", precision="fp32")
+)
+generate.graph_limit = lambda device: (
+    10**9
+)  # the policies are forced by the flags below, not by the limit
+print(
+    f"{a.structure}: {len(structure.sequence)} residues, {torch.cuda.get_device_name()}",
+    flush=True,
+)
 
 
 def session(q: int, policy: str) -> tuple[float, list[str]]:
@@ -33,7 +42,12 @@ def session(q: int, policy: str) -> tuple[float, list[str]]:
     t0 = time.perf_counter()
     seqs = []
     for c in range(a.calls):
-        seqs += [d.sequence for d in generate.generate(model, structure, sequences=q, seed=c, graph=policy != "eager")]
+        seqs += [
+            d.sequence
+            for d in generate.generate(
+                model, structure, sequences=q, seed=c, graph=policy != "eager"
+            )
+        ]
     torch.cuda.synchronize()
     return time.perf_counter() - t0, seqs
 

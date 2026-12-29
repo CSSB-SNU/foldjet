@@ -118,7 +118,7 @@ def mol(code: str, ccd) -> Any:
     return built
 
 
-def embed(mol, res_name, seed, max_iterations):  # noqa: ARG001 - res_name kept for the call signature
+def embed(mol, res_name, seed, max_iterations):
     """The conformer before augmentation: float32 [n_atoms, 3] in the mol atom order, or None if RDKit fails."""
     from foldjet.data.featurise import ref
 

@@ -23,8 +23,8 @@ from foldjet.design.connector import af2_extent as _fine_bucket
 from . import features as _features
 from ._openfold.model import primitives as _primitives
 from ._openfold.model.model import AlphaFold
-from ._openfold.utils.loss import compute_tm as _compute_tm
 from ._openfold.utils.import_weights import import_jax_weights_
+from ._openfold.utils.loss import compute_tm as _compute_tm
 from .config import MODEL_NAMES, design_config
 
 if TYPE_CHECKING:
@@ -33,7 +33,13 @@ if TYPE_CHECKING:
 
     import ml_collections
 
-__all__ = ["AF2FlatBank", "AF2Multimer", "AF2Output", "AF2ParamBank", "read_released_arrays"]
+__all__ = [
+    "AF2FlatBank",
+    "AF2Multimer",
+    "AF2Output",
+    "AF2ParamBank",
+    "read_released_arrays",
+]
 
 
 @dataclasses.dataclass
@@ -192,12 +198,16 @@ class AF2Multimer(nn.Module):
             name = model_name or self.model_name
             # the released parameters are the user's own copy and carry their own licence:
             # printed once per process, from the one registry (foldjet.design.terms)
-            from foldjet.design import terms  # noqa: PLC0415
+            from foldjet.design import terms
 
             terms.require("af2", accepted=True, weights=Path(source).parent, once=True)
-            if hasattr(arrays, "result"):  # a Future of the read: waited for here, after the build
+            if hasattr(
+                arrays, "result"
+            ):  # a Future of the read: waited for here, after the build
                 arrays = arrays.result()
-            import_jax_weights_(self.af, arrays if arrays is not None else str(source), version=name)
+            import_jax_weights_(
+                self.af, arrays if arrays is not None else str(source), version=name
+            )
             self.model_name = name
         else:
             self.af.load_state_dict(dict(source))
@@ -218,7 +228,9 @@ class AF2Multimer(nn.Module):
         for block in self.af.extra_msa_stack.blocks:
             block.ckpt = blocks_per_ckpt is not None
 
-    def dropout_scope(self, enabled: bool = True) -> contextlib.AbstractContextManager[None]:
+    def dropout_scope(
+        self, enabled: bool = True
+    ) -> contextlib.AbstractContextManager[None]:
         """Keep dropout on (or off) across a forward *and* its backward.
 
         With activation checkpointing the backward recomputes the blocks after
@@ -333,11 +345,15 @@ class AF2Multimer(nn.Module):
             outputs.update(self.af.aux_heads(outputs))
         result = _collect(outputs, batch)
         if padded > length:
-            result = _unpad(result, length, batch["asym_id"][0], self.af.aux_heads.config.tm)
+            result = _unpad(
+                result, length, batch["asym_id"][0], self.af.aux_heads.config.tm
+            )
         return result
 
 
-def _unpad(out: AF2Output, length: int, asym_id: torch.Tensor, tm: Mapping[str, Any]) -> AF2Output:
+def _unpad(
+    out: AF2Output, length: int, asym_id: torch.Tensor, tm: Mapping[str, Any]
+) -> AF2Output:
     """Cut a padded prediction back to the complex's own residues.
 
     The per-residue and per-pair fields are sliced; ``ptm`` and ``iptm`` are taken from
@@ -402,7 +418,9 @@ class AF2FlatBank:
     ) -> None:
         """Flatten the module's storage and hold every set in that layout."""
         self.model = model
-        self.names = list(names) if names is not None else [model.model_name] * len(sets)
+        self.names = (
+            list(names) if names is not None else [model.model_name] * len(sets)
+        )
         entries = [(k, v) for k, v in model.af.named_parameters()]
         entries += [
             (k, v) for k, v in model.af.named_buffers() if v.is_floating_point()
@@ -510,7 +528,7 @@ def _released_weights_follow() -> Iterator[None]:
     # a 13.9 s start-up), which the released parameters overwrite just the same
     initialisers = {name: getattr(nn.init, name) for name in _DEFAULT_DRAWS}
     for name in initialisers:
-        setattr(nn.init, name, lambda tensor, *args, **kwargs: tensor)  # noqa: ARG005
+        setattr(nn.init, name, lambda tensor, *args, **kwargs: tensor)
     try:
         yield
     finally:

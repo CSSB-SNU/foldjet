@@ -22,7 +22,7 @@ The recipe (loss weights, Adam, clip, EMA, recycles, augmentations) is
 :class:`foldjet.train.config.TrainConfig`; read the lr warning there.
 """
 
-# ruff: noqa: INP001, T201 - standalone script, print logging
+# ruff: noqa: INP001 - standalone script, print logging
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def smoke_batches(pred: Any, target: str) -> Iterator[TrainBatch]:
 def split_sizes(
     model: torch.nn.Module,
     example: TrainBatch,
-    cfg: TrainConfig,  # noqa: ARG001 - kept for the call signature
+    cfg: TrainConfig,
 ) -> dict:
     """Bytes a 2-GPU split of the step would move (the mini-rollout on a second GPU).
 
@@ -95,7 +95,7 @@ def split_sizes(
         for k, v in example.features.items()
     }
     with torch.no_grad(), activation_autocast(model):
-        batch_data = model._prepare_batch(features)  # noqa: SLF001 - the model's own batch preparation
+        batch_data = model._prepare_batch(features)
         emb = step.run_trunk_train(model, batch_data, 1)
     head = model.diffusion_head
     res, atoms, _ = example.atom_positions.shape
@@ -175,7 +175,7 @@ def kernel_table(
 
     Engine kernels versus plain aten GEMMs / elementwise (= the pytorch path).
     """
-    from torch.profiler import (  # noqa: PLC0415 - only the --smoke kernel table profiles
+    from torch.profiler import (
         ProfilerActivity,
         profile,
     )
@@ -218,7 +218,7 @@ def load_summary(model: torch.nn.Module, backend: str) -> dict:
     return {"backend": backend, "plan": plan, "modules_not_on_requested_backend": off}
 
 
-def main() -> None:  # noqa: C901, PLR0912, PLR0915 - one linear training driver
+def main() -> None:
     """Parse the flags, load the model and run the phase-0 checks and the training."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke", action="store_true")
@@ -572,7 +572,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915 - one linear training driver
         ("recycles_max", args.recycles),
     ):
         if value is not None:
-            changes[key] = value  # noqa: PERF403 - kept as the loop over the flag table
+            changes[key] = value
     if args.no_confidence:
         changes["confidence"] = False
     cfg = replace(cfg, **changes)
@@ -616,7 +616,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915 - one linear training driver
         if world.world_size == 1
         else torch.device("cuda", torch.cuda.current_device()),
     )
-    model = pred._network  # noqa: SLF001 - the predictor's network is the model trained
+    model = pred._network
     device = pred.device
     say(
         "LOAD_REPORT",
@@ -840,7 +840,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915 - one linear training driver
     # the SUM over ranks of the scaled gradients is the mean over accum x world micro
     # steps
     micro_scale = 1.0 / (accum * world.world_size)
-    from foldjet.modules.engine.serving import (  # noqa: PLC0415 - imported after the model load, as before
+    from foldjet.modules.engine.serving import (
         report_observations,
         reset_observations,
     )
@@ -915,7 +915,7 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915 - one linear training driver
                 )
             for k, v in out.items():
                 totals[k] += v / accum
-            if it == 0 and micro < 2:  # noqa: PLR2004 - the first two micro steps
+            if it == 0 and micro < 2:
                 for line in bench.format_table(
                     bench.engine_table(report_observations(model)),
                     f"ENGINE_AFTER_MICRO{micro + 1}",
@@ -1135,9 +1135,9 @@ def main() -> None:  # noqa: C901, PLR0912, PLR0915 - one linear training driver
         flush=True,
     )
     if args.bench:
-        import importlib.metadata  # noqa: PLC0415 - only --bench reports the engine
+        import importlib.metadata
 
-        import foldjet_engine  # noqa: PLC0415 - only --bench reports the engine
+        import foldjet_engine
 
         engine_version = importlib.metadata.version("foldjet-engine")
 

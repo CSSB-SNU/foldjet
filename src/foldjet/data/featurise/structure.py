@@ -306,7 +306,7 @@ class Structure:
         """Return the mmCIF text of this structure."""
         return cif.write(self.to_mmcif_dict(coords_decimal_places))
 
-    def _sequence_tables(self, out: dict[str, list[str]]) -> None:  # noqa: C901 - 4 tables
+    def _sequence_tables(self, out: dict[str, list[str]]) -> None:
         present = set(self.atom_res.tolist())
         by_entity: dict[str, list[int]] = {}
         poly_seq_written: set[str] = set()

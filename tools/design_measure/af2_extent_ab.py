@@ -1,4 +1,3 @@
-# ruff: noqa: E501, T201, BLE001
 """af2_extent_ab.py <foldjet design hallucinate colabdesign|bindcraft|bindcraft2 ... args>: same-process alternating A/B of the AF2 design step at
 different row extents (``--length-bucket`` arms) and engine route flags, CUDA graph replay only.
 
@@ -30,7 +29,11 @@ def _flags(flags):
     from foldjet_engine.kernels.integrations import trimul_h100 as tm
     from foldjet_engine.kernels.triangle_attention.cuda import h100_up64 as up
 
-    saved = (up.FINE if ("fine" in flags or "nofine" in flags) else None, up.AF2_FUSED_128, tm.ROWPAD_AF2)
+    saved = (
+        up.FINE if ("fine" in flags or "nofine" in flags) else None,
+        up.AF2_FUSED_128,
+        tm.ROWPAD_AF2,
+    )
     sw = {}
     if "fine" in flags:
         up.FINE = 1
@@ -53,7 +56,9 @@ def _restore(saved):
     from foldjet_engine.kernels.integrations import trimul_h100 as tm
     from foldjet_engine.kernels.triangle_attention.cuda import h100_up64 as up
 
-    if saved[0] is not None:  # only an arm that set FINE itself puts it back: the connector (entered by the FIRST capture, held to the end of the run) owns it otherwise
+    if (
+        saved[0] is not None
+    ):  # only an arm that set FINE itself puts it back: the connector (entered by the FIRST capture, held to the end of the run) owns it otherwise
         up.FINE = saved[0]
     up.AF2_FUSED_128, tm.ROWPAD_AF2 = saved[1], saved[2]
 
@@ -78,18 +83,33 @@ def prof_table(self, stage, values, key, graphs, names, padded_of):
         d = collections.defaultdict(float)
         cnt = collections.defaultdict(float)
         for ev in pr.key_averages():
-            t = getattr(ev, "self_device_time_total", 0) or getattr(ev, "self_cuda_time_total", 0)
+            t = getattr(ev, "self_device_time_total", 0) or getattr(
+                ev, "self_cuda_time_total", 0
+            )
             if t and ev.count:
                 k = re.sub(r"\(.*|<.*", "", ev.key)[:80]
                 d[k] += t / 3e3
                 cnt[k] += ev.count / 3
         per[name] = (d, cnt)
-    keys = sorted({k for d, _ in per.values() for k in d}, key=lambda k: -max(d.get(k, 0) for d, _ in per.values()))
+    keys = sorted(
+        {k for d, _ in per.values() for k in d},
+        key=lambda k: -max(d.get(k, 0) for d, _ in per.values()),
+    )
     print("PROFHDR " + " ".join(f"{n}({padded_of[n]})" for n in names), flush=True)
     for n in names:
-        print(f"PROFTOT {n} {sum(per[n][0].values()):.2f} ms kernel time/step", flush=True)
+        print(
+            f"PROFTOT {n} {sum(per[n][0].values()):.2f} ms kernel time/step", flush=True
+        )
     for k in keys[: int(os.environ.get("AF2_PROF_N", "45"))]:
-        print("PROFROW " + " ".join(f"{per[n][0].get(k, 0):7.2f}({per[n][1].get(k, 0):4.0f})" for n in names) + "  " + k, flush=True)
+        print(
+            "PROFROW "
+            + " ".join(
+                f"{per[n][0].get(k, 0):7.2f}({per[n][1].get(k, 0):4.0f})" for n in names
+            )
+            + "  "
+            + k,
+            flush=True,
+        )
 
 
 _ORIG = {}
@@ -101,7 +121,12 @@ def _count_routes():
     from foldjet_engine.kernels.integrations import trimul_h100 as tm
 
     counts = collections.Counter()
-    for fn in ("af2_update_rowpadded", "af2_update_padded", "af2_update", "af2_update_inference"):
+    for fn in (
+        "af2_update_rowpadded",
+        "af2_update_padded",
+        "af2_update",
+        "af2_update_inference",
+    ):
         _ORIG[fn] = getattr(tm, fn)
 
         def wrap(*a, _f=_ORIG[fn], _n=fn, **k):
@@ -129,13 +154,19 @@ def capture(self, stage, values, **kw):
         arms[name] = (int(bucket), flags)
     key = None
     graphs, padded_of = {}, {}
-    real = int(self.feats["seq_mask"].shape[-1]) if hasattr(self, "feats") and "seq_mask" in self.feats else 0
+    real = (
+        int(self.feats["seq_mask"].shape[-1])
+        if hasattr(self, "feats") and "seq_mask" in self.feats
+        else 0
+    )
     for name, (bucket, flags) in arms.items():
         self.model.length_bucket = bucket
         saved, ctx = _flags(flags)
         conn = importlib.import_module("foldjet.design.connector")
         tight0 = conn.tight_extent_on
-        if "notight" in flags:  # the legacy arm: design.tight_extent off (the 64 bucket as before)
+        if (
+            "notight" in flags
+        ):  # the legacy arm: design.tight_extent off (the 64 bucket as before)
             conn.tight_extent_on = lambda: False
         eff = conn.af2_extent(bucket) if bucket > 1 else bucket
         padded = -(-real // eff) * eff if eff > 1 and real else real
@@ -170,7 +201,10 @@ def capture(self, stage, values, **kw):
             for _ in range(5):
                 self.gradient_step(stage, values)
             torch.cuda.synchronize()
-            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            a, b = (
+                torch.cuda.Event(enable_timing=True),
+                torch.cuda.Event(enable_timing=True),
+            )
             a.record()
             for _ in range(n):
                 self.gradient_step(stage, values)
@@ -181,7 +215,10 @@ def capture(self, stage, values, **kw):
     for name, runs in res.items():
         t = sorted(runs[2:])
         med[name] = t[len(t) // 2]
-        print(f"ABSTEP {name} real {real} padded {padded_of[name]} median {med[name]:.3f} ms spread {t[0]:.3f}-{t[-1]:.3f} ({100 * (t[-1] - t[0]) / t[0]:.1f} %)", flush=True)
+        print(
+            f"ABSTEP {name} real {real} padded {padded_of[name]} median {med[name]:.3f} ms spread {t[0]:.3f}-{t[-1]:.3f} ({100 * (t[-1] - t[0]) / t[0]:.1f} %)",
+            flush=True,
+        )
     if os.environ.get("AF2_PROF"):
         prof_table(self, stage, values, key, graphs, names, padded_of)
     base = names[0]

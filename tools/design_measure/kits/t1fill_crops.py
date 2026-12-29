@@ -16,7 +16,7 @@ def residues(lines: list[str], chain: str) -> list[list[str]]:
     for ln in lines:
         if not ln.startswith("ATOM") or ln[21] != chain:
             continue
-        k = (ln[22:27])
+        k = ln[22:27]
         if k != key:
             out.append([])
             key = k
@@ -34,7 +34,9 @@ def main() -> int:
         keep = a[:length] + ([] if length <= len(a) else b[: length - len(a)])
         body = [ln for r in keep for ln in r]
         (outdir / f"5YH2_L{length}.pdb").write_text("\n".join([*body, "END"]) + "\n")
-        print(f"L={length}: chain A {min(length, len(a))} + chain B {max(0, length - len(a))} residues, {len(body)} atoms")
+        print(
+            f"L={length}: chain A {min(length, len(a))} + chain B {max(0, length - len(a))} residues, {len(body)} atoms"
+        )
     return 0
 
 

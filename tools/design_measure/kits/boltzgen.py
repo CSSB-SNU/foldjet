@@ -1,4 +1,3 @@
-# ruff: noqa: T201, S603, PLR0913
 """BoltzGen: Anthropic kit (off/exact/fast/big) vs FoldJet, same spec, same `boltzgen run` options.
 
 Run inside ONE sbatch H100 job (see docs/guides/DESIGN-KITS.md); stdlib only, started with any python:
@@ -19,13 +18,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import common as C  # noqa: E402
+import common as C
 
 HOME = Path.home()
 KITENV = HOME / "kitenv"
 W = KITENV / "boltzgen"
 UPM = KITENV / "upm" / "boltzgen"
-SPEC_DIR = HOME / "kit-runs/boltzgen_spec"  # CIF-based spec (upstream 1g13prot.yaml, fixed binder length) shared by BOTH arms
+SPEC_DIR = (
+    HOME / "kit-runs/boltzgen_spec"
+)  # CIF-based spec (upstream 1g13prot.yaml, fixed binder length) shared by BOTH arms
 SPEC = SPEC_DIR / "1g13prot_fixed.yaml"
 SPEC_SRC = HOME / "boltzgen-upstream/upstream/example/vanilla_protein"
 TK = HOME / "foldforge-scratch/cuda13tk/.pixi/envs/default"
@@ -33,7 +34,7 @@ CU130 = HOME / "foldforge-scratch/anthropic-kits/cu130run.sh"
 FJ_BASE = HOME / "foldjet/.pixi/envs/default"
 UP_ENV = HOME / "boltzgen-env"
 UPSTREAM = HOME / "boltzgen-upstream/upstream"
-STEPS = "design inverse_folding folding design_folding".split()
+STEPS = ["design", "inverse_folding", "folding", "design_folding"]
 
 
 def upstream_options(n: int, batch: int) -> list[str]:
@@ -64,7 +65,12 @@ def fj_env(fjsrc: str, engsrc: str) -> dict:
 
 def main() -> None:
     ap = C.common_args(argparse.ArgumentParser(description=__doc__))
-    ap.add_argument("--n", type=int, default=8, help="designs per run (= --num_designs = --diffusion_batch_size)")
+    ap.add_argument(
+        "--n",
+        type=int,
+        default=8,
+        help="designs per run (= --num_designs = --diffusion_batch_size)",
+    )
     ap.add_argument("--fjsrc", default=str(Path(__file__).resolve().parents[3] / "src"))
     ap.add_argument("--engsrc", default=str(HOME / "foldjet-engine/src"))
     a = ap.parse_args()
@@ -89,24 +95,36 @@ def main() -> None:
                     opts = upstream_options(a.n, a.n)
                     argv = ["bash", "run.sh", "design", "--config", "h100", "--mode", mode, str(SPEC), "--output", str(out),
                             "--seed", str(a.seed), *opts]  # fmt: skip
-                    run = C.run_kit_command(argv, cwd=UPM, env=kit_env(), wrapper=[str(CU130)], log=log)
-                    backend = run.grep("[boltzgen-opt] ACTIVE") or run.grep("[boltzgen-opt] NOT ACTIVE") or run.grep("[boltzgen-opt]")
+                    run = C.run_kit_command(
+                        argv, cwd=UPM, env=kit_env(), wrapper=[str(CU130)], log=log
+                    )
+                    backend = (
+                        run.grep("[boltzgen-opt] ACTIVE")
+                        or run.grep("[boltzgen-opt] NOT ACTIVE")
+                        or run.grep("[boltzgen-opt]")
+                    )
                     envs = "kit boltzgen 0.3.2, pinned cu130 stack (torch 2.13.0+cu130, cuEq 0.11.1) under cu130 forward-compat container, driver 575"
                 else:
                     argv = ["python", "-u", str(Path(__file__).resolve().parent / "shim" / "fj_generate.py"), "boltzgen", str(a.seed),
                             "--no-deterministic", "--", "run", str(SPEC), "--output", str(out), "--cache", str(W / "weights"),
                             "--devices", "1", *upstream_options(a.n, a.n)]  # fmt: skip
-                    run = C.run_foldjet_command(argv, cwd=W / "tmp", env=fj_env(a.fjsrc, a.engsrc), log=log)
+                    run = C.run_foldjet_command(
+                        argv, cwd=W / "tmp", env=fj_env(a.fjsrc, a.engsrc), log=log
+                    )
                     backend = run.grep("backends:") or run.grep("engine:")
                     envs = "FoldJet design branch + engine, upstream boltzgen env (~/boltzgen-env), H100"
-                n = C.count_files(str(out), "intermediate_designs/*.cif") or C.count_files(str(out), "intermediate_designs/*.npz")
+                n = C.count_files(
+                    str(out), "intermediate_designs/*.cif"
+                ) or C.count_files(str(out), "intermediate_designs/*.npz")
                 row = C.row_from_run(run, kit="boltzgen", arm=arm, mode=mode, model="boltzgen", input=inp, n=n, backend_line=backend,
                                      env=envs, notes=note, rep=rep, tag=a.tag)  # fmt: skip
                 C.write_row(out_file, **row)
                 walls.setdefault(f"{arm}:{mode}", []).append(run.wall_s)
                 shutil.rmtree(out, ignore_errors=True)
     for k, v in walls.items():
-        print(f"SUMMARY {k} walls={[round(x, 1) for x in v]} warm_median={C.warm_median(v)}")
+        print(
+            f"SUMMARY {k} walls={[round(x, 1) for x in v]} warm_median={C.warm_median(v)}"
+        )
 
 
 if __name__ == "__main__":

@@ -156,7 +156,7 @@ def test_every_loss_term_matches_the_recorded_trajectory(capsys):
         rms, worst = np.sqrt((a**2).mean()), np.abs(a).max()
         lines.append(f"{k:<12}{rms:>12.3e}{worst:>12.3e}{rel:>12.3e}")
     with capsys.disabled():
-        print("\n".join(lines))  # noqa: T201 -- the table is the point of the test
+        print("\n".join(lines))
     for k in (k for k in diffs if not k.endswith(":rel")):
         assert np.abs(np.array(diffs[k])).max() < 2e-5, k
 
@@ -230,7 +230,9 @@ def test_initial_sequence_and_model_sampling_match_the_recorded_trajectory():
     """Seeded the way upstream seeds, the draws come out in the same order."""
     z = np.load(Path(RECORD_DIRS[0]) / "schedule.npz")
     rows = json.loads(str(z["table"]))
-    rng = np.random.RandomState(0)  # one private stream: the init draw, then the sampling
+    rng = np.random.RandomState(
+        0
+    )  # one private stream: the init draw, then the sampling
     params = hl.initial_sequence(100, rng=rng, dtype=torch.float64)
     first = torch.as_tensor(z["params_before"][0], dtype=torch.float64)[0]
     assert torch.allclose(params, first, atol=1e-12)
@@ -951,8 +953,10 @@ def test_a_captured_step_replays_under_the_parameter_set_drawn_each_step():
     graphed, g_model, _ = make_loop(DEFAULT_4STAGE, **fields, **kw)
     sets = [e_model.proj.clone(), (e_model.proj * -1.7 + 0.3).clone()]
     for loop, model in ((eager, e_model), (graphed, g_model)):
+
         def select(models, model=model):
             model.proj.copy_(sets[models[0]])
+
         loop.select_models = select
         loop.swap_models = True
     stage = eager.spec.stages[0]

@@ -35,7 +35,9 @@ def test_bucket_has_a_padding_token_and_is_a_multiple_of_64() -> None:
     assert pp.token_bucket(63) == 64
     assert pp.token_bucket(64) == 128  # a full bucket still needs one padding token
     assert pp.token_bucket(135) == 192
-    assert all(pp.token_bucket(n) % 64 == 0 and pp.token_bucket(n) > n for n in range(1, 700))
+    assert all(
+        pp.token_bucket(n) % 64 == 0 and pp.token_bucket(n) > n for n in range(1, 700)
+    )
 
 
 def test_padded_shapes_and_masks() -> None:
@@ -64,9 +66,13 @@ def test_padding_atoms_belong_to_the_last_padding_token() -> None:
     tokens = pp.token_bucket(n)
     assert (feats["atom_to_token_idx"][a:] == tokens - 1).all()
     assert tokens - 1 >= n  # a padding token
-    assert int(feats["atom_to_token_idx"].max()) + 1 == tokens  # the aggregation over atoms yields the bucket's length
+    assert (
+        int(feats["atom_to_token_idx"].max()) + 1 == tokens
+    )  # the aggregation over atoms yields the bucket's length
     assert (feats["atom_to_token_idx"][:a] < n).all()
-    assert not (feats["ref_space_uid"][a:] == feats["ref_space_uid"][:a, None]).any()  # a conformer of their own
+    assert not (
+        feats["ref_space_uid"][a:] == feats["ref_space_uid"][:a, None]
+    ).any()  # a conformer of their own
 
 
 def test_real_values_are_unchanged() -> None:
@@ -84,12 +90,16 @@ def test_representative_index_has_one_entry_per_bucket_token() -> None:
     index = feats["distogram_rep_index"]
     assert index.numel() == pp.token_bucket(n)
     assert (index[:n] < a).all()
-    assert (index[n:] == pp.atom_capacity(pp.token_bucket(n)) - 1).all()  # a padding atom: coordinate_mask 0
+    assert (
+        index[n:] == pp.atom_capacity(pp.token_bucket(n)) - 1
+    ).all()  # a padding atom: coordinate_mask 0
 
 
 def test_an_example_over_the_atom_capacity_is_refused() -> None:
     n = 100
-    feats, label = _example(n, pp.atom_capacity(pp.token_bucket(n)))  # no padding atom left
+    feats, label = _example(
+        n, pp.atom_capacity(pp.token_bucket(n))
+    )  # no padding atom left
     assert pp.pad_example(feats, label) is None
 
 

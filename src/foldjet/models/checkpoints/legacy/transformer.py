@@ -48,12 +48,12 @@ class SelfAttention(nn.Module):
         c_x: int = 768,
         c_single_cond: int = 384,
         num_head: int = 16,
-        use_single_cond: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
-        kq_norm: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
-        identity_scale: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        use_single_cond: bool = False,
+        kq_norm: bool = False,
+        identity_scale: bool = False,
         norm_eps: float = 1e-5,
-        gating_query: bool = True,  # noqa: FBT001, FBT002 - positional flag is public API
-        project_output: bool = True,  # noqa: FBT001, FBT002 - positional flag is public API
+        gating_query: bool = True,
+        project_output: bool = True,
         gate_bias: float = 0.0,
     ) -> None:
         super().__init__()
@@ -239,7 +239,7 @@ class DiffusionTransformer(nn.Module):
         single_cond: torch.Tensor,
         pair_cond: torch.Tensor,
         extra_pair_bias: torch.Tensor | None = None,
-        key_mask: torch.Tensor | None = None,  # noqa: ARG002 - accepted for the engine stack's call signature
+        key_mask: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Run every block over ``act``.
 

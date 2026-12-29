@@ -342,8 +342,6 @@ def scoped_config(
         _CURRENT = previous
 
 
-
-
 #: Environment variables that used to override a config field and are no longer read.
 #: One row per variable: the name it had, and the dotted config field that replaced it.
 #: A variable that is still set raises (:func:`reject_removed_environment`): the run would
@@ -428,13 +426,15 @@ def reject_removed_environment(environ: Mapping[str, str] | None = None) -> None
     """Raise when a variable that used to change behaviour is still set."""
     stale = removed_environment_set(environ)
     if stale:
-        lines = "; ".join(f"{n}: set `{f}` in the config" for n, f in sorted(stale.items()))
+        lines = "; ".join(
+            f"{n}: set `{f}` in the config" for n, f in sorted(stale.items())
+        )
         msg = f"environment variables no longer read (docs/guides/ENV_FLAGS.md) -- {lines}"
         raise RuntimeError(msg)
 
 
 def _toml_value(value: Any) -> str:
-    import json  # noqa: PLC0415
+    import json
 
     if isinstance(value, bool):
         return "true" if value else "false"
@@ -479,8 +479,8 @@ def child_environment() -> dict[str, str]:
     config (programmatic ``scoped_config`` / ``set_config`` overrides reach children
     this way; an environment variable no longer carries them).
     """
-    import hashlib  # noqa: PLC0415
-    import tempfile  # noqa: PLC0415
+    import hashlib
+    import tempfile
 
     active = get_config()
     if active == load_config():

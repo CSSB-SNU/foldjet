@@ -40,7 +40,12 @@ def make_fast_to_mmcif(orig, mod):
     nonpoly = const.chain_type_ids["NONPOLYMER"]
     covalent = const.bond_type_ids["COVALENT"]
     ent_tags = ["_entity.id", "_entity.type"]
-    pol_tags = ["_entity_poly.entity_id", "_entity_poly.type", "_entity_poly.pdbx_strand_id", "_entity_poly.pdbx_seq_one_letter_code"]
+    pol_tags = [
+        "_entity_poly.entity_id",
+        "_entity_poly.type",
+        "_entity_poly.pdbx_strand_id",
+        "_entity_poly.pdbx_seq_one_letter_code",
+    ]
     asym_tags = ["_struct_asym.id", "_struct_asym.entity_id"]
     conn_tags = ["_struct_conn.id", "_struct_conn.conn_type_id"]
     for p in ("1", "2"):
@@ -58,25 +63,84 @@ def make_fast_to_mmcif(orig, mod):
     conn_tags += ["_struct_conn.details", "_struct_conn.pdbx_dist_value"]
     site_tags = [
         "_atom_site." + t
-        for t in (
-            "group_PDB id type_symbol label_atom_id label_alt_id label_comp_id label_asym_id label_entity_id label_seq_id "
-            "pdbx_PDB_ins_code Cartn_x Cartn_y Cartn_z occupancy B_iso_or_equiv pdbx_formal_charge auth_seq_id auth_asym_id "
-            "pdbx_PDB_model_num"
-        ).split()
+        for t in [
+            "group_PDB",
+            "id",
+            "type_symbol",
+            "label_atom_id",
+            "label_alt_id",
+            "label_comp_id",
+            "label_asym_id",
+            "label_entity_id",
+            "label_seq_id",
+            "pdbx_PDB_ins_code",
+            "Cartn_x",
+            "Cartn_y",
+            "Cartn_z",
+            "occupancy",
+            "B_iso_or_equiv",
+            "pdbx_formal_charge",
+            "auth_seq_id",
+            "auth_asym_id",
+            "pdbx_PDB_model_num",
+        ]
     ]
-    eps_tags = ["_entity_poly_seq." + t for t in ("entity_id", "num", "mon_id", "hetero")]
+    eps_tags = [
+        "_entity_poly_seq." + t for t in ("entity_id", "num", "mon_id", "hetero")
+    ]
     scheme_tags = [
         "_pdbx_poly_seq_scheme." + t
-        for t in "asym_id entity_id seq_id mon_id pdb_seq_num auth_seq_num pdb_mon_id auth_mon_id pdb_strand_id pdb_ins_code hetero".split()
+        for t in [
+            "asym_id",
+            "entity_id",
+            "seq_id",
+            "mon_id",
+            "pdb_seq_num",
+            "auth_seq_num",
+            "pdb_mon_id",
+            "auth_mon_id",
+            "pdb_strand_id",
+            "pdb_ins_code",
+            "hetero",
+        ]
     ]
-    qa_tags = ["_ma_qa_metric." + t for t in "id name description type mode type_other_details software_group_id".split()]
-    qal_tags = ["_ma_qa_metric_local." + t for t in "ordinal_id model_id label_asym_id label_seq_id label_comp_id metric_id metric_value".split()]
+    qa_tags = [
+        "_ma_qa_metric." + t
+        for t in [
+            "id",
+            "name",
+            "description",
+            "type",
+            "mode",
+            "type_other_details",
+            "software_group_id",
+        ]
+    ]
+    qal_tags = [
+        "_ma_qa_metric_local." + t
+        for t in [
+            "ordinal_id",
+            "model_id",
+            "label_asym_id",
+            "label_seq_id",
+            "label_comp_id",
+            "metric_id",
+            "metric_value",
+        ]
+    ]
     head = (
         "data_model\n_entry.id model\n\n_cell.entry_id model\n_cell.length_a 1\n_cell.length_b 1\n_cell.length_c 1\n"
         "_cell.angle_alpha 90\n_cell.angle_beta 90\n_cell.angle_gamma 90\n\n_symmetry.entry_id model\n"
         "_symmetry.space_group_name_H-M ''\n"
     )
-    ptype = {const.chain_type_ids["DNA"]: ("polydeoxyribonucleotide", bg_gemmi.ResidueKind.DNA), const.chain_type_ids["RNA"]: ("polyribonucleotide", bg_gemmi.ResidueKind.RNA), const.chain_type_ids["PROTEIN"]: ("polypeptide(L)", bg_gemmi.ResidueKind.AA)}
+    ptype = {
+        const.chain_type_ids["DNA"]: (
+            "polydeoxyribonucleotide",
+            bg_gemmi.ResidueKind.DNA,
+        ),
+        const.chain_type_ids["RNA"]: ("polyribonucleotide", bg_gemmi.ResidueKind.RNA),
+        const.chain_type_ids["PROTEIN"]: ("polypeptide(L)", bg_gemmi.ResidueKind.AA),
+    }
     std_cache: dict[str, bool] = {}
     qcache: dict[str, str] = {}
 
@@ -86,14 +150,27 @@ def make_fast_to_mmcif(orig, mod):
             r = qcache[s] = _q(s)
         return r
 
-    fake_cache: dict[tuple, bool] = {}
     elem_cache: dict[tuple, str] = {}
     unames: dict[str, str] = {}
     ordinals: dict[str, int] = {}
 
-    def fast_to_mmcif(structure, write_fake_atoms=False, poly_seq_scheme=True, plddt_cols=True, design_coloring=False, color_features=None):
+    def fast_to_mmcif(
+        structure,
+        write_fake_atoms=False,
+        poly_seq_scheme=True,
+        plddt_cols=True,
+        design_coloring=False,
+        color_features=None,
+    ):
         if write_fake_atoms or design_coloring:
-            return orig(structure, write_fake_atoms, poly_seq_scheme, plddt_cols, design_coloring, color_features)
+            return orig(
+                structure,
+                write_fake_atoms,
+                poly_seq_scheme,
+                plddt_cols,
+                design_coloring,
+                color_features,
+            )
         chains, residues, atoms = structure.chains, structure.residues, structure.atoms
         coords_all = structure.coords["coords"]
         mapped = map_ids(chains, strip_digits=True)
@@ -108,7 +185,9 @@ def make_fast_to_mmcif(orig, mod):
         # ---- entities
         entity_of: dict[str, str] = {}
         key_to_id: dict[tuple, str] = {}
-        ent_rows: list[tuple[str, int, int]] = []  # (entity id, chain type, first chain index)
+        ent_rows: list[
+            tuple[str, int, int]
+        ] = []  # (entity id, chain type, first chain index)
         for ci in range(n_chains):
             s, e = c_res_idx[ci], c_res_idx[ci] + c_res_num[ci]
             key = (c_type[ci], r_name[s:e].tobytes(), r_idx[s:e].tobytes())
@@ -129,7 +208,14 @@ def make_fast_to_mmcif(orig, mod):
             n_res_all.append(len(sel))
         pres = np.concatenate(present_res) if present_res else np.zeros(0, np.int64)
         if len(pres) == 0:
-            return orig(structure, write_fake_atoms, poly_seq_scheme, plddt_cols, design_coloring, color_features)
+            return orig(
+                structure,
+                write_fake_atoms,
+                poly_seq_scheme,
+                plddt_cols,
+                design_coloring,
+                color_features,
+            )
         rc = np.concatenate(res_chain)
         a0 = residues["atom_idx"][pres].astype(np.int64)
         an = residues["atom_num"][pres].astype(np.int64)
@@ -190,9 +276,24 @@ def make_fast_to_mmcif(orig, mod):
             seq = ri + 1
             mids.append(f"{_qc(rn)} {_qc(cid)} {entity_of[cid]} {seq} ?")
             tails.append(f"{seq} {_qc(cid)} 1")
-        site = format_atom_site((co[:, 0], co[:, 1], co[:, 2]), np.ones(n_kept), bfac.astype(np.float32).astype(np.float64), res_of_atom, names_q, elems, ["."] * n_kept, ["?"] * n_kept, groups, mids, tails)
+        site = format_atom_site(
+            (co[:, 0], co[:, 1], co[:, 2]),
+            np.ones(n_kept),
+            bfac.astype(np.float32).astype(np.float64),
+            res_of_atom,
+            names_q,
+            elems,
+            ["."] * n_kept,
+            ["?"] * n_kept,
+            groups,
+            mids,
+            tails,
+        )
         # ---- entities text
-        ent_loop = [f"{e} {'non-polymer' if t == nonpoly else 'polymer'}\n" for e, t, _ in ent_rows]
+        ent_loop = [
+            f"{e} {'non-polymer' if t == nonpoly else 'polymer'}\n"
+            for e, t, _ in ent_rows
+        ]
         poly_rows = []
         eps_rows = []
         label_seq: dict[str, list[int]] = {}
@@ -238,26 +339,59 @@ def make_fast_to_mmcif(orig, mod):
                     if ri_ in written:
                         s_ = int(residues["atom_idx"][ri_])
                         for ai in range(s_, s_ + int(residues["atom_num"][ri_])):
-                            if atoms["is_present"][ai] and atom_names_all[ai].item() == an_ and not is_fake(an_, c_type[ch_]):
+                            if (
+                                atoms["is_present"][ai]
+                                and atom_names_all[ai].item() == an_
+                                and not is_fake(an_, c_type[ch_])
+                            ):
                                 found = coords_all[ai].astype(np.float64)
                                 break
                     poss.append(found)
                     isf = ri_ in written
-                    row += [_q(cname) if isf else "?", _q(rname), str(seq) if isf else "?", _q(an_), "?", _q(cname), str(seq), "?", "1_555"]
+                    row += [
+                        _q(cname) if isf else "?",
+                        _q(rname),
+                        str(seq) if isf else "?",
+                        _q(an_),
+                        "?",
+                        _q(cname),
+                        str(seq),
+                        "?",
+                        "1_555",
+                    ]
                 d = None
                 if poss[0] is not None and poss[1] is not None:
                     d = float(np.sqrt(((poss[0] - poss[1]) ** 2).sum()))
                     # gemmi sums squares left to right in double: reproduce the order
-                    d = (float((poss[0][0] - poss[1][0]) ** 2 + (poss[0][1] - poss[1][1]) ** 2 + (poss[0][2] - poss[1][2]) ** 2)) ** 0.5
-                row += ["?", "%.4f" % d if d else "?"]
+                    d = (
+                        float(
+                            (poss[0][0] - poss[1][0]) ** 2
+                            + (poss[0][1] - poss[1][1]) ** 2
+                            + (poss[0][2] - poss[1][2]) ** 2
+                        )
+                    ) ** 0.5
+                row += ["?", f"{d:.4f}" if d else "?"]
                 conn_rows.append(" ".join(row) + "\n")
         conn_type_rows = [t + "\n" for t in sorted(types)]
         el_ord = sorted({ordinals[e] for e in set(el_names)})
         atype_rows = [bg_gemmi.Element(o).uname() + "\n" for o in el_ord]
         asym_rows = [f"{cid} {eid}\n" for cid, eid in sorted(entity_of.items())]
-        out = [head, _empty_aware(ent_tags, ent_loop), _empty_aware(pol_tags, poly_rows), "\n", "\n"]
-        out += [_empty_aware(asym_tags, asym_rows), _empty_aware(conn_tags, conn_rows), _empty_aware(["_struct_conn_type.id"], conn_type_rows)]
-        out += [_empty_aware(["_atom_type.symbol"], atype_rows), _empty_aware(eps_tags, eps_rows)]
+        out = [
+            head,
+            _empty_aware(ent_tags, ent_loop),
+            _empty_aware(pol_tags, poly_rows),
+            "\n",
+            "\n",
+        ]
+        out += [
+            _empty_aware(asym_tags, asym_rows),
+            _empty_aware(conn_tags, conn_rows),
+            _empty_aware(["_struct_conn_type.id"], conn_type_rows),
+        ]
+        out += [
+            _empty_aware(["_atom_type.symbol"], atype_rows),
+            _empty_aware(eps_tags, eps_rows),
+        ]
         out += ["\nloop_\n" + "".join(t + "\n" for t in site_tags) + site]
         mol_poly = [t != nonpoly for t in c_type]
         if poly_seq_scheme:
@@ -275,10 +409,14 @@ def make_fast_to_mmcif(orig, mod):
                 for k in range(en - s):
                     a = str(ri[k] + 1)
                     pm = nm[k] if pr[k] else "?"
-                    rows.append(f"{cid} {eid} {ls[k]} {nm[k]} {a} {a} {pm} {pm} {cid} . n\n")
+                    rows.append(
+                        f"{cid} {eid} {ls[k]} {nm[k]} {a} {a} {pm} {pm} {cid} . n\n"
+                    )
             out.append(_empty_aware(scheme_tags, rows))
         if plddt_cols:
-            out.append(_empty_aware(qa_tags, ["1 pLDDT 'Predicted lddt' pLDDT local . .\n"]))
+            out.append(
+                _empty_aware(qa_tags, ["1 pLDDT 'Predicted lddt' pLDDT local . .\n"])
+            )
             rows = []
             for ci in range(n_chains):
                 if not mol_poly[ci]:
@@ -293,7 +431,9 @@ def make_fast_to_mmcif(orig, mod):
                 nm = r_name[gl].tolist()
                 ri = r_idx[gl].tolist()
                 for k in range(len(gl)):
-                    rows.append(f"{len(rows) + 1} 1 {cid} {ri[k] + 1} {nm[k]} 1 {first_b[k] * 100:.3f}\n")
+                    rows.append(
+                        f"{len(rows) + 1} 1 {cid} {ri[k] + 1} {nm[k]} 1 {first_b[k] * 100:.3f}\n"
+                    )
             out.append(_empty_aware(qal_tags, rows))
         return "".join(out)
 
@@ -336,7 +476,7 @@ def _patch_writer(mod) -> None:
 
 
 def _patch_parser(mod) -> None:
-    from foldjet.structure import bg_fast_parse  # noqa: PLC0415
+    from foldjet.structure import bg_fast_parse
 
     bg_fast_parse.patch(mod)
 

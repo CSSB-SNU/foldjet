@@ -108,7 +108,7 @@ def load(checkpoint: Path) -> dict:
     checkpoint keeps the EMA copy under ``ema/params``, a DeepSpeed or Lightning
     one under ``module`` / ``state_dict`` with a ``model.`` prefix.
     """
-    import torch  # noqa: PLC0415 - only conversion reads a PyTorch release
+    import torch
 
     loaded = torch.load(
         Path(checkpoint).expanduser(), map_location="cpu", weights_only=True
@@ -148,7 +148,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, state: State, dims: Mapping[str, int]) -> None:
     """Refuse the other release, or a checkpoint that is not ``model``'s graph."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     found = release_model(state)
     if found != model:

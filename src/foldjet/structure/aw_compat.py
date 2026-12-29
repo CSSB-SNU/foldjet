@@ -28,12 +28,19 @@ from typing import Any
 from foldjet.config import get_config
 from foldjet.structure.aw_patches import PATCHES
 
-PREFIXES = ("atomworks", "biotite", "gemmi", "anarcii")  # anarcii imports gemmi; only an antibody metric (not selected here) would call it
+PREFIXES = (
+    "atomworks",
+    "biotite",
+    "gemmi",
+    "anarcii",
+)  # anarcii imports gemmi; only an antibody metric (not selected here) would call it
 # module name -> callable returning {attribute: object}; filled by ``provide`` (see aw_providers).
 PROVIDERS: dict[str, Callable[[], dict[str, Any]]] = {}
 
 
-def provide(module: str) -> Callable[[Callable[[], dict[str, Any]]], Callable[[], dict[str, Any]]]:
+def provide(
+    module: str,
+) -> Callable[[Callable[[], dict[str, Any]]], Callable[[], dict[str, Any]]]:
     """Register ``fn`` as the namespace of ``module``."""
 
     def deco(fn: Callable[[], dict[str, Any]]) -> Callable[[], dict[str, Any]]:
@@ -54,32 +61,40 @@ class _StubMeta(abc.ABCMeta):
             "loaded at runtime); this call has no native implementation yet"
         )
 
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
         if any(c.__dict__.get("__is_stub__") for c in cls.__mro__):
             raise cls._fail()
         return super().__call__(*args, **kwargs)
 
-    def __getattr__(cls, name: str) -> Any:  # noqa: ANN401
+    def __getattr__(cls, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         return make_stub(f"{cls.__stub_name__}.{name}")
 
-    def __or__(cls, other: Any) -> Any:  # noqa: ANN401 - annotations like ``X | None``, isinstance checks
+    def __or__(cls, other: Any) -> Any:
         return typing.Union[cls, other]  # noqa: UP007
 
     __ror__ = __or__
 
-    def __getitem__(cls, item: Any) -> Any:  # noqa: ANN401 - ``Foo[...]`` in annotations
+    def __getitem__(cls, item: Any) -> Any:
         return cls
 
 
 def make_stub(name: str) -> type:
     """A subclassable stand-in for ``name`` whose call raises :class:`StubError`."""
-    return _StubMeta(name.rsplit(".", 1)[-1], (), {"__stub_name__": name, "__is_stub__": True, "__module__": name.rpartition(".")[0]})
+    return _StubMeta(
+        name.rsplit(".", 1)[-1],
+        (),
+        {
+            "__stub_name__": name,
+            "__is_stub__": True,
+            "__module__": name.rpartition(".")[0],
+        },
+    )
 
 
 class _Module(types.ModuleType):
-    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+    def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         full = f"{self.__name__}.{name}"
@@ -94,8 +109,10 @@ class _Module(types.ModuleType):
 
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
-    def find_spec(self, name: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:  # noqa: ANN401
-        if name.split(".")[0] not in PREFIXES:
+    def find_spec(
+        self, name: str, path: Any = None, target: Any = None
+    ) -> importlib.machinery.ModuleSpec | None:
+        if name.split(".", maxsplit=1)[0] not in PREFIXES:
             return None
         return importlib.machinery.ModuleSpec(name, self, is_package=True)
 
@@ -120,14 +137,16 @@ def install() -> None:
     for prefix in PREFIXES:
         real = sys.modules.get(prefix)
         if real is not None and not getattr(real, "__fj_native__", False):
-            message = f"the real {prefix} is already imported; install the adapter before it"
+            message = (
+                f"the real {prefix} is already imported; install the adapter before it"
+            )
             raise RuntimeError(message)
     if _FINDER not in sys.meta_path:
         sys.meta_path.insert(0, _FINDER)
     if _PATCH_FINDER not in sys.meta_path:
         sys.meta_path.insert(1, _PATCH_FINDER)
     importlib.import_module("foldjet.structure.aw_providers")
-    from foldjet.structure.aw_ccd import default_components_path  # noqa: PLC0415
+    from foldjet.structure.aw_ccd import default_components_path
 
     default_components_path()
 
@@ -137,14 +156,18 @@ def real_packages_loaded() -> list[str]:
     return sorted(
         n
         for n, m in sys.modules.items()
-        if n.split(".")[0] in PREFIXES and m is not None and not getattr(m, "__fj_native__", False)
+        if n.split(".")[0] in PREFIXES
+        and m is not None
+        and not getattr(m, "__fj_native__", False)
     )
 
 
 class _PatchFinder(importlib.abc.MetaPathFinder):
     """Runs a stand-in patch on selected upstream modules right after they are imported (never the real atomworks/biotite)."""
 
-    def find_spec(self, name: str, path: Any = None, target: Any = None) -> importlib.machinery.ModuleSpec | None:  # noqa: ANN401
+    def find_spec(
+        self, name: str, path: Any = None, target: Any = None
+    ) -> importlib.machinery.ModuleSpec | None:
         patch = PATCHES.get(name)
         if patch is None:
             return None
@@ -165,7 +188,7 @@ class _PatchFinder(importlib.abc.MetaPathFinder):
 _PATCH_FINDER = _PatchFinder()
 
 
-def metrics_worker_init(*initargs: Any) -> None:  # noqa: ANN401
+def metrics_worker_init(*initargs: Any) -> None:
     """Initializer of upstream's spawn-context metrics workers: the adapter first, then upstream's own initializer.
 
     A spawned process starts without the adapter's import finder, and upstream's metrics module imports
@@ -175,12 +198,12 @@ def metrics_worker_init(*initargs: Any) -> None:  # noqa: ANN401
         # the run asked for reproducible results: the worker's GPU metrics (contact molecular surface sums with scatter_add)
         # must not depend on atomic-add order
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
-        import torch  # noqa: PLC0415
+        import torch
 
         torch.use_deterministic_algorithms(True, warn_only=True)
     install()
     from rfproteina.metrics.utils.metrics_utils import (
-        initialize_metrics_worker,  # noqa: PLC0415
+        initialize_metrics_worker,
     )
 
     initialize_metrics_worker(*initargs)

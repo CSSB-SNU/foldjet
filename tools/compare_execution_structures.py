@@ -46,7 +46,7 @@ def mean_plddt(root: Path) -> float:
         one_file(root, "*.prediction.pt"), map_location="cpu", weights_only=True
     )
     scores = payload["plddt"]
-    if scores is None or scores.ndim != 2 or scores.shape[0] != 1:  # noqa: PLR2004 - tensor rank or format cardinality
+    if scores is None or scores.ndim != 2 or scores.shape[0] != 1:
         message = "Comparison requires one sample with token pLDDT"
         raise ValueError(message)
     if not torch.isfinite(scores).all():
@@ -99,7 +99,7 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(rows, indent=2) + "\n"
     args.output.write_text(text)
-    print(text, end="")  # noqa: T201 - diagnostic report
+    print(text, end="")
     return 0 if rows and all(row["pass"] for row in rows) else 1
 
 

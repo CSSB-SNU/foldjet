@@ -1,8 +1,8 @@
-# ruff: noqa: E501
 """cal_pipe_ab.py DIR [--q 1 2 8 16] [--reps 7] [--ckpt CKPT] [--limit N]: the run loop of ``design sample --model caliby`` over the structures of DIR,
 same process, alternating the two loops: one backbone at a time (``Plan.overlap=False``: the former behaviour) and the next backbone enqueued before the
 previous is waited for (``overlap=True``). Times the loop only (files are written to a scratch directory); first rep (graph captures) and second dropped.
 Also checks that both write the same FASTA files."""
+
 import argparse
 import hashlib
 import statistics
@@ -28,8 +28,13 @@ a = p.parse_args()
 files = sorted(Path(a.directory).glob("*.pdb"))
 files = files[: a.limit] if a.limit else files
 structures = [(f.stem, read_structure(f)) for f in files]
-model = generate.load_model(a.ckpt, device="cuda", precision="fp32", random_seed=0 if a.ckpt is None else None)
-print(f"{a.directory}: {len(structures)} backbones {sorted({len(s.sequence) for _, s in structures})} residues, {torch.cuda.get_device_name()}", flush=True)
+model = generate.load_model(
+    a.ckpt, device="cuda", precision="fp32", random_seed=0 if a.ckpt is None else None
+)
+print(
+    f"{a.directory}: {len(structures)} backbones {sorted({len(s.sequence) for _, s in structures})} residues, {torch.cuda.get_device_name()}",
+    flush=True,
+)
 
 
 class Table:
@@ -55,7 +60,9 @@ def loop(q: int, overlap: bool, out: Path) -> float:
 
 
 def digest(out: Path) -> str:
-    return hashlib.sha256(b"".join(f.read_bytes() for f in sorted(out.glob("*.fa")))).hexdigest()[:12]
+    return hashlib.sha256(
+        b"".join(f.read_bytes() for f in sorted(out.glob("*.fa")))
+    ).hexdigest()[:12]
 
 
 for q in a.q:

@@ -1,5 +1,4 @@
 """Lazy command-line weight management; help never imports Torch."""
-# ruff: noqa: PLC0415 - keep command discovery lightweight
 
 from __future__ import annotations
 
@@ -138,7 +137,9 @@ def register(model: str, path: Path | None, root: Path | None) -> None:
         return
     if root is not None:
         destination = root.expanduser().resolve()
-        click.echo(f"For inference, set paths.checkpoint_dir = {destination} in the FoldJet config")
+        click.echo(
+            f"For inference, set paths.checkpoint_dir = {destination} in the FoldJet config"
+        )
     try:
         native = register_weights(model, path, root=root, report=click.echo)
     except (OSError, RuntimeError, ValueError) as error:

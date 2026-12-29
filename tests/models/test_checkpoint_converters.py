@@ -248,7 +248,7 @@ def test_registry_import_loads_no_numpy_or_torch():
         "import foldjet.models.checkpoints.converters as c; assert c.REGISTRY; "
         "print(' '.join(sorted(set(sys.modules) - before)))"
     )
-    result = subprocess.run(  # noqa: S603 - this interpreter, fixed code
+    result = subprocess.run(
         [sys.executable, "-c", code], check=True, capture_output=True, text=True
     )
     added = result.stdout.split()

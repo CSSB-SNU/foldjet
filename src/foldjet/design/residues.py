@@ -20,8 +20,8 @@ __all__ = [
     "ATOM37_ORDER",
     "ONE_LETTER",
     "ONE_TO_THREE",
-    "atom37_columns",
     "THREE_TO_ONE",
+    "atom37_columns",
 ]
 
 #: The twenty amino acids in AlphaFold's ``restypes`` order (``ARNDCQEGHILKMFPSTWYV``), one-letter and CCD code.
@@ -42,16 +42,20 @@ ATOM37_ORDER = {name: slot for slot, name in enumerate(ATOM37)}
 ATOM37_BACKBONE = tuple(ATOM37_ORDER[name] for name in ("N", "CA", "C", "O"))
 
 
-def atom37_columns(positions: Any, mask: Any, res_name: Any, chain_id: Any, res_id: Any) -> dict[str, Any]:
+def atom37_columns(
+    positions: Any, mask: Any, res_name: Any, chain_id: Any, res_id: Any
+) -> dict[str, Any]:
     """The atoms an atom37 array holds, as the columns :func:`foldjet.structure.build_atom_table` takes, residue by residue, slot by slot.
 
     ``positions`` ``[L, 37, 3]``, ``mask`` ``[L, 37]`` (truthy where an atom exists), ``res_name`` / ``chain_id`` / ``res_id`` ``[L]``. One
     implementation of "atom37 -> atom rows" for the generators' PDB writers (hallucination designs, AlphaProtein Novo); ``residue`` is each row's
     residue index, for a writer that interleaves other rows (ligands) by residue.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
-    residue, slot = np.nonzero(np.asarray(mask).astype(bool))  # row-major: residue by residue, ascending slot
+    residue, slot = np.nonzero(
+        np.asarray(mask).astype(bool)
+    )  # row-major: residue by residue, ascending slot
     return {
         "residue": residue,
         "coord": np.asarray(positions, np.float32)[residue, slot].reshape(-1, 3),

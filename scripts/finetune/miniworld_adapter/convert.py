@@ -338,7 +338,7 @@ class Converter:
     def _convert(
         self,
         raw,
-        seed,  # noqa: ARG002 - kept for the call signature
+        seed,
         conf_seed,
         pose_seed,
         flat,
@@ -445,7 +445,9 @@ class Converter:
             ):  # only the conformer-cache misses of the frames pass are recorded
                 fast_ref.record_start()
                 try:
-                    ref_structure(np.random.RandomState(DETERMINISTIC_FRAMES_SEED), None)
+                    ref_structure(
+                        np.random.RandomState(DETERMINISTIC_FRAMES_SEED), None
+                    )
                 finally:
                     rec_frames = fast_ref.record_stop()
             fast_ref.precompute(rec_sample + rec_frames)
@@ -468,7 +470,11 @@ class Converter:
         pseudo = featurise_tokens.pseudo_beta_info(token_atoms, self.ccd, padding)
         frames = {
             "frames_mask": featurise_ref.frames_mask(
-                all_tokens, token_atoms, det_ref["ref_pos"], det_ref["ref_mask"], padding
+                all_tokens,
+                token_atoms,
+                det_ref["ref_pos"],
+                det_ref["ref_mask"],
+                padding,
             )
         }
 

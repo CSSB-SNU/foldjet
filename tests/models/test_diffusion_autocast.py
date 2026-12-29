@@ -17,7 +17,7 @@ class _Fake(nn.Module):
     def __init__(
         self,
         precision: str,
-        reference: bool,  # noqa: FBT001 - signature kept as is (lint-only change)
+        reference: bool,
     ) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.zeros(1))

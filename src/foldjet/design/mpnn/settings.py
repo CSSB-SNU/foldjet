@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """One table of settings for the MPNN stage: ``foldjet design sample`` and ``foldjet design generate ... --mpnn`` read the same one.
 
 Every row of :data:`SETTINGS` is one setting: its key (also the key of a settings FILE and the field of :class:`MpnnSettings`), its type,
@@ -55,7 +54,11 @@ PRECISIONS = ("bf16", "fp32")
 _AMINO_ACIDS = frozenset("ACDEFGHIKLMNPQRSTVWYX")
 
 #: The released variant each model uses when nothing says otherwise (``design sample``'s documented ones).
-DEFAULT_VARIANTS = {"proteinmpnn": "v_48_020", "ligandmpnn": "v_32_010_25", "caliby": "caliby"}
+DEFAULT_VARIANTS = {
+    "proteinmpnn": "v_48_020",
+    "ligandmpnn": "v_32_010_25",
+    "caliby": "caliby",
+}
 
 
 class SettingsError(ValueError):
@@ -73,14 +76,22 @@ class Setting:
     key: str
     kind: str  # int | float | str | bool | choice | path | list | map
     help: str
-    flags: tuple[str, ...]  # design sample's spelling(s), click style; the prefixed spelling for --mpnn is derived
+    flags: tuple[
+        str, ...
+    ]  # design sample's spelling(s), click style; the prefixed spelling for --mpnn is derived
     default: Any = None  # the built-in default (design sample's); None: unset
     choices: tuple[str, ...] = ()
     minimum: float | None = None
     open_minimum: bool = False
-    aliases: tuple[str, ...] = ()  # further spellings of the fused option only (older names)
-    sample_dest: str | None = None  # the click parameter of ``design sample`` when its option is declared elsewhere (``_many_options``)
-    declared_elsewhere: bool = False  # ``design sample`` declares this option itself (``_many_options``)
+    aliases: tuple[
+        str, ...
+    ] = ()  # further spellings of the fused option only (older names)
+    sample_dest: str | None = (
+        None  # the click parameter of ``design sample`` when its option is declared elsewhere (``_many_options``)
+    )
+    declared_elsewhere: bool = (
+        False  # ``design sample`` declares this option itself (``_many_options``)
+    )
     fused_only: bool = False  # not an option of ``design sample``
     upstream: bool = False  # the generator's upstream default may supply it (``fused.UPSTREAM_DEFAULTS``)
 
@@ -162,7 +173,13 @@ class MpnnSettings:
         values = {}
         for setting in SETTINGS:
             value = getattr(self, setting.key)
-            values[setting.key] = str(value) if isinstance(value, Path) else list(value) if isinstance(value, tuple) else value
+            values[setting.key] = (
+                str(value)
+                if isinstance(value, Path)
+                else list(value)
+                if isinstance(value, tuple)
+                else value
+            )
         return {"settings": values, "sources": dict(self.sources)}
 
     def stage_keywords(self, generator_seed: int = 0) -> dict[str, Any]:
@@ -193,7 +210,7 @@ def _invalid(name: str, value: object, kind: str, errors: list[str]) -> None:
     errors.append(f"{name}: {value!r} is not a valid {kind}")
 
 
-def _coerce(setting: Setting, value: Any, where: str, errors: list[str]) -> Any:  # noqa: C901, PLR0911, PLR0912
+def _coerce(setting: Setting, value: Any, where: str, errors: list[str]) -> Any:
     """``value`` (a command-line value or a settings-file value) as the setting's type; a problem is appended to ``errors``."""
     kind = setting.kind
     name = f"{where}{setting.key}"
@@ -201,7 +218,14 @@ def _coerce(setting: Setting, value: Any, where: str, errors: list[str]) -> Any:
         if kind == "bool":
             if isinstance(value, bool):
                 return value
-            if isinstance(value, str) and value.lower() in ("true", "false", "1", "0", "yes", "no"):
+            if isinstance(value, str) and value.lower() in (
+                "true",
+                "false",
+                "1",
+                "0",
+                "yes",
+                "no",
+            ):
                 return value.lower() in ("true", "1", "yes")
             return _invalid(name, value, kind, errors)
         if kind in ("int", "float"):
@@ -211,13 +235,19 @@ def _coerce(setting: Setting, value: Any, where: str, errors: list[str]) -> Any:
             if kind == "int" and isinstance(value, float) and value != number:
                 return _invalid(name, value, kind, errors)
             low = setting.minimum
-            if low is not None and (number <= low if setting.open_minimum else number < low):
-                errors.append(f"{name}: {number} is not {'>' if setting.open_minimum else '>='} {low}")
+            if low is not None and (
+                number <= low if setting.open_minimum else number < low
+            ):
+                errors.append(
+                    f"{name}: {number} is not {'>' if setting.open_minimum else '>='} {low}"
+                )
                 return None
             return number
         if kind == "choice":
             if value not in setting.choices:
-                errors.append(f"{name}: {value!r} is not one of {', '.join(setting.choices)}")
+                errors.append(
+                    f"{name}: {value!r} is not one of {', '.join(setting.choices)}"
+                )
                 return None
             return value
         if kind == "path":
@@ -229,11 +259,20 @@ def _coerce(setting: Setting, value: Any, where: str, errors: list[str]) -> Any:
         if kind == "list":
             if isinstance(value, str):
                 value = [v for v in value.replace(";", " ").split() if v]
-            if not isinstance(value, list | tuple) or not all(isinstance(v, str) for v in value):
+            if not isinstance(value, list | tuple) or not all(
+                isinstance(v, str) for v in value
+            ):
                 return _invalid(name, value, kind, errors)
             return tuple(value)
         if kind == "map":
-            entries = value.items() if isinstance(value, dict) else [tuple(str(v).partition("=")[::2]) for v in (value if isinstance(value, list | tuple) else [value])]
+            entries = (
+                value.items()
+                if isinstance(value, dict)
+                else [
+                    tuple(str(v).partition("=")[::2])
+                    for v in (value if isinstance(value, list | tuple) else [value])
+                ]
+            )
             mapped = {}
             for letter, number in entries:
                 if not str(number).strip():
@@ -254,12 +293,16 @@ def load_file(path: Path) -> dict[str, Any]:
     try:
         text = path.read_text()
     except OSError as error:
-        raise SettingsError([f"settings file {path}: {error.strerror or error}"]) from error
+        raise SettingsError(
+            [f"settings file {path}: {error.strerror or error}"]
+        ) from error
     if path.suffix.lower() not in (".yaml", ".yml", ".toml", ".json"):
-        raise SettingsError([f"settings file {path}: the suffix must be .yaml, .yml, .toml or .json"])
+        raise SettingsError(
+            [f"settings file {path}: the suffix must be .yaml, .yml, .toml or .json"]
+        )
     try:
         if path.suffix.lower() in (".yaml", ".yml"):
-            import yaml  # noqa: PLC0415
+            import yaml
 
             loaded = yaml.safe_load(text)
         elif path.suffix.lower() == ".toml":
@@ -267,11 +310,15 @@ def load_file(path: Path) -> dict[str, Any]:
         else:
             loaded = json.loads(text)
     except Exception as error:  # three parsers, three exception families
-        raise SettingsError([f"settings file {path}: cannot be parsed: {error}"]) from error
+        raise SettingsError(
+            [f"settings file {path}: cannot be parsed: {error}"]
+        ) from error
     if loaded is None:
         return {}
     if not isinstance(loaded, dict):
-        raise SettingsError([f"settings file {path}: the top level must be a mapping of settings"])
+        raise SettingsError(
+            [f"settings file {path}: the top level must be a mapping of settings"]
+        )
     return loaded
 
 
@@ -279,7 +326,7 @@ def _key(raw: str) -> str:
     return str(raw).strip().replace("-", "_")
 
 
-def resolve(  # noqa: C901, PLR0912
+def resolve(
     cli: Mapping[str, Any] | None = None,
     *,
     file: Path | Mapping[str, Any] | None = None,
@@ -296,10 +343,22 @@ def resolve(  # noqa: C901, PLR0912
     errors: list[str] = []
     layers: list[tuple[str, str, Mapping[str, Any]]] = []
     if upstream:
-        layers.append(("upstream", "upstream default: ", {k: v for k, v in upstream.items() if _key(k) in _BY_KEY and _BY_KEY[_key(k)].upstream}))
+        layers.append(
+            (
+                "upstream",
+                "upstream default: ",
+                {
+                    k: v
+                    for k, v in upstream.items()
+                    if _key(k) in _BY_KEY and _BY_KEY[_key(k)].upstream
+                },
+            )
+        )
     if file is not None:
         mapping = load_file(file) if isinstance(file, str | Path) else dict(file)
-        label = f"settings file {file}: " if isinstance(file, str | Path) else "settings: "
+        label = (
+            f"settings file {file}: " if isinstance(file, str | Path) else "settings: "
+        )
         layers.append(("file", label, mapping))
     if cli:
         layers.append(("cli", "", dict(cli)))
@@ -315,10 +374,14 @@ def resolve(  # noqa: C901, PLR0912
             key = _key(raw)
             setting = _BY_KEY.get(key)
             if setting is None:
-                errors.append(f"{where}unknown setting {raw!r} (known: {', '.join(_BY_KEY)})")
+                errors.append(
+                    f"{where}unknown setting {raw!r} (known: {', '.join(_BY_KEY)})"
+                )
                 continue
             if setting.fused_only and not fused:
-                errors.append(f"{where}{raw!r} is a --mpnn setting; `design sample` has no such option")
+                errors.append(
+                    f"{where}{raw!r} is a --mpnn setting; `design sample` has no such option"
+                )
                 continue
             if key in seen:
                 errors.append(f"{where}{raw!r} is given twice")
@@ -336,12 +399,23 @@ def resolve(  # noqa: C901, PLR0912
         values["backend"] = "triton"
     elif fused and sources["backend"] == "default":
         values["backend"] = "auto"
-    if sources["variant"] == "upstream" and (values.get("checkpoint") is not None or values.get("model") != (upstream or {}).get("model")):
-        del values["variant"]  # the generator's variant belongs to its own model / is replaced by an explicit file
+    if sources["variant"] == "upstream" and (
+        values.get("checkpoint") is not None
+        or values.get("model") != (upstream or {}).get("model")
+    ):
+        del values[
+            "variant"
+        ]  # the generator's variant belongs to its own model / is replaced by an explicit file
         sources["variant"] = "default"
-    if values.get("model") == "caliby" or (values.get("checkpoint") is not None and str(values["checkpoint"]).endswith(".ckpt")):
+    if values.get("model") == "caliby" or (
+        values.get("checkpoint") is not None
+        and str(values["checkpoint"]).endswith(".ckpt")
+    ):
         # Caliby samples a Potts model at its own temperature and runs its encoder in fp32 unless asked: the MPNN defaults do not apply
-        if sources["temperature"] in {"default", "upstream"}:  # a generator's MPNN temperature is not a Potts temperature
+        if sources["temperature"] in {
+            "default",
+            "upstream",
+        }:  # a generator's MPNN temperature is not a Potts temperature
             values["temperature"] = 0.01
         if sources["precision"] == "default":
             values["precision"] = "fp32"
@@ -360,13 +434,21 @@ def _validate(values: dict[str, Any], errors: list[str]) -> None:
     if unknown:
         errors.append(f"bias: {''.join(unknown)!r} are not amino acid letters")
     if values.get("variant") and values.get("checkpoint"):
-        errors.append("variant and checkpoint both set: the checkpoint is the file; drop one of them")
-    caliby = values.get("model") == "caliby" or str(values.get("checkpoint") or "").endswith(".ckpt")
+        errors.append(
+            "variant and checkpoint both set: the checkpoint is the file; drop one of them"
+        )
+    caliby = values.get("model") == "caliby" or str(
+        values.get("checkpoint") or ""
+    ).endswith(".ckpt")
     for key in ("sweeps", "regularize", "ensemble"):
         if values.get(key) and not caliby:
-            errors.append(f"{key} is a Caliby setting (--model caliby); ProteinMPNN / LigandMPNN have no such option")
+            errors.append(
+                f"{key} is a Caliby setting (--model caliby); ProteinMPNN / LigandMPNN have no such option"
+            )
     if caliby and values.get("argmax"):
-        errors.append("argmax: Caliby draws from a Potts model at a temperature; there is no argmax decoding")
+        errors.append(
+            "argmax: Caliby draws from a Potts model at a temperature; there is no argmax decoding"
+        )
     for entry in (*values.get("fix", ()), *values.get("redesign", ())):
         chain, colon, numbers = str(entry).partition(":")
         if not colon or not chain or not numbers:
@@ -391,9 +473,11 @@ def checkpoint_kind(path: Path) -> str:
     """``proteinmpnn`` or ``ligandmpnn``, from the checkpoint's contents."""
     if path.suffix == ".npz":  # BindCraft2's Haiku ProteinMPNN variants
         return "proteinmpnn"
-    if path.suffix == ".ckpt":  # the released Caliby file is a Lightning checkpoint (ProteinMPNN / LigandMPNN ship .pt)
+    if (
+        path.suffix == ".ckpt"
+    ):  # the released Caliby file is a Lightning checkpoint (ProteinMPNN / LigandMPNN ship .pt)
         return "caliby"
-    import torch  # noqa: PLC0415
+    import torch
 
     state = torch.load(path, map_location="cpu", weights_only=True)
     if "model_state_dict" not in state or "num_edges" not in state:
@@ -402,13 +486,15 @@ def checkpoint_kind(path: Path) -> str:
     return "ligandmpnn" if "atom_context_num" in state else "proteinmpnn"
 
 
-def locate(settings: MpnnSettings, *, kind_of: Callable[[Path], str] = checkpoint_kind) -> MpnnSettings:
+def locate(
+    settings: MpnnSettings, *, kind_of: Callable[[Path], str] = checkpoint_kind
+) -> MpnnSettings:
     """Return settings with ``checkpoint``, ``model`` and ``variant`` all filled in: the file either given or looked up.
 
     An explicit ``checkpoint`` must exist and (if ``model`` is set explicitly) be of that model. Otherwise the file is
     ``<checkpoints>/<model>/<variant file>`` of :func:`foldjet.models.checkpoints.resolve`; when it is not there the error lists every place that was searched.
     """
-    from foldjet.models import checkpoints  # noqa: PLC0415
+    from foldjet.models import checkpoints
 
     explicit_model = settings.sources.get("model") in ("file", "cli")
     model = settings.model
@@ -417,35 +503,65 @@ def locate(settings: MpnnSettings, *, kind_of: Callable[[Path], str] = checkpoin
             raise SettingsError([f"checkpoint: {settings.checkpoint} does not exist"])
         found = kind_of(settings.checkpoint)
         if explicit_model and model != found:
-            raise SettingsError([f"model {model}, but {settings.checkpoint.name} is a {found} checkpoint"])
-        sources = {**settings.sources, "model": "checkpoint contents"} if not explicit_model else settings.sources
-        return dataclasses.replace(settings, model=found, variant=settings.checkpoint.stem, sources=sources)
+            raise SettingsError(
+                [
+                    f"model {model}, but {settings.checkpoint.name} is a {found} checkpoint"
+                ]
+            )
+        sources = (
+            {**settings.sources, "model": "checkpoint contents"}
+            if not explicit_model
+            else settings.sources
+        )
+        return dataclasses.replace(
+            settings, model=found, variant=settings.checkpoint.stem, sources=sources
+        )
     model = model or "proteinmpnn"
     variant = settings.variant or DEFAULT_VARIANTS[model]
     name = checkpoint_file(model, variant)
     try:
         path = checkpoints.resolve(model, name)
     except FileNotFoundError as error:
-        raise SettingsError([f"no released {model} checkpoint {name!r} (model {model}, variant {variant}): {error}", "or give the file itself: --checkpoint FILE"]) from error
+        raise SettingsError(
+            [
+                f"no released {model} checkpoint {name!r} (model {model}, variant {variant}): {error}",
+                "or give the file itself: --checkpoint FILE",
+            ]
+        ) from error
     found = kind_of(path)
     if found != model:
-        raise SettingsError([f"{path} is a {found} checkpoint, but model {model} was asked for"])
-    return dataclasses.replace(settings, model=model, variant=variant, checkpoint=path, sources={**settings.sources, "checkpoint": f"resolved <checkpoints>/{model}/{name}"})
+        raise SettingsError(
+            [f"{path} is a {found} checkpoint, but model {model} was asked for"]
+        )
+    return dataclasses.replace(
+        settings,
+        model=model,
+        variant=variant,
+        checkpoint=path,
+        sources={
+            **settings.sources,
+            "checkpoint": f"resolved <checkpoints>/{model}/{name}",
+        },
+    )
 
 
 # ---------------------------------------------------------------------------------------------------------------- options
 
 
-def click_options(function: Callable, *, fused: bool, skip: tuple[str, ...] = ()) -> Callable:  # noqa: C901
+def click_options(
+    function: Callable, *, fused: bool, skip: tuple[str, ...] = ()
+) -> Callable:
     """Add the settings' options to a click command: ``design sample`` spelling (``fused=False``) or the ``--mpnn-`` spelling.
 
     Every option defaults to "not given" (``None`` / empty): :func:`resolve` applies the defaults, so a settings file can sit between them
     and the command line. A ``design sample`` option declared elsewhere (``_many_options``) is not declared again.
     """
-    import click  # noqa: PLC0415
+    import click
 
     for setting in reversed(SETTINGS):
-        if setting.key in skip or (fused is False and (setting.fused_only or setting.declared_elsewhere)):
+        if setting.key in skip or (
+            fused is False and (setting.fused_only or setting.declared_elsewhere)
+        ):
             continue
         names = [_prefixed(flag) if fused else flag for flag in setting.flags]
         if fused:
@@ -461,14 +577,27 @@ def click_options(function: Callable, *, fused: bool, skip: tuple[str, ...] = ()
         elif setting.kind in ("list", "map"):
             parameters["multiple"] = True
         elif setting.kind == "int":
-            parameters["type"] = click.IntRange(min=int(setting.minimum)) if setting.minimum is not None else int
+            parameters["type"] = (
+                click.IntRange(min=int(setting.minimum))
+                if setting.minimum is not None
+                else int
+            )
         elif setting.kind == "float":
-            parameters["type"] = click.FloatRange(min=setting.minimum, min_open=setting.open_minimum) if setting.minimum is not None else float
+            parameters["type"] = (
+                click.FloatRange(min=setting.minimum, min_open=setting.open_minimum)
+                if setting.minimum is not None
+                else float
+            )
         elif setting.kind == "choice":
             parameters["type"] = click.Choice(setting.choices)
         elif setting.kind == "path":
             is_file = setting.key in ("checkpoint", "summary")
-            parameters["type"] = click.Path(path_type=Path, dir_okay=not is_file, file_okay=is_file, exists=setting.key == "checkpoint")
+            parameters["type"] = click.Path(
+                path_type=Path,
+                dir_okay=not is_file,
+                file_okay=is_file,
+                exists=setting.key == "checkpoint",
+            )
         function = click.option(*names, dest, **parameters)(function)
     return function
 
@@ -478,13 +607,15 @@ def _prefixed(flag: str) -> str:
     pieces = []
     for piece in flag.split("/"):
         body = piece[2:]
-        pieces.append(f"--no-mpnn-{body[3:]}" if body.startswith("no-") else f"--mpnn-{body}")
+        pieces.append(
+            f"--no-mpnn-{body[3:]}" if body.startswith("no-") else f"--mpnn-{body}"
+        )
     return "/".join(pieces)
 
 
 def given(*, fused: bool) -> dict[str, Any]:
     """``{key: value}`` of the settings the command line itself gave (not click's defaults), for :func:`resolve`'s ``cli``."""
-    import click  # noqa: PLC0415
+    import click
 
     ctx = click.get_current_context()
     out: dict[str, Any] = {}
@@ -510,7 +641,9 @@ def given(*, fused: bool) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------------------------- per-design layering
 
 
-def interface_mask(structure: Structure, chains: tuple[str, ...], cutoff: float, metric: str = "cbeta") -> np.ndarray:
+def interface_mask(
+    structure: Structure, chains: tuple[str, ...], cutoff: float, metric: str = "cbeta"
+) -> np.ndarray:
     """``[L]`` bool: the residues of ``chains`` (default: all) whose virtual C-beta is within ``cutoff`` angstrom of another chain's C-beta or a ligand atom.
 
     The C-beta is placed from N, CA, C as ProteinMPNN does (``-0.58273431 a + 0.56802827 b - 0.54067466 c + CA``).
@@ -519,12 +652,12 @@ def interface_mask(structure: Structure, chains: tuple[str, ...], cutoff: float,
     a ligand atom (BindCraft's ``hotspot_residues``, BindCraft2's ``binder_target_contact_masks``, BoltzDesign1's interface); it needs
     ``structure.atom_coordinates`` (every structure read from a file or built from a generator's atom table has them).
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     if metric == "atoms":
         return _atom_interface(structure, chains, cutoff)
 
-    from foldjet.design.structure import host_backbone  # noqa: PLC0415
+    from foldjet.design.structure import host_backbone
 
     backbone = host_backbone(structure).astype(np.float64)
     n, ca, c = backbone[:, 0], backbone[:, 1], backbone[:, 2]
@@ -533,19 +666,27 @@ def interface_mask(structure: Structure, chains: tuple[str, ...], cutoff: float,
     cb = -0.58273431 * a + 0.56802827 * b - 0.54067466 * c_ + ca
     present = np.asarray(structure.residue_mask, bool)
     letters = np.asarray(structure.chain_id).astype(str)
-    designed = present & (np.isin(letters, list(chains)) if chains else np.ones(len(letters), bool))
+    designed = present & (
+        np.isin(letters, list(chains)) if chains else np.ones(len(letters), bool)
+    )
     distances = np.linalg.norm(cb[:, None, :] - cb[None, :, :], axis=-1)
     other = (letters[:, None] != letters[None, :]) & present[None, :]
     near = (distances < cutoff) & other
     mask = near.any(1)
     if len(structure.ligand_types):
-        toward = np.linalg.norm(cb[:, None, :] - np.asarray(structure.ligand_coordinates, np.float64)[None, :, :], axis=-1)
+        toward = np.linalg.norm(
+            cb[:, None, :]
+            - np.asarray(structure.ligand_coordinates, np.float64)[None, :, :],
+            axis=-1,
+        )
         mask |= (toward < cutoff).any(1)
     return mask & designed
 
 
-def _atom_interface(structure: Structure, chains: tuple[str, ...], cutoff: float) -> np.ndarray:
-    import numpy as np  # noqa: PLC0415
+def _atom_interface(
+    structure: Structure, chains: tuple[str, ...], cutoff: float
+) -> np.ndarray:
+    import numpy as np
 
     if structure.atom_coordinates is None:
         message = "interface atoms: the structure holds no atom coordinates (a backbone-only hand-off); use --interface cbeta"
@@ -554,25 +695,45 @@ def _atom_interface(structure: Structure, chains: tuple[str, ...], cutoff: float
     row = np.asarray(structure.atom_residue)
     letters = np.asarray(structure.chain_id).astype(str)
     present = np.asarray(structure.residue_mask, bool)
-    designed = present & (np.isin(letters, list(chains)) if chains else np.ones(len(letters), bool))
+    designed = present & (
+        np.isin(letters, list(chains)) if chains else np.ones(len(letters), bool)
+    )
     chain_of = letters[row]
     mask = np.zeros(len(letters), bool)
     targets = [(atoms, chain_of)]
     if len(structure.ligand_types):
-        targets.append((np.asarray(structure.ligand_coordinates, np.float64), np.full(len(structure.ligand_types), "\0")))
+        targets.append(
+            (
+                np.asarray(structure.ligand_coordinates, np.float64),
+                np.full(len(structure.ligand_types), "\0"),
+            )
+        )
     limit = cutoff * cutoff
     mine = np.flatnonzero(designed[row])
     for start in range(0, len(mine), 1024):
         chunk = mine[start : start + 1024]
         hit = np.zeros(len(chunk), bool)
         for coordinates, owner in targets:
-            squared = ((atoms[chunk][:, None, :] - coordinates[None, :, :]) ** 2).sum(-1)
-            hit |= ((squared <= limit) & (chain_of[chunk][:, None] != owner[None, :])).any(1)
+            squared = ((atoms[chunk][:, None, :] - coordinates[None, :, :]) ** 2).sum(
+                -1
+            )
+            hit |= (
+                (squared <= limit) & (chain_of[chunk][:, None] != owner[None, :])
+            ).any(1)
         mask[row[chunk[hit]]] = True
     return mask
 
 
-def layer_options(given: Options, structure: Structure, *, ligand: bool = True, redesign: tuple[str, ...] = (), fix_interface: float = 0.0, chains: tuple[str, ...] = (), interface: str = "cbeta") -> Options:
+def layer_options(
+    given: Options,
+    structure: Structure,
+    *,
+    ligand: bool = True,
+    redesign: tuple[str, ...] = (),
+    fix_interface: float = 0.0,
+    chains: tuple[str, ...] = (),
+    interface: str = "cbeta",
+) -> Options:
     """``given`` (a design's own options, e.g. the generator's) with the run's settings that are per-design underneath it.
 
     A design's own value wins (``ligand``, ``redesigned``, ``chains``); the interface residues are added to its ``fixed`` entries. Returns ``given``
@@ -584,9 +745,17 @@ def layer_options(given: Options, structure: Structure, *, ligand: bool = True, 
     if redesign and not given.redesigned:
         changes["redesigned"] = redesign
     if fix_interface > 0:
-        from foldjet.design.fused import fixed_entries  # noqa: PLC0415
+        from foldjet.design.fused import fixed_entries
 
-        entries = fixed_entries(structure, interface_mask(structure, given.chains if given.chains is not None else chains, fix_interface, interface))
+        entries = fixed_entries(
+            structure,
+            interface_mask(
+                structure,
+                given.chains if given.chains is not None else chains,
+                fix_interface,
+                interface,
+            ),
+        )
         if entries:
             changes["fixed"] = (*given.fixed, *entries)
     return dataclasses.replace(given, **changes) if changes else given

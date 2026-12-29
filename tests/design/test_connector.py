@@ -387,7 +387,7 @@ def _build(module: torch.nn.Module, *, backend: str) -> torch.nn.Module:
     return connector.real(stack, "toy")
 
 
-def _wrap(stack: torch.nn.Module, module: torch.nn.Module, *, tag: str = "engine"):  # noqa: ANN202
+def _wrap(stack: torch.nn.Module, module: torch.nn.Module, *, tag: str = "engine"):
     del module
 
     def forward(value: object) -> str:
@@ -396,7 +396,7 @@ def _wrap(stack: torch.nn.Module, module: torch.nn.Module, *, tag: str = "engine
     return forward
 
 
-def _only(module: torch.nn.Module, *, tag: str = "engine"):  # noqa: ANN202
+def _only(module: torch.nn.Module, *, tag: str = "engine"):
     """A part with no stack of its own: it only wraps upstream's forward."""
     inner = module.forward
 
@@ -607,7 +607,12 @@ def test_a_checkpoint_switch_connects_the_model_again_over_the_new_weights():
         assert log == ["on"]
         assert one("a") == "ran:a"
         assert one.load_checkpoint_weights("b") == "loaded:b"
-        assert log == ["on", "on", "off", "on"]  # the old connection off before the new one goes on
+        assert log == [
+            "on",
+            "on",
+            "off",
+            "on",
+        ]  # the old connection off before the new one goes on
         assert one("c") == "ran:c"
         assert len(moves) == 2  # still one entry per model
     assert log[-2:] == ["off", "off"]
@@ -637,76 +642,109 @@ def test_a_model_built_ahead_is_connected_by_ensure():
 
 
 def test_fine_bucket_follows_the_engine_switch_and_the_tight_extent_config():
-    from foldjet.config import scoped_config
-
     from foldjet_engine import _switches
+
+    from foldjet.config import scoped_config
 
     assert connector.fine_bucket() == connector.BUCKET
     with _switches.override(**{connector.FINE_ENV: "1"}):
         assert connector.fine_bucket() == connector.FINE_BUCKET
-        assert connector.fine_bucket(128) == 128  # only the default design bucket is refined
+        assert (
+            connector.fine_bucket(128) == 128
+        )  # only the default design bucket is refined
         with scoped_config({"design.tight_extent": False}):
             assert connector.fine_bucket() == connector.BUCKET
 
 
-def test_af2_extent_is_16_rows_on_an_h100_only_and_follows_the_tight_extent_config(monkeypatch):
+def test_af2_extent_is_16_rows_on_an_h100_only_and_follows_the_tight_extent_config(
+    monkeypatch,
+):
     from foldjet.config import scoped_config
 
     monkeypatch.setattr(connector, "_hopper", lambda: False)
-    assert connector.af2_extent() == connector.BUCKET  # any other card keeps the 64 bucket
+    assert (
+        connector.af2_extent() == connector.BUCKET
+    )  # any other card keeps the 64 bucket
     monkeypatch.setattr(connector, "_hopper", lambda: True)
     assert connector.af2_extent() == connector.FINE_BUCKET
-    assert connector.af2_extent(128) == 128 and connector.af2_extent(0) == 0  # only the default design bucket is refined
+    assert (
+        connector.af2_extent(128) == 128 and connector.af2_extent(0) == 0
+    )  # only the default design bucket is refined
     with scoped_config({"design.tight_extent": False}):
         assert connector.af2_extent() == connector.BUCKET
 
 
-def test_af2_fine_kernels_scope_turns_the_engine_granule_16_attention_on_and_back_off(monkeypatch):
+def test_af2_fine_kernels_scope_turns_the_engine_granule_16_attention_on_and_back_off(
+    monkeypatch,
+):
     pytest.importorskip("foldjet_engine")
-    from foldjet.config import scoped_config
-
     from foldjet_engine import _switches
     from foldjet_engine.kernels.triangle_attention.cuda import h100_up64
+
+    from foldjet.config import scoped_config
 
     monkeypatch.setattr(connector, "_hopper", lambda: True)
     before = h100_up64.FINE
     with connector.af2_fine_kernels(connector.BUCKET):
         assert h100_up64.FINE == 1 and _switches.ENV.get(connector.FINE_ENV, "0") == "1"
         assert h100_up64.fine(160) and not h100_up64.fine(192)
-    assert h100_up64.FINE == before
+    assert before == h100_up64.FINE
     with connector.af2_fine_kernels(128):  # another bucket: nothing changes
-        assert h100_up64.FINE == before
-    with scoped_config({"design.tight_extent": False}), connector.af2_fine_kernels(connector.BUCKET):
-        assert h100_up64.FINE == before
+        assert before == h100_up64.FINE
+    with (
+        scoped_config({"design.tight_extent": False}),
+        connector.af2_fine_kernels(connector.BUCKET),
+    ):
+        assert before == h100_up64.FINE
 
 
-def test_boltz_extent_is_16_rows_on_an_h100_only_and_follows_the_tight_extent_config(monkeypatch):
+def test_boltz_extent_is_16_rows_on_an_h100_only_and_follows_the_tight_extent_config(
+    monkeypatch,
+):
     from foldjet.config import scoped_config
 
     monkeypatch.setattr(connector, "_hopper", lambda: False)
-    assert connector.boltz_extent() == connector.BUCKET  # any other card keeps the 64 bucket
+    assert (
+        connector.boltz_extent() == connector.BUCKET
+    )  # any other card keeps the 64 bucket
     monkeypatch.setattr(connector, "_hopper", lambda: True)
     assert connector.boltz_extent() == connector.FINE_BUCKET
-    assert connector.boltz_extent(128) == 128 and connector.boltz_extent(0) == 0  # only the default design bucket is refined
+    assert (
+        connector.boltz_extent(128) == 128 and connector.boltz_extent(0) == 0
+    )  # only the default design bucket is refined
     with scoped_config({"design.tight_extent": False}):
         assert connector.boltz_extent() == connector.BUCKET
 
 
-def test_boltz_fine_kernels_scope_turns_the_granule_16_attention_and_the_d128_rowpad_trimul_on_and_back_off(monkeypatch):
+def test_boltz_fine_kernels_scope_turns_the_granule_16_attention_and_the_d128_rowpad_trimul_on_and_back_off(
+    monkeypatch,
+):
     pytest.importorskip("foldjet_engine")
-    from foldjet.config import scoped_config
-
     from foldjet_engine.kernels.integrations import trimul_h100
     from foldjet_engine.kernels.triangle_attention.cuda import h100_up64
+
+    from foldjet.config import scoped_config
 
     monkeypatch.setattr(connector, "_hopper", lambda: True)
     before = (h100_up64.FINE, trimul_h100.ROWPAD_D128)
     with connector.boltz_fine_kernels(connector.BUCKET):
-        assert h100_up64.FINE == 1 and trimul_h100.ROWPAD_D128 is True and h100_up64.nofill()  # + the pre-filled LSE / delta padding rows
-        assert h100_up64.kvsplit() == 1  # + the split-tail key-side backward (bit-identical; the engine default stays 0)
-    assert (h100_up64.FINE, trimul_h100.ROWPAD_D128) == before and not h100_up64.nofill() and h100_up64.kvsplit() == 0
+        assert (
+            h100_up64.FINE == 1
+            and trimul_h100.ROWPAD_D128 is True
+            and h100_up64.nofill()
+        )  # + the pre-filled LSE / delta padding rows
+        assert (
+            h100_up64.kvsplit() == 1
+        )  # + the split-tail key-side backward (bit-identical; the engine default stays 0)
+    assert (
+        before == (h100_up64.FINE, trimul_h100.ROWPAD_D128)
+        and not h100_up64.nofill()
+        and h100_up64.kvsplit() == 0
+    )
     with connector.boltz_fine_kernels(128):  # another bucket: nothing changes
-        assert (h100_up64.FINE, trimul_h100.ROWPAD_D128) == before
-    with scoped_config({"design.tight_extent": False}), connector.boltz_fine_kernels(connector.BUCKET):
-        assert (h100_up64.FINE, trimul_h100.ROWPAD_D128) == before
-
+        assert before == (h100_up64.FINE, trimul_h100.ROWPAD_D128)
+    with (
+        scoped_config({"design.tight_extent": False}),
+        connector.boltz_fine_kernels(connector.BUCKET),
+    ):
+        assert before == (h100_up64.FINE, trimul_h100.ROWPAD_D128)

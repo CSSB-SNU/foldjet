@@ -37,7 +37,7 @@ def apply_default_alloc_conf() -> bool:
     torch = sys.modules.get("torch")  # only when the caller imported it already
     if torch is not None and torch.cuda.is_initialized():
         # torch.cuda._set_allocator_settings is deprecated in favour of this one
-        torch._C._accelerator_setAllocatorSettings(DEFAULT_ALLOC_CONF)  # noqa: SLF001
+        torch._C._accelerator_setAllocatorSettings(DEFAULT_ALLOC_CONF)
     return True
 
 

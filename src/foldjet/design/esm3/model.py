@@ -29,7 +29,14 @@ from typing import TYPE_CHECKING
 
 import torch
 import torch.nn.functional as F
-from foldjet_engine.modules import AddLayerNorm, GeometricAttentionCore, LayerNorm, QKNormRotary, RotaryQK, SwiGLUGate
+from foldjet_engine.modules import (
+    AddLayerNorm,
+    GeometricAttentionCore,
+    LayerNorm,
+    QKNormRotary,
+    RotaryQK,
+    SwiGLUGate,
+)
 from torch import nn
 
 from foldjet.design.esm3 import constants as C
@@ -93,10 +100,17 @@ def swiglu_hidden(expansion_ratio: float, d_model: int) -> int:
     return int(((expansion_ratio * d_model) + 255) // 256 * 256)
 
 
-def rotary_tables(length: int, head_dim: int, device: torch.device, base: float = 10000.0):
+def rotary_tables(
+    length: int, head_dim: int, device: torch.device, base: float = 10000.0
+):
     """``(cos, sin)`` of shape ``[length, head_dim]`` (fp32), the half-split layout of the release."""
-    inv_freq = 1.0 / (base ** (torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim))
-    freqs = torch.outer(torch.arange(length, device=device, dtype=torch.float32), inv_freq)
+    inv_freq = 1.0 / (
+        base
+        ** (torch.arange(0, head_dim, 2, device=device, dtype=torch.float32) / head_dim)
+    )
+    freqs = torch.outer(
+        torch.arange(length, device=device, dtype=torch.float32), inv_freq
+    )
     cos, sin = freqs.cos(), freqs.sin()
     return torch.cat([cos, cos], -1), torch.cat([sin, sin], -1)
 
@@ -116,27 +130,43 @@ class Attention(nn.Module):
     of a column block, one launch); without them (the function decoder) the rotary embedding is ``RotaryQK`` on the columns of the projection.
     """
 
-    def __init__(self, d_model: int, n_heads: int, bias: bool = False, qk_layernorm: bool = True) -> None:
+    def __init__(
+        self, d_model: int, n_heads: int, bias: bool = False, qk_layernorm: bool = True
+    ) -> None:
         super().__init__()
         self.d_model, self.n_heads = d_model, n_heads
         self.d_head = d_model // n_heads
-        self.layernorm_qkv = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, d_model * 3, bias=bias))
+        self.layernorm_qkv = nn.Sequential(
+            LayerNorm(d_model), nn.Linear(d_model, d_model * 3, bias=bias)
+        )
         self.out_proj = nn.Linear(d_model, d_model, bias=bias)
         if qk_layernorm:
-            self.q_ln = LayerNorm(d_model, bias=bias)  # parameter holders: the op below takes their weights
+            self.q_ln = LayerNorm(
+                d_model, bias=bias
+            )  # parameter holders: the op below takes their weights
             self.k_ln = LayerNorm(d_model, bias=bias)
             self.qk = QKNormRotary(n_heads, self.d_head)
         else:
-            self.rotary = RotaryQK(n_heads, self.d_head)  # no parameters: the rotary embedding of q and k as one engine op
+            self.rotary = RotaryQK(
+                n_heads, self.d_head
+            )  # no parameters: the rotary embedding of q and k as one engine op
 
-    def forward(self, x: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor], key_mask: torch.Tensor | None, normed: torch.Tensor | None = None):
+    def forward(
+        self,
+        x: torch.Tensor,
+        rope: tuple[torch.Tensor, torch.Tensor],
+        key_mask: torch.Tensor | None,
+        normed: torch.Tensor | None = None,
+    ):
         """``normed``: ``layernorm_qkv[0](x)`` when the caller already has it (a fused residual add + LayerNorm)."""
         batch, length, _ = x.shape
         norm, project = self.layernorm_qkv
         qkv = project(norm(x) if normed is None else normed)
         d = self.d_model
         if hasattr(self, "qk"):
-            query, key = self.qk(qkv, self.q_ln.weight, self.k_ln.weight, *rope)  # [B, L, H, D]
+            query, key = self.qk(
+                qkv, self.q_ln.weight, self.k_ln.weight, *rope
+            )  # [B, L, H, D]
             value = qkv[..., 2 * d :]
         else:
             query, key, value = qkv.chunk(3, dim=-1)
@@ -158,29 +188,59 @@ class GeometricReasoning(nn.Module):
     taken in chunks so the ``[B, H, L, L]`` fp32 score tensor never exists whole.
     """
 
-    def __init__(self, c_s: int, v_heads: int, bias: bool = False, head_chunk: int = 64) -> None:
+    def __init__(
+        self, c_s: int, v_heads: int, bias: bool = False, head_chunk: int = 64
+    ) -> None:
         super().__init__()
         self.c_s, self.v_heads, self.head_chunk = c_s, v_heads, head_chunk
-        self.core = GeometricAttentionCore(v_heads, head_chunk)  # no parameters: the score / softmax / value core as one engine op
+        self.core = GeometricAttentionCore(
+            v_heads, head_chunk
+        )  # no parameters: the score / softmax / value core as one engine op
         self.s_norm = LayerNorm(c_s, bias=bias)
         self.proj = nn.Linear(c_s, 4 * v_heads * 3 + v_heads * 3, bias=bias)
         self.out_proj = nn.Linear(v_heads * 3, c_s, bias=bias)
         self.distance_scale_per_head = nn.Parameter(torch.zeros(v_heads))
         self.rotation_scale_per_head = nn.Parameter(torch.zeros(v_heads))
 
-    def forward(self, s: torch.Tensor, rot: torch.Tensor, trans: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        s: torch.Tensor,
+        rot: torch.Tensor,
+        trans: torch.Tensor,
+        valid: torch.Tensor,
+    ) -> torch.Tensor:
         batch, length, _ = s.shape
         v = self.v_heads
-        vec_rot, vec_dist = self.proj(self.s_norm(s)).float().split([v * 9, v * 6], dim=-1)
-        rotated = torch.einsum("bsij,bshj->bshi", rot, vec_rot.reshape(batch, length, 3 * v, 3))
+        vec_rot, vec_dist = (
+            self.proj(self.s_norm(s)).float().split([v * 9, v * 6], dim=-1)
+        )
+        rotated = torch.einsum(
+            "bsij,bshj->bshi", rot, vec_rot.reshape(batch, length, 3 * v, 3)
+        )
         query_rot, key_rot, value = rotated.split([v, v, v], dim=2)
-        placed = torch.einsum("bsij,bshj->bshi", rot, vec_dist.reshape(batch, length, 2 * v, 3)) + trans[:, :, None, :]
+        placed = (
+            torch.einsum(
+                "bsij,bshj->bshi", rot, vec_dist.reshape(batch, length, 2 * v, 3)
+            )
+            + trans[:, :, None, :]
+        )
         query_dist, key_dist = placed.split([v, v], dim=2)
 
         rotation_weight = F.softplus(self.rotation_scale_per_head.float())
         distance_weight = F.softplus(self.distance_scale_per_head.float())
-        out = self.core(query_dist, key_dist, query_rot, key_rot, value, rotation_weight, distance_weight, valid.contiguous())  # [B, L, v, 3], engine op
-        out = torch.einsum("bsji,bshj->bshi", rot, out)  # back into each residue's own frame
+        out = self.core(
+            query_dist,
+            key_dist,
+            query_rot,
+            key_rot,
+            value,
+            rotation_weight,
+            distance_weight,
+            valid.contiguous(),
+        )  # [B, L, v, 3], engine op
+        out = torch.einsum(
+            "bsji,bshj->bshi", rot, out
+        )  # back into each residue's own frame
         out = out.reshape(batch, length, 3 * v).masked_fill(~valid[..., None], 0.0)
         return self.out_proj(out.to(s.dtype))
 
@@ -205,9 +265,16 @@ class Block(nn.Module):
         if use_geom_attn:
             self.geom_attn = GeometricReasoning(d_model, v_heads or 0, bias)
         hidden = swiglu_hidden(expansion_ratio, d_model)
-        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=bias), SwiGLUGate(hidden), nn.Linear(hidden, d_model, bias=bias))
+        self.ffn = nn.Sequential(
+            LayerNorm(d_model),
+            nn.Linear(d_model, hidden * 2, bias=bias),
+            SwiGLUGate(hidden),
+            nn.Linear(hidden, d_model, bias=bias),
+        )
         self.alpha = 1.0 / scaling
-        self.add_norm = AddLayerNorm(d_model, self.alpha)  # no parameters: the scaled residual add and the LayerNorm after it as one engine op
+        self.add_norm = AddLayerNorm(
+            d_model, self.alpha
+        )  # no parameters: the scaled residual add and the LayerNorm after it as one engine op
 
     def feed_forward(self, normed: torch.Tensor) -> torch.Tensor:
         """The FFN of ``normed = ffn[0](x)``."""
@@ -225,10 +292,14 @@ class Block(nn.Module):
         attended = self.attn(x, rope, key_mask, normed)
         if self.use_geom_attn and frames is not None:
             x = torch.add(x, attended, alpha=self.alpha)
-            x, normed = self.add_norm(x, self.geom_attn(x, *frames), ffn_norm.weight, ffn_norm.bias)
+            x, normed = self.add_norm(
+                x, self.geom_attn(x, *frames), ffn_norm.weight, ffn_norm.bias
+            )
         else:
             x, normed = self.add_norm(x, attended, ffn_norm.weight, ffn_norm.bias)
-        return self.add_norm(x, self.feed_forward(normed), next_norm.weight, next_norm.bias)
+        return self.add_norm(
+            x, self.feed_forward(normed), next_norm.weight, next_norm.bias
+        )
 
 
 class Transformer(nn.Module):
@@ -241,7 +312,14 @@ class Transformer(nn.Module):
         super().__init__()
         scaling = math.sqrt(n_layers / 36) if scale_residue else 1.0
         self.blocks = nn.ModuleList(
-            Block(d_model, n_heads, use_geom_attn=i < n_layers_geom, v_heads=v_heads, scaling=scaling, expansion_ratio=expansion_ratio)
+            Block(
+                d_model,
+                n_heads,
+                use_geom_attn=i < n_layers_geom,
+                v_heads=v_heads,
+                scaling=scaling,
+                expansion_ratio=expansion_ratio,
+            )
             for i in range(n_layers)
         )
         self.norm = LayerNorm(d_model, bias=False)
@@ -266,7 +344,9 @@ class EncodeInputs(nn.Module):
         self.structure_tokens_embed = nn.Embedding(C.CODEBOOK + 5, d_model)
         self.ss8_embed = nn.Embedding(C.SS8_TOKENS, d_model)
         self.sasa_embed = nn.Embedding(C.SASA_TOKENS, d_model)
-        self.function_embed = nn.ModuleList([nn.Embedding(260, d_model // 8, padding_idx=0) for _ in range(8)])
+        self.function_embed = nn.ModuleList(
+            [nn.Embedding(260, d_model // 8, padding_idx=0) for _ in range(8)]
+        )
         self.residue_embed = nn.EmbeddingBag(1478, d_model, mode="sum", padding_idx=0)
 
 
@@ -277,7 +357,12 @@ class OutputHeads(nn.Module):
         super().__init__()
 
         def head(out: int) -> nn.Sequential:
-            return nn.Sequential(nn.Linear(d_model, d_model), nn.GELU(), LayerNorm(d_model), nn.Linear(d_model, out))
+            return nn.Sequential(
+                nn.Linear(d_model, d_model),
+                nn.GELU(),
+                LayerNorm(d_model),
+                nn.Linear(d_model, out),
+            )
 
         self.sequence_head = head(64)
         self.structure_head = head(C.CODEBOOK)
@@ -323,7 +408,9 @@ class ESM3(nn.Module):
         self.output_heads = OutputHeads(d_model)
         self._constant: torch.Tensor | None = None
         self._function_pad: torch.Tensor | None = None
-        self._rope: dict[tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]] = {}
+        self._rope: dict[
+            tuple[int, torch.device], tuple[torch.Tensor, torch.Tensor]
+        ] = {}
 
     @property
     def device(self) -> torch.device:
@@ -334,18 +421,32 @@ class ESM3(nn.Module):
         """Fold the prompt-independent embeddings (mean pLDDT 1.0, no function / residue annotation) into constants."""
         enc, dtype = self.encoder, self.encoder.sequence_embed.weight.dtype
         one = torch.ones(1, device=self.device, dtype=torch.float32)
-        confidence = torch.stack([_rbf16(torch.zeros_like(one)), _rbf16(one)])[:, 0]  # [2, 16]
-        per_res = F.linear(confidence.to(dtype), enc.structure_per_res_plddt_projection.weight, enc.structure_per_res_plddt_projection.bias)
-        average = F.linear(_rbf16(one).to(dtype), enc.plddt_projection.weight, enc.plddt_projection.bias)[0]
+        confidence = torch.stack([_rbf16(torch.zeros_like(one)), _rbf16(one)])[
+            :, 0
+        ]  # [2, 16]
+        per_res = F.linear(
+            confidence.to(dtype),
+            enc.structure_per_res_plddt_projection.weight,
+            enc.structure_per_res_plddt_projection.bias,
+        )
+        average = F.linear(
+            _rbf16(one).to(dtype),
+            enc.plddt_projection.weight,
+            enc.plddt_projection.bias,
+        )[0]
         function = torch.cat([e.weight[0] for e in enc.function_embed], dim=-1)
         # the table indexed by "residue has coordinates": everything that does not depend on a token
-        self._constant = (per_res.float() + (average.float() + function.float())[None]).contiguous()
+        self._constant = (
+            per_res.float() + (average.float() + function.float())[None]
+        ).contiguous()
         self._function_pad = function.float()
 
     def rope(self, length: int) -> tuple[torch.Tensor, torch.Tensor]:
         key = (length, self.device)
         if key not in self._rope:
-            self._rope[key] = rotary_tables(length, self.d_model // self.n_heads, self.device)
+            self._rope[key] = rotary_tables(
+                length, self.d_model // self.n_heads, self.device
+            )
         return self._rope[key]
 
     def embed(self, prompt: Prompt) -> torch.Tensor:
@@ -360,20 +461,39 @@ class ESM3(nn.Module):
         )
         assert self._constant is not None
         total = total + self._constant[prompt.confidence.long()]
-        if prompt.function is not None:  # the 8 depth embeddings side by side; the constant already holds the pad row
+        if (
+            prompt.function is not None
+        ):  # the 8 depth embeddings side by side; the constant already holds the pad row
             assert self._function_pad is not None
-            function = torch.cat([embed(ids) for embed, ids in zip(enc.function_embed, prompt.function.unbind(-1), strict=True)], dim=-1)
+            function = torch.cat(
+                [
+                    embed(ids)
+                    for embed, ids in zip(
+                        enc.function_embed, prompt.function.unbind(-1), strict=True
+                    )
+                ],
+                dim=-1,
+            )
             total = total + function.float() - self._function_pad
-        if prompt.residue is not None:  # a bag of up to 16 ids per position, pad (0) ignored
+        if (
+            prompt.residue is not None
+        ):  # a bag of up to 16 ids per position, pad (0) ignored
             batch, length, bag = prompt.residue.shape
-            bags = F.embedding_bag(prompt.residue.reshape(batch * length, bag), enc.residue_embed.weight, mode="sum", padding_idx=0)
+            bags = F.embedding_bag(
+                prompt.residue.reshape(batch * length, bag),
+                enc.residue_embed.weight,
+                mode="sum",
+                padding_idx=0,
+            )
             total = total + bags.reshape(batch, length, -1).float()
         return total.to(enc.sequence_embed.weight.dtype)
 
     def hidden(self, prompt: Prompt) -> torch.Tensor:
         length = prompt.sequence.shape[1]
         key_mask = None if prompt.real is None else prompt.real[:, None, None, :]
-        return self.transformer(self.embed(prompt), self.rope(length), key_mask, prompt.frames)
+        return self.transformer(
+            self.embed(prompt), self.rope(length), key_mask, prompt.frames
+        )
 
     def logits(self, prompt: Prompt, track: str) -> torch.Tensor:
         """fp32 logits ``[B, L, vocabulary]`` of ``track``."""
@@ -383,7 +503,10 @@ class ESM3(nn.Module):
 
     def all_logits(self, prompt: Prompt) -> dict[str, torch.Tensor]:
         hidden = self.hidden(prompt)
-        return {track: getattr(self.output_heads, name)(hidden).float() for track, name in _HEAD_NAME.items()}
+        return {
+            track: getattr(self.output_heads, name)(hidden).float()
+            for track, name in _HEAD_NAME.items()
+        }
 
 
 def build_prompt(
@@ -418,14 +541,26 @@ def build_prompt(
         # the release's per_res_plddt: 1 where ANY of N / CA / C is finite (a frame needs all three)
         confidence = torch.isfinite(coordinates[..., :3, :]).all(-1).any(-1).long()
         frames = (rot, trans, valid)
-    return Prompt(sequence, structure, secondary_structure, sasa, confidence, real, frames, function, residue)
+    return Prompt(
+        sequence,
+        structure,
+        secondary_structure,
+        sasa,
+        confidence,
+        real,
+        frames,
+        function,
+        residue,
+    )
 
 
 def parameter_names(model: nn.Module) -> Sequence[str]:
     return [name for name, _ in model.named_parameters()]
 
 
-def load_trunk(path: str, device: torch.device | str, dtype: torch.dtype = torch.bfloat16) -> ESM3:
+def load_trunk(
+    path: str, device: torch.device | str, dtype: torch.dtype = torch.bfloat16
+) -> ESM3:
     """Build the open small model and read ``esm3_sm_open_v1.pth`` (a state dict) into it, ``strict``."""
     with meta_build():
         model = ESM3(**C.TRUNK_CONFIG)

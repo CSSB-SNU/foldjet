@@ -48,12 +48,14 @@ def _install_plan(
     161 LayerNorm calls per fold on ``[1, L + 2, 2560]`` bf16).
     ``plan=None``: FoldJet's default plan (``miniworld``), as ``install_engine``.
     """
-    from foldjet.modules.engine.backends import BackendPlan  # noqa: PLC0415
-    from foldjet.modules.engine.policy import apply_plan  # noqa: PLC0415
+    from foldjet.modules.engine.backends import BackendPlan
+    from foldjet.modules.engine.policy import apply_plan
 
     if isinstance(model, torch.nn.Module):
         # what each module connected to, kept for a caller that prints the run's backend line
-        model.foldjet_engine_report = apply_plan(model, BackendPlan.make() if plan is None else plan, device)  # type: ignore[assignment]
+        model.foldjet_engine_report = apply_plan(
+            model, BackendPlan.make() if plan is None else plan, device
+        )  # type: ignore[assignment]
     return model
 
 
@@ -147,8 +149,8 @@ def pair_components(
     """
     # The tower pulls in a pinned Transformers fork; import it only when a
     # family actually asks for one.
-    from foldjet.models import checkpoints  # noqa: PLC0415
-    from foldjet.modules import language_model as tower  # noqa: PLC0415
+    from foldjet.models import checkpoints
+    from foldjet.modules import language_model as tower
 
     if checkpoint is None:
         message = f"{name}'s shim lives beside the model's weights; none were given"
@@ -162,7 +164,9 @@ def pair_components(
         cache,
         "tower",
         lambda: _install_plan(
-            tower.load_esmc(str(checkpoints.resolve("esmc-6b")), device=device, dtype=dtype),
+            tower.load_esmc(
+                str(checkpoints.resolve("esmc-6b")), device=device, dtype=dtype
+            ),
             plan,
             device,
         ),
@@ -190,7 +194,7 @@ def pair_representation(
     release another's reads correlation 0.03 against its native output, which
     is exactly the mistake one shared filename invites.
     """
-    from foldjet.modules import language_model as tower  # noqa: PLC0415
+    from foldjet.modules import language_model as tower
 
     shim, model = pair_components(
         name, checkpoint, device=aatype.device, dtype=dtype, cache=cache, plan=plan
@@ -225,5 +229,5 @@ def pair_representation(
             torch.cuda.empty_cache()
 
     with torch.no_grad():
-        pair = shim(hidden.squeeze(0) if hidden.ndim == 4 else hidden)  # noqa: PLR2004 - a leading batch axis or not
+        pair = shim(hidden.squeeze(0) if hidden.ndim == 4 else hidden)
     return pair.to(dtype)

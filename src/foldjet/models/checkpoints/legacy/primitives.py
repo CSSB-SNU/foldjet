@@ -42,10 +42,10 @@ class OuterProductMean(nn.Module):
         c_msa: int = 64,
         num_output_channel: int = 128,
         num_outer_channel: int = 32,
-        projection_bias: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        projection_bias: bool = False,
         groups: int = 1,
-        bias_after_norm: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
-        clamped_norm: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        bias_after_norm: bool = False,
+        clamped_norm: bool = False,
     ) -> None:
         super().__init__()
         self.c_msa = c_msa
@@ -80,7 +80,7 @@ class OuterProductMean(nn.Module):
         if self.groups > 1:
             return self._grouped(left, right)
         if not (self.bias_after_norm or self.clamped_norm):
-            from foldjet.models.checkpoints.legacy.reference.attention import (  # noqa: PLC0415 - deferred until the ungrouped path runs (import time)
+            from foldjet.models.checkpoints.legacy.reference.attention import (
                 af3_outer_product_mean,
             )
 

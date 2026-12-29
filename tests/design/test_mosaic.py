@@ -18,7 +18,11 @@ import torch
 
 from foldjet.design.hallucination import optimiser
 from foldjet.design.hallucination.loop import Hallucination
-from foldjet.design.hallucination.losses import Layout, binder_losses, offset_from_residue_index
+from foldjet.design.hallucination.losses import (
+    Layout,
+    binder_losses,
+    offset_from_residue_index,
+)
 from foldjet.design.hallucination.spec import MODELS, MOSAIC, spec_for
 from foldjet.design.readout import MOSAIC_BOLTZ2_BINS, Prediction
 
@@ -48,7 +52,7 @@ def np_log_softmax(x: np.ndarray) -> np.ndarray:
 def np_contact_cross_entropy(logits: np.ndarray, cutoff: float) -> np.ndarray:
     """``contact_cross_entropy``: ``sum(px_ * log_softmax)`` with ``px_`` renormalised below the cutoff."""
     log_p = np_log_softmax(logits)
-    mask = BINS < cutoff
+    mask = cutoff > BINS
     shifted = np.where(mask, log_p, -np.inf)
     px = np.exp(shifted - shifted.max(-1, keepdims=True))
     px = px / px.sum(-1, keepdims=True)
@@ -64,7 +68,9 @@ def np_within_binder_contact(logits: np.ndarray, binder: int) -> float:
     return -float(top.mean(-1).mean())
 
 
-def np_binder_target_contact(logits: np.ndarray, binder: int, epitope: list[int] | None) -> float:
+def np_binder_target_contact(
+    logits: np.ndarray, binder: int, epitope: list[int] | None
+) -> float:
     """``BinderTargetContact`` (top-3 over target columns, 20 A)."""
     block = np_contact_cross_entropy(logits[:binder, binder:], 20.0)
     if epitope is not None:
@@ -77,7 +83,7 @@ def np_helix(logits: np.ndarray, binder: int) -> float:
     """``HelixLoss``: ``elu(-2 - mean diag3 log P(d < 6))``."""
     log_p = np_log_softmax(logits[:binder, :binder])
     mask = BINS < 6.0
-    from scipy.special import logsumexp  # noqa: PLC0415
+    from scipy.special import logsumexp
 
     log_contact = logsumexp(log_p[..., mask], axis=-1)
     value = np.diagonal(log_contact, 3).mean()
@@ -85,7 +91,9 @@ def np_helix(logits: np.ndarray, binder: int) -> float:
     return float(x if x > 0 else np.expm1(x))
 
 
-def np_radius_of_gyration(logits: np.ndarray, binder: int, target: float | None) -> float:
+def np_radius_of_gyration(
+    logits: np.ndarray, binder: int, target: float | None
+) -> float:
     """``DistogramRadiusOfGyration``: the whole-matrix mean with a zero diagonal."""
     p = np.exp(np_log_softmax(logits[:binder, :binder]))
     squared = (p * BINS**2).sum(-1)
@@ -121,7 +129,9 @@ def layout_for(total: int, binder: int, hotspot=None) -> Layout:
     )
 
 
-def our_terms(logits_first: np.ndarray, binder: int, spec=MOSAIC, hotspot=None) -> dict[str, float]:
+def our_terms(
+    logits_first: np.ndarray, binder: int, spec=MOSAIC, hotspot=None
+) -> dict[str, float]:
     logits = torch.as_tensor(binder_last(logits_first, binder), dtype=torch.float64)
     prediction = Prediction(distogram_logits=logits)
     layout = layout_for(logits.shape[0], binder, hotspot)
@@ -132,7 +142,11 @@ def our_terms(logits_first: np.ndarray, binder: int, spec=MOSAIC, hotspot=None) 
 def test_spec_row_is_mosaics_readme_objective() -> None:
     row = spec_for("mosaic")
     assert "mosaic" in MODELS and row is MOSAIC
-    assert row.optimiser == "simplex_apgm" and row.momentum == 0.9 and row.learning_rate == 0.1
+    assert (
+        row.optimiser == "simplex_apgm"
+        and row.momentum == 0.9
+        and row.learning_rate == 0.1
+    )
     assert dict(row.weights) == {"i_con": 4.0, "rg": 1.0, "con": 1.0, "helix": 0.3}
     assert row.stages[0].iters == 150 and row.width == 20 and row.omit == ""
     assert MOSAIC_BOLTZ2_BINS.values().tolist() == pytest.approx(BINS.tolist())
@@ -141,10 +155,16 @@ def test_spec_row_is_mosaics_readme_objective() -> None:
 def test_distogram_terms_match_mosaic_in_float64(logits_first) -> None:
     logits, binder = logits_first
     ours = our_terms(logits, binder)
-    assert ours["con"] == pytest.approx(np_within_binder_contact(logits, binder), rel=1e-9)
-    assert ours["i_con"] == pytest.approx(np_binder_target_contact(logits, binder, None), rel=1e-9)
+    assert ours["con"] == pytest.approx(
+        np_within_binder_contact(logits, binder), rel=1e-9
+    )
+    assert ours["i_con"] == pytest.approx(
+        np_binder_target_contact(logits, binder, None), rel=1e-9
+    )
     assert ours["helix"] == pytest.approx(np_helix(logits, binder), rel=1e-9)
-    assert ours["rg"] == pytest.approx(np_radius_of_gyration(logits, binder, 15.0), rel=1e-9)
+    assert ours["rg"] == pytest.approx(
+        np_radius_of_gyration(logits, binder, 15.0), rel=1e-9
+    )
 
 
 def test_epitope_restricts_the_target_columns_not_the_rows(logits_first) -> None:
@@ -156,11 +176,13 @@ def test_epitope_restricts_the_target_columns_not_the_rows(logits_first) -> None
 
 
 def test_default_rg_target_is_the_globular_estimate(logits_first) -> None:
-    from dataclasses import replace  # noqa: PLC0415
+    from dataclasses import replace
 
     logits, binder = logits_first
     ours = our_terms(logits, binder, spec=replace(MOSAIC, rg_target=None))
-    assert ours["rg"] == pytest.approx(np_radius_of_gyration(logits, binder, None), rel=1e-9)
+    assert ours["rg"] == pytest.approx(
+        np_radius_of_gyration(logits, binder, None), rel=1e-9
+    )
 
 
 # ---------------------------------------------------------------- the optimiser
@@ -195,7 +217,11 @@ def test_apgm_step_is_mosaics_in_float64(scale) -> None:
     expected = np_apgm_step(x, prev, grad_v, momentum=0.9, stepsize=0.1)
     # the loop differentiates with respect to x, through v = x + m (x - prev): (1 + m) * grad_v
     got = optimiser.apgm_next(
-        torch.as_tensor(x), torch.as_tensor(prev), torch.as_tensor(grad_v * 1.9), momentum=0.9, stepsize=0.1
+        torch.as_tensor(x),
+        torch.as_tensor(prev),
+        torch.as_tensor(grad_v * 1.9),
+        momentum=0.9,
+        stepsize=0.1,
     )
     assert np.abs(got.numpy() - expected).max() < 1e-12
 
@@ -210,7 +236,7 @@ class _Stub:
         self.b = torch.randn(6, 64, generator=g, dtype=torch.float64)
         self.c = torch.randn(total, total, 64, generator=g, dtype=torch.float64)
 
-    def __call__(self, feats, *, soft_sequence, num_recycles=0, **_):  # noqa: ANN001
+    def __call__(self, feats, *, soft_sequence, num_recycles=0, **_):
         z = soft_sequence.to(torch.float64) @ self.a
         pair = (z[:, None, :] * z[None, :, :]) @ self.b
         logits = pair + self.c
@@ -222,16 +248,25 @@ def make_loop(seed: int = 0) -> Hallucination:
     stub = _Stub(target + binder)
     aatype = torch.randint(0, 20, (target,), generator=torch.Generator().manual_seed(4))
     return Hallucination(
-        stub, {}, spec=MOSAIC, target_aatype=aatype, binder_len=binder, seed=seed, dtype=torch.float64
+        stub,
+        {},
+        spec=MOSAIC,
+        target_aatype=aatype,
+        binder_len=binder,
+        seed=seed,
+        dtype=torch.float64,
     )
 
 
 def test_loop_follows_mosaics_apgm_trajectory_in_float64() -> None:
-    from foldjet.design.hallucination.losses import weighted_total  # noqa: PLC0415
+    from foldjet.design.hallucination.losses import weighted_total
 
     loop = make_loop()
     x = loop.params.clone()
-    assert torch.allclose(x.sum(-1), torch.ones(40, dtype=torch.float64)) and (x >= 0).all()
+    assert (
+        torch.allclose(x.sum(-1), torch.ones(40, dtype=torch.float64))
+        and (x >= 0).all()
+    )
     stage = MOSAIC.stages[0]
     steps = 12
 
@@ -269,18 +304,24 @@ def test_best_design_is_the_iterate_the_best_step_led_to() -> None:
     stage = MOSAIC.stages[0]
     trajectory = loop.run([stage.__class__(stage.name, 6, soft=0.0, dropout=False)])
     assert len(trajectory.sequence) == 40
-    assert torch.allclose(loop.best["params"].sum(-1), torch.ones(40, dtype=torch.float64))
+    assert torch.allclose(
+        loop.best["params"].sum(-1), torch.ones(40, dtype=torch.float64)
+    )
 
 
 # ---------------------------------------------------------------- the command
 def test_runner_knows_mosaic_and_names_what_it_needs(tmp_path) -> None:
-    import rich_click as click  # noqa: PLC0415
+    import rich_click as click
 
-    from foldjet.design.hallucination import runner  # noqa: PLC0415
+    from foldjet.design.hallucination import runner
 
     assert "mosaic" in runner.SETUPS
-    with pytest.raises(click.UsageError, match="boltz2.miniworld.pt"):
-        runner.check(runner.Options(model="mosaic", target=tmp_path / "t.pdb", out=tmp_path / "o"))
+    with pytest.raises(click.UsageError, match=r"boltz2.miniworld.pt"):
+        runner.check(
+            runner.Options(
+                model="mosaic", target=tmp_path / "t.pdb", out=tmp_path / "o"
+            )
+        )
     runner.check(
         runner.Options(
             model="mosaic",
@@ -292,15 +333,22 @@ def test_runner_knows_mosaic_and_names_what_it_needs(tmp_path) -> None:
 
 
 def test_describe_prints_the_apgm_procedure(capsys) -> None:
-    from foldjet.design.hallucination import runner  # noqa: PLC0415
+    from foldjet.design.hallucination import runner
 
-    assert runner.describe(runner.Options(model="mosaic", binder_length=60), as_json=True) == 0
+    assert (
+        runner.describe(runner.Options(model="mosaic", binder_length=60), as_json=True)
+        == 0
+    )
     shown = capsys.readouterr().out
-    assert '"simplex_apgm"' in shown and '"momentum": 0.9' in shown and '"i_con": 4.0' in shown
+    assert (
+        '"simplex_apgm"' in shown
+        and '"momentum": 0.9' in shown
+        and '"i_con": 4.0' in shown
+    )
 
 
 def test_the_design_cli_lists_mosaic() -> None:
-    from foldjet.design import cli  # noqa: PLC0415
+    from foldjet.design import cli
 
     assert "mosaic" in cli.CAPABILITIES["hallucinate"]
 
@@ -315,10 +363,10 @@ needs_release = pytest.mark.skipif(
 
 @needs_release
 def test_sequence_reaches_the_trunk_and_the_graph_is_the_eager_step() -> None:
-    import dataclasses  # noqa: PLC0415
-    from pathlib import Path  # noqa: PLC0415
+    import dataclasses
+    from pathlib import Path
 
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+    from foldjet.design.hallucination import targets
 
     kw = {
         "target": Path(os.environ["MOSAIC_TARGET"]),

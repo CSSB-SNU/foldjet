@@ -1,9 +1,9 @@
-# ruff: noqa: T201
 """FoldJet ESM-IF1 sampling with per-call CUDA-synchronised timers (FoldJet python): ``--calls`` calls of ``--num`` samples of one backbone, one process.
 
 Call 1 is cold (graph capture of the prologue + decoding step); calls 2.. are the warm steady figure. Same loader, sampler and settings as ``foldjet design sample esmif1``
 (``Sampler.sample``: encoder once, ``--num`` rows, CUDA-graph decoding step, read-back and sequence decoding included). Prints one JSON line.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -43,15 +43,38 @@ def main() -> None:
         torch.cuda.synchronize()
         times.append(time.perf_counter() - t)
         first += a.num
-    calls = [{"backbones": [bb], "num": a.num, "first": first + i * a.num, "temperature": 1.0, "seed": a.seed} for i in range(4)]
+    calls = [
+        {
+            "backbones": [bb],
+            "num": a.num,
+            "first": first + i * a.num,
+            "temperature": 1.0,
+            "seed": a.seed,
+        }
+        for i in range(4)
+    ]
     torch.cuda.synchronize()
     t = time.perf_counter()
     for _ in sampler.sample_stream(calls):
         pass
     torch.cuda.synchronize()
     stream = (time.perf_counter() - t) / len(calls)
-    print("IF1FJ " + json.dumps({"load_s": load_s, "call_s": times, "stream_call_s": stream, "num": a.num, "length": bb.target_length, "precision": a.precision,
-                                 "tf32_matmul": torch.backends.cuda.matmul.allow_tf32, "matmul_precision": torch.get_float32_matmul_precision()}), flush=True)
+    print(
+        "IF1FJ "
+        + json.dumps(
+            {
+                "load_s": load_s,
+                "call_s": times,
+                "stream_call_s": stream,
+                "num": a.num,
+                "length": bb.target_length,
+                "precision": a.precision,
+                "tf32_matmul": torch.backends.cuda.matmul.allow_tf32,
+                "matmul_precision": torch.get_float32_matmul_precision(),
+            }
+        ),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

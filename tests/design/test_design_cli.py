@@ -1,10 +1,9 @@
-# ruff: noqa: E501, ANN202
 """The target command line: every old name still answers, every random command has --seed."""
 
 from click.testing import CliRunner
 
-from foldjet.design import commands as old
 from foldjet.design import cli
+from foldjet.design import commands as old
 
 
 def _names(command):
@@ -41,7 +40,14 @@ def test_capabilities_are_the_documented_ones():
     group = cli.design_group
     assert {"generate", "hallucinate", "sequence"} <= set(group.commands)
     # the capability table is the registry's rows, and the one hallucinate command takes the model as its first word
-    assert cli.CAPABILITIES["hallucinate"] == ("bindcraft", "bindcraft2", "boltzdesign1", "ef2inv", "mosaic", "colabdesign")
+    assert cli.CAPABILITIES["hallucinate"] == (
+        "bindcraft",
+        "bindcraft2",
+        "boltzdesign1",
+        "ef2inv",
+        "mosaic",
+        "colabdesign",
+    )
     assert "model" in _names(group.commands["hallucinate"])
 
 
@@ -62,7 +68,6 @@ def test_boltzgen_arguments_are_left_alone():
     given = ("run", "x.yaml")
     out = cli._px_seed({"model": "boltzgen", "seed": 5, "arguments": given})
     assert out["arguments"] == given
-
 
 
 def test_the_sequence_commands_accept_a_leading_model_word():
@@ -95,7 +100,16 @@ def test_hallucinate_goes_through_the_shared_runner(tmp_path):
     """v2 and the old CLI share one path: a model's missing option is the runner's own usage error."""
     result = CliRunner().invoke(
         cli.design_group,
-        ["hallucinate", "ef2inv", "--target", __file__, "--binder-length", "60", "--out", str(tmp_path / "o")],
+        [
+            "hallucinate",
+            "ef2inv",
+            "--target",
+            __file__,
+            "--binder-length",
+            "60",
+            "--out",
+            str(tmp_path / "o"),
+        ],
     )
     assert result.exit_code == 2
     assert "--weights" in result.output

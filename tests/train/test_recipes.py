@@ -111,7 +111,7 @@ def test_the_protenix_recipe_sets_every_documented_value():
     )
 
 
-def test_the_af3_schedule_decays_from_step_zero_and_miniworld_from_the_end_of_the_warmup():  # noqa: E501 - test node id kept (pass tokens)
+def test_the_af3_schedule_decays_from_step_zero_and_miniworld_from_the_end_of_the_warmup():
     protenix = recipes.apply("protenix", TrainConfig())
     lr = lambda step: protenix.max_lr * optim.lr_factor(step, protenix)
     assert lr(0) == 0.0

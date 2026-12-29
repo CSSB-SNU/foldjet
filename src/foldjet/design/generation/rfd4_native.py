@@ -70,7 +70,9 @@ class _SwiGLU(nn.Module):
 
 
 class _RMSLinear(nn.Module):
-    def __init__(self, w_norm: torch.Tensor, w_lin: torch.Tensor, eps: float = 1e-5) -> None:
+    def __init__(
+        self, w_norm: torch.Tensor, w_lin: torch.Tensor, eps: float = 1e-5
+    ) -> None:
         super().__init__()
         self.register_buffer("w_norm", w_norm)
         self.register_buffer("w_lin", w_lin)
@@ -96,16 +98,28 @@ class _TrunkGraph:
         pool: Any,
     ) -> None:
         self.extent = bucket_len
-        self.s_in = torch.zeros((1, bucket_len, token_dim), device=device, dtype=torch.bfloat16)
-        self.z_in = torch.zeros((1, bucket_len, bucket_len, pair_dim), device=device, dtype=torch.bfloat16)
-        self.c_in = torch.zeros((1, bucket_len, cond_dim), device=device, dtype=torch.bfloat16)
+        self.s_in = torch.zeros(
+            (1, bucket_len, token_dim), device=device, dtype=torch.bfloat16
+        )
+        self.z_in = torch.zeros(
+            (1, bucket_len, bucket_len, pair_dim), device=device, dtype=torch.bfloat16
+        )
+        self.c_in = torch.zeros(
+            (1, bucket_len, cond_dim), device=device, dtype=torch.bfloat16
+        )
         self.mask = torch.ones((1, bucket_len), device=device, dtype=torch.bool)
-        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        with (
+            torch.no_grad(),
+            torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False),
+        ):
             # 2 warmups outside the capture populate the engine's weight caches and cuBLAS workspaces. The step's pair input is refilled at every
             # replay, so no static scope (the engine's pair-keyed hoists would go stale); the trunk's kernels build no weight pack in a replay
             # (replay profile: nothing flagged)
             self.graph, (self.s_out, self.z_out) = capture_step(
-                lambda: trunk(self.s_in, self.z_in, self.c_in, self.mask), pool=pool, static=None, model="rfd4"
+                lambda: trunk(self.s_in, self.z_in, self.c_in, self.mask),
+                pool=pool,
+                static=None,
+                model="rfd4",
             )
 
     def replay(
@@ -162,20 +176,29 @@ class NativeRFD4Backend:
         self.seq_head: _RMSLinear | None = None
 
     def load(self, weights: Path, device: torch.device) -> None:
-        import contextlib  # noqa: PLC0415
+        import contextlib
 
         from foldjet_engine.modules import RFD4Trunk, load_rfd4_trunk_state_dict
 
         self.device = device
         ckpt = weights / "model.safetensors" if weights.is_dir() else weights
         # the read (page cache, then card) runs on a thread beside the model build: neither waits for the other
-        reader = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="foldjet-weights")
+        reader = concurrent.futures.ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="foldjet-weights"
+        )
         pending = reader.submit(load_file, str(ckpt), device=str(device))
 
         # Skip random CPU weight draws: load_rfd4_trunk_state_dict strictly overwrites all weights
         @contextlib.contextmanager
         def _skip_init():
-            names = ("kaiming_uniform_", "kaiming_normal_", "xavier_uniform_", "xavier_normal_", "normal_", "uniform_")
+            names = (
+                "kaiming_uniform_",
+                "kaiming_normal_",
+                "xavier_uniform_",
+                "xavier_normal_",
+                "normal_",
+                "uniform_",
+            )
             saved = {n: getattr(torch.nn.init, n) for n in names}
             for n in names:
                 setattr(torch.nn.init, n, lambda t, *_a, **_kw: t)
@@ -187,11 +210,14 @@ class NativeRFD4Backend:
 
         # Build native RFD4Trunk on foldjet-engine (H100 CUDA / 5090 Triton+CUDA)
         cap = torch.cuda.get_device_capability(device)
-        backend, trimul_backend = ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
+        backend, trimul_backend = (
+            ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
+        )
         self._tight_capable = cap == (9, 0)
-        from foldjet.design.rfd4.core import announce_backends  # noqa: PLC0415
+        from foldjet.design.rfd4.core import announce_backends
 
         announce_backends()
+
         def build() -> nn.Module:
             return RFD4Trunk(None, backend=backend, trimul_backend=trimul_backend)
 
@@ -224,9 +250,15 @@ class NativeRFD4Backend:
 
         self.init_linear = _bf16("nn.init_repr_factory.linear_out.weight")
         self.cond_linear = _bf16("nn.cond_factory.linear_out.weight")
-        self.pair_init_linear = _bf16("nn.pair_repr_builder.init_repr_factory.linear_out.weight")
-        self.pair_init_ln = _bf16("nn.pair_repr_builder.init_repr_factory.ln_out.weight")
-        self.pair_cond_linear = _bf16("nn.pair_repr_builder.cond_factory.linear_out.weight")
+        self.pair_init_linear = _bf16(
+            "nn.pair_repr_builder.init_repr_factory.linear_out.weight"
+        )
+        self.pair_init_ln = _bf16(
+            "nn.pair_repr_builder.init_repr_factory.ln_out.weight"
+        )
+        self.pair_cond_linear = _bf16(
+            "nn.pair_repr_builder.cond_factory.linear_out.weight"
+        )
         self.pair_cond_ln = _bf16("nn.pair_repr_builder.cond_factory.ln_out.weight")
         self.pair_adaln_nc = _bf16("nn.pair_repr_builder.adaln.norm_cond.weight")
         self.pair_adaln_g_w = _bf16("nn.pair_repr_builder.adaln.to_gamma.0.weight")
@@ -241,9 +273,15 @@ class NativeRFD4Backend:
             _bf16("nn.transition_c_2.swish_linear.0.weight"),
             _bf16("nn.transition_c_2.linear_out.weight"),
         )
-        self.s_cycle = _RMSLinear(_bf16("nn.s_cycle_norm.weight"), _bf16("nn.s_cycle_proj.weight"))
-        self.z_cycle = _RMSLinear(_bf16("nn.z_cycle_norm.weight"), _bf16("nn.z_cycle_proj.weight"))
-        self.ca_head = _RMSLinear(_bf16("nn.ca_linear.0.weight"), _bf16("nn.ca_linear.1.weight"))
+        self.s_cycle = _RMSLinear(
+            _bf16("nn.s_cycle_norm.weight"), _bf16("nn.s_cycle_proj.weight")
+        )
+        self.z_cycle = _RMSLinear(
+            _bf16("nn.z_cycle_norm.weight"), _bf16("nn.z_cycle_proj.weight")
+        )
+        self.ca_head = _RMSLinear(
+            _bf16("nn.ca_linear.0.weight"), _bf16("nn.ca_linear.1.weight")
+        )
         self.ll_head = _RMSLinear(
             _bf16("nn.local_latents_linear.0.weight"),
             _bf16("nn.local_latents_linear.1.weight"),
@@ -260,10 +298,12 @@ class NativeRFD4Backend:
         key = f"{task.target_cif}:{','.join(task.target_chains)}"
         if key in self._target_cache:
             return self._target_cache[key]
-        from foldjet.design.structure import read_atoms  # noqa: PLC0415
+        from foldjet.design.structure import read_atoms
 
         atoms = read_atoms(task.target_cif)
-        keep = (atoms.atom_name == "CA") & ~atoms.hetero.astype(bool)  # a protein C-alpha (not a calcium ion named CA)
+        keep = (atoms.atom_name == "CA") & ~atoms.hetero.astype(
+            bool
+        )  # a protein C-alpha (not a calcium ion named CA)
         if task.target_chains:
             keep &= np.isin(atoms.chain_id, list(task.target_chains))
         ca_coords = [tuple(float(v) for v in xyz) for xyz in atoms.coord[keep]]
@@ -284,12 +324,19 @@ class NativeRFD4Backend:
     def _extent(self, task: DesignTask, real_len: int, bucket_len: int) -> int:
         """The rows a design's trunk runs at: its real length up to the next 16 (the engine's inference kernels take any multiple of 16: ragged tails,
         the rows past the length masked), never past the bucket; the whole bucket with the spec key ``tight_extent`` / ``design.tight_extent=0`` off
-        and on cards whose trunk is not the H100 one."""
-        if not (self._tight_capable and task.extra.get("tight_extent", True) and tight_extent_on()):
+        and on cards whose trunk is not the H100 one.
+        """
+        if not (
+            self._tight_capable
+            and task.extra.get("tight_extent", True)
+            and tight_extent_on()
+        ):
             return bucket_len
         return min(bucket_len, tight_rows(real_len, quantum=TIGHT_QUANTUM))
 
-    def _get_trunk_graph(self, bucket_len: int, extent: int | None = None) -> _TrunkGraph:
+    def _get_trunk_graph(
+        self, bucket_len: int, extent: int | None = None
+    ) -> _TrunkGraph:
         """One graph per bucket, held at the widest extent its designs asked for so far (a longer design replaces it: a bucket holds at most one)."""
         extent = bucket_len if extent is None else extent
         held = self._trunk_graphs.get(bucket_len)
@@ -332,13 +379,17 @@ class NativeRFD4Backend:
 
         # Initialize coordinates (nm) and 32-dim local latents
         # the noise is drawn at the bucket length and cut to the extent: the same values (the same seeds) whatever the extent
-        x_ca = torch.randn((1, bucket_len, 3), device=device, dtype=torch.float32)[:, :n_rows].contiguous()
+        x_ca = torch.randn((1, bucket_len, 3), device=device, dtype=torch.float32)[
+            :, :n_rows
+        ].contiguous()
         if t_len > 0:
             x_ca[0, :t_len] = torch.from_numpy(target_ca * 0.1).to(device)
         # Zero-COM center designed binder coordinates
         b_mean = (x_ca * emit).sum(dim=1, keepdim=True) / max(binder_len, 1)
         x_ca = torch.where(emit > 0.5, x_ca - b_mean, x_ca)
-        x_ll = torch.randn((1, bucket_len, 32), device=device, dtype=torch.float32)[:, :n_rows].contiguous()
+        x_ll = torch.randn((1, bucket_len, 32), device=device, dtype=torch.float32)[
+            :, :n_rows
+        ].contiguous()
 
         assert self.init_linear is not None and self.cond_linear is not None
         assert self.pair_init_linear is not None and self.pair_init_ln is not None
@@ -347,13 +398,21 @@ class NativeRFD4Backend:
         assert self.pair_adaln_g_b is not None and self.pair_adaln_b_w is not None
         assert self.trans_c1 is not None and self.trans_c2 is not None
         assert self.s_cycle is not None and self.z_cycle is not None
-        assert self.ca_head is not None and self.ll_head is not None and self.seq_head is not None
+        assert (
+            self.ca_head is not None
+            and self.ll_head is not None
+            and self.seq_head is not None
+        )
 
         init_in_dim = self.init_linear.shape[1]
         cond_in_dim = self.cond_linear.shape[1]
         pair_in_dim = self.pair_init_linear.shape[1]
-        seq_feat_buf = torch.zeros((1, n_rows, init_in_dim), device=device, dtype=torch.bfloat16)
-        cond_feat_buf = torch.zeros((1, n_rows, cond_in_dim), device=device, dtype=torch.bfloat16)
+        seq_feat_buf = torch.zeros(
+            (1, n_rows, init_in_dim), device=device, dtype=torch.bfloat16
+        )
+        cond_feat_buf = torch.zeros(
+            (1, n_rows, cond_in_dim), device=device, dtype=torch.bfloat16
+        )
         pair_feat_buf = torch.zeros(
             (1, n_rows, n_rows, pair_in_dim), device=device, dtype=torch.bfloat16
         )
@@ -363,12 +422,14 @@ class NativeRFD4Backend:
         # Official RFD4 thinking_medium front-loaded schedule: 60 steps, 180 total trunk passes,
         # replaying the SAME 1 captured RFD4Trunk CUDA graph in a loop!
         if nsteps == 60:
-            recycle_depths = [6] * 5 + [5] * 10 + [4] * 5 + [3] * 10 + [2] * 20 + [1] * 10
+            recycle_depths = (
+                [6] * 5 + [5] * 10 + [4] * 5 + [3] * 10 + [2] * 20 + [1] * 10
+            )
         else:
             recycle_depths = [3 if s < nsteps // 2 else 2 for s in range(nsteps)]
 
         # H100: the step's statements outside the trunk graph are two kernels (engine ``rfd4_step_glue`` step_pre / step_post)
-        from foldjet.config import get_config  # noqa: PLC0415
+        from foldjet.config import get_config
 
         # (``design.rfd4.step_fuse``; False runs the PyTorch statements)
         fused_step = get_config().design.rfd4.step_fuse and step_glue.serves_step(
@@ -379,7 +440,9 @@ class NativeRFD4Backend:
                 if fused_step:
                     # H100: the time embedding, the packed feature columns and the pair distance features are ONE kernel (the
                     # buffers' other columns are zero from their creation and never written)
-                    t_cat = step_glue.step_pre(ts, step, x_ca, x_ll, seq_feat_buf, cond_feat_buf, pair_feat_buf)
+                    t_cat = step_glue.step_pre(
+                        ts, step, x_ca, x_ll, seq_feat_buf, cond_feat_buf, pair_feat_buf
+                    )
                 else:
                     t_val = ts[step]
                     t_vec = t_val.expand(1, n_rows)
@@ -398,14 +461,23 @@ class NativeRFD4Backend:
 
                     # Pack pair features [pair_dist_rbf (30), ...]
                     pair_feat_buf.zero_()
-                    pair_feat_buf[:, :, :, :30] = _pair_dist_rbf(x_ca).to(torch.bfloat16)
+                    pair_feat_buf[:, :, :, :30] = _pair_dist_rbf(x_ca).to(
+                        torch.bfloat16
+                    )
                 s_init = F.linear(seq_feat_buf, self.init_linear)
                 c = F.linear(cond_feat_buf, self.cond_linear)
                 c = self.trans_c2(self.trans_c1(c))
                 pair_pre = F.linear(pair_feat_buf, self.pair_init_linear)
-                p_cond = F.rms_norm(F.linear(t_cat, self.pair_cond_linear), (256,), self.pair_cond_ln, 1e-5)
+                p_cond = F.rms_norm(
+                    F.linear(t_cat, self.pair_cond_linear),
+                    (256,),
+                    self.pair_cond_ln,
+                    1e-5,
+                )
                 p_nc = F.rms_norm(p_cond, (256,), self.pair_adaln_nc, 1e-5)
-                gamma = torch.sigmoid(F.linear(p_nc, self.pair_adaln_g_w, self.pair_adaln_g_b))
+                gamma = torch.sigmoid(
+                    F.linear(p_nc, self.pair_adaln_g_w, self.pair_adaln_g_b)
+                )
                 beta = F.linear(p_nc, self.pair_adaln_b_w)
                 n_rec = recycle_depths[step]
                 # H100: the pair input is norm + modulation in one kernel written
@@ -459,8 +531,14 @@ class NativeRFD4Backend:
                 v_ll = self.ll_head(s)
 
                 # Euler / SDE update on designed residues
-                if fused_step and v_ca.dtype == torch.bfloat16 and v_ll.dtype == torch.bfloat16:
-                    step_glue.step_post(ts, step, x_ca, x_ll, v_ca, v_ll, emit, binder_len)  # in place, one kernel
+                if (
+                    fused_step
+                    and v_ca.dtype == torch.bfloat16
+                    and v_ll.dtype == torch.bfloat16
+                ):
+                    step_glue.step_post(
+                        ts, step, x_ca, x_ll, v_ca, v_ll, emit, binder_len
+                    )  # in place, one kernel
                 else:
                     dt = ts[step + 1] - ts[step]
                     x_ca = x_ca + emit * (v_ca.float() * dt)
@@ -474,7 +552,9 @@ class NativeRFD4Backend:
         pred_seq = "".join(aa20[int(i)] for i in seq_logits.cpu().numpy())
         full_seq = (target_seq + pred_seq[t_len:]) if t_len > 0 else pred_seq
         coords_ang = (x_ca[0, :real_len].cpu().numpy() * 10.0).astype(np.float32)
-        chain_ids = (["A"] * t_len + ["B"] * binder_len) if t_len > 0 else (["A"] * binder_len)
+        chain_ids = (
+            (["A"] * t_len + ["B"] * binder_len) if t_len > 0 else (["A"] * binder_len)
+        )
         res_idx = (
             np.concatenate([np.arange(1, t_len + 1), np.arange(1, binder_len + 1)])
             if t_len > 0

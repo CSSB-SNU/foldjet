@@ -11,21 +11,12 @@ Names BoltzGen does not call are absent and raise when called (``bg_compat._Miss
 
 from __future__ import annotations
 
-import functools
-from pathlib import Path
-
 import numpy as np
 
 from foldjet.structure import bg_tables
 from foldjet.structure.atomarray import AtomArray, BondList, BondType
 from foldjet.structure.radii import (
-    _BOND_TYPES,
-    _calculate_protor_radii,
-    _ccd,
-    _elements_in_residue,
-    _protor_cache,
     bonds_in_residue,
-    ccd_components_path,
     link_type,
     vdw_radius_protor,
     vdw_radius_single,
@@ -92,7 +83,7 @@ def filter_canonical_amino_acids(array) -> np.ndarray:
 
 def displacement(atoms1, atoms2, box=None) -> np.ndarray:
     if box is not None:
-        from foldjet.structure.bg_gemmi import NotImplementedInCompat  # noqa: PLC0415
+        from foldjet.structure.bg_gemmi import NotImplementedInCompat
 
         raise NotImplementedInCompat("biotite.structure.displacement(box=...)")
     a = np.asarray(getattr(atoms1, "coord", atoms1))
@@ -104,10 +95,12 @@ _PEPTIDE_LINKS = ("L-PEPTIDE LINKING", "PEPTIDE LINKING")
 _NUCLEOTIDE_LINKS = ("RNA LINKING", "DNA LINKING")
 
 
-def connect_via_residue_names(atoms, inter_residue: bool = True, custom_bond_dict=None) -> BondList:
+def connect_via_residue_names(
+    atoms, inter_residue: bool = True, custom_bond_dict=None
+) -> BondList:
     """Bonds of every residue from the CCD, plus the peptide / phosphodiester bonds between neighbours."""
     if custom_bond_dict is not None:
-        from foldjet.structure.bg_gemmi import NotImplementedInCompat  # noqa: PLC0415
+        from foldjet.structure.bg_gemmi import NotImplementedInCompat
 
         raise NotImplementedInCompat("connect_via_residue_names(custom_bond_dict=...)")
     n = len(atoms)
@@ -120,7 +113,9 @@ def connect_via_residue_names(atoms, inter_residue: bool = True, custom_bond_dic
         rn = str(res_names[s])
         bonds = info.get(rn)
         if bonds is None:
-            bonds = info[rn] = [(a, b, int(t)) for (a, b), t in bonds_in_residue(rn).items()]
+            bonds = info[rn] = [
+                (a, b, int(t)) for (a, b), t in bonds_in_residue(rn).items()
+            ]
         if not bonds:
             continue
         index: dict[str, int] = {}
@@ -153,7 +148,9 @@ def connect_via_residue_names(atoms, inter_residue: bool = True, custom_bond_dic
             if ia is not None and ib is not None:
                 inter_rows.append((ia, ib, int(BondType.SINGLE)))
     intra = np.array(rows, np.int64).reshape(-1, 3)
-    return OrderedBondList(n, intra).merge(OrderedBondList(n, np.array(inter_rows, np.int64).reshape(-1, 3)))
+    return OrderedBondList(n, intra).merge(
+        OrderedBondList(n, np.array(inter_rows, np.int64).reshape(-1, 3))
+    )
 
 
 def _first_occurrences(rows: np.ndarray) -> np.ndarray:
@@ -179,7 +176,9 @@ class OrderedBondList(BondList):
                 message = "bonds must have shape (n, 2) or (n, 3)"
                 raise ValueError(message)
             if bonds.shape[1] == 2:
-                bonds = np.concatenate([bonds, np.zeros((len(bonds), 1), bonds.dtype)], axis=1)
+                bonds = np.concatenate(
+                    [bonds, np.zeros((len(bonds), 1), bonds.dtype)], axis=1
+                )
             bonds = bonds.astype(np.int64)
             if len(bonds) and bonds[:, :2].max() >= atom_count:
                 message = "Index exceeds the number of atoms"
@@ -211,7 +210,12 @@ class OrderedBondList(BondList):
         rows = self._bonds
         keep = (new_of_old[rows[:, 0]] >= 0) & (new_of_old[rows[:, 1]] >= 0)
         out = OrderedBondList(len(index))
-        out._bonds = _first_occurrences(np.stack([new_of_old[rows[keep, 0]], new_of_old[rows[keep, 1]], rows[keep, 2]], axis=1))
+        out._bonds = _first_occurrences(
+            np.stack(
+                [new_of_old[rows[keep, 0]], new_of_old[rows[keep, 1]], rows[keep, 2]],
+                axis=1,
+            )
+        )
         return out
 
     def get_all_bonds(self) -> tuple[np.ndarray, np.ndarray]:
@@ -243,12 +247,12 @@ def _geom():
     otherwise calling ``sasa`` / ``hbond`` raises.
     """
     try:
-        from foldjet.structure import geom  # noqa: PLC0415
+        from foldjet.structure import geom
 
         return geom
     except ImportError:
         pass
-    from foldjet.structure.bg_gemmi import NotImplementedInCompat  # noqa: PLC0415
+    from foldjet.structure.bg_gemmi import NotImplementedInCompat
 
     message = "biotite.structure.sasa/hbond need foldjet.structure.geom (branch io-geom); not merged here"
     raise NotImplementedInCompat(message)
@@ -271,18 +275,28 @@ class CIFFile:
 
     @classmethod
     def read(cls, path) -> CIFFile:
-        from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+        from foldjet.structure.io import read_cif_block
 
         return cls(read_cif_block(str(path)))
 
 
-def get_structure(pdbx_file, model=None, data_block=None, altloc="first", extra_fields=None, use_author_fields=True, include_bonds=False):
+def get_structure(
+    pdbx_file,
+    model=None,
+    data_block=None,
+    altloc="first",
+    extra_fields=None,
+    use_author_fields=True,
+    include_bonds=False,
+):
     """All models (``model=None``) of the first block as an :class:`AtomArrayStack`; one model as an AtomArray."""
     if altloc != "first" or extra_fields or include_bonds:
-        from foldjet.structure.bg_gemmi import NotImplementedInCompat  # noqa: PLC0415
+        from foldjet.structure.bg_gemmi import NotImplementedInCompat
 
-        raise NotImplementedInCompat("pdbx.get_structure(altloc / extra_fields / include_bonds)")
-    block = pdbx_file._native  # noqa: SLF001
+        raise NotImplementedInCompat(
+            "pdbx.get_structure(altloc / extra_fields / include_bonds)"
+        )
+    block = pdbx_file._native
     cat = "atom_site"
     n = block.nrows(cat)
     chain_item, seq_item, atom_item, comp_item = (
@@ -294,14 +308,20 @@ def get_structure(pdbx_file, model=None, data_block=None, altloc="first", extra_
     def strings(item: str) -> np.ndarray:
         return block.strings(cat, item)
 
-    models = block.ints(cat, "pdbx_PDB_model_num") if block.has(cat, "pdbx_PDB_model_num") else np.ones(n, np.int32)
+    models = (
+        block.ints(cat, "pdbx_PDB_model_num")
+        if block.has(cat, "pdbx_PDB_model_num")
+        else np.ones(n, np.int32)
+    )
     x = block.floats(cat, "Cartn_x")
     y = block.floats(cat, "Cartn_y")
     z = block.floats(cat, "Cartn_z")
     fields = {
         "chain_id": strings(chain_item),
         "res_id": block.ints(cat, seq_item, null=-1),
-        "ins_code": np.char.replace(strings("pdbx_PDB_ins_code"), "?", "") if block.has(cat, "pdbx_PDB_ins_code") else np.full(n, "", "U1"),
+        "ins_code": np.char.replace(strings("pdbx_PDB_ins_code"), "?", "")
+        if block.has(cat, "pdbx_PDB_ins_code")
+        else np.full(n, "", "U1"),
         "res_name": strings(comp_item),
         "hetero": strings("group_PDB") == "HETATM",
         "atom_name": strings(atom_item),
@@ -322,8 +342,7 @@ def get_structure(pdbx_file, model=None, data_block=None, altloc="first", extra_
 
 def populate(mods: dict) -> None:
     """Attach the implemented names to the registered modules."""
-    from foldjet.structure import bg_compat  # noqa: PLC0415
-
+    from foldjet.structure import bg_compat
 
     S = mods["biotite.structure"]
     S.AtomArray = AtomArray

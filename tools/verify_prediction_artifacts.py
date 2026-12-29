@@ -97,7 +97,7 @@ def main() -> int:
     }
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(results, indent=2) + "\n")
-    print(  # noqa: T201 - CLI output contract
+    print(
         json.dumps(
             {
                 model: {

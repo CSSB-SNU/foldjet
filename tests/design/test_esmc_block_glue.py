@@ -8,7 +8,9 @@ import copy
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA card")
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="needs a CUDA card"
+)
 
 
 def _stack():
@@ -18,13 +20,18 @@ def _stack():
     stack = TransformerStack(256, 4, 3, expansion_ratio=8 / 3)
     for p in stack.parameters():
         with torch.no_grad():
-            p.copy_(torch.randn_like(p) * (0.05 if p.dim() > 1 else 0.2) + (1.0 if p.dim() == 1 else 0.0))
+            p.copy_(
+                torch.randn_like(p) * (0.05 if p.dim() > 1 else 0.2)
+                + (1.0 if p.dim() == 1 else 0.0)
+            )
     return stack.cuda().bfloat16().requires_grad_(False)
 
 
 def _err(a, ref):
     d = a.double() - ref.double()
-    return d.pow(2).mean().sqrt().item() / ref.double().pow(2).mean().sqrt().item(), d.abs().max().item() / ref.double().abs().max().item()
+    return d.pow(2).mean().sqrt().item() / ref.double().pow(
+        2
+    ).mean().sqrt().item(), d.abs().max().item() / ref.double().abs().max().item()
 
 
 @pytest.mark.parametrize("shape", [(4, 62), (1, 37)])
@@ -32,7 +39,9 @@ def test_block_glue_is_as_accurate_as_the_torch_statements(shape, monkeypatch):
     from foldjet.modules.esmc import modeling
 
     stack = _stack()
-    assert stack._fused_serves(torch.zeros(1, 4, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True))
+    assert stack._fused_serves(
+        torch.zeros(1, 4, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    )
     reference = copy.deepcopy(stack).double()
     x = (torch.randn(*shape, 256, device="cuda") * 2).bfloat16()
     gradient = torch.randn(*shape, 256, device="cuda").bfloat16()
@@ -40,7 +49,9 @@ def test_block_glue_is_as_accurate_as_the_torch_statements(shape, monkeypatch):
     def run(model, dtype, fused):
         monkeypatch.setattr(modeling, "FUSED_BLOCK", fused)
         xi = x.to(dtype).clone().requires_grad_()
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16):
+        with torch.autocast(
+            "cuda", dtype=torch.bfloat16, enabled=dtype == torch.bfloat16
+        ):
             out = model(xi)[1]
         (dx,) = torch.autograd.grad(out, xi, gradient.to(out.dtype))
         return out.detach(), dx
@@ -61,8 +72,12 @@ def test_block_glue_is_not_taken_when_a_weight_needs_a_gradient_or_the_stream_do
     x = torch.zeros(1, 4, 256, device="cuda", dtype=torch.bfloat16, requires_grad=True)
     assert stack._fused_serves(x)
     assert not stack._fused_serves(x.detach())  # no input gradient asked for
-    assert not stack._fused_serves(x.float().detach().requires_grad_())  # not a bf16 stream
-    stack.blocks[1].ffn.fc2_weight.requires_grad_(True)  # a parameter gradient the glue does not compute
+    assert not stack._fused_serves(
+        x.float().detach().requires_grad_()
+    )  # not a bf16 stream
+    stack.blocks[1].ffn.fc2_weight.requires_grad_(
+        True
+    )  # a parameter gradient the glue does not compute
     assert not stack._fused_serves(x)
 
 
@@ -83,11 +98,15 @@ def test_tower_forward_glue_is_as_accurate_as_the_torch_statements(monkeypatch):
     def run(model, tensor, fused):
         monkeypatch.setattr(modeling, "FUSED_FOLD_TOWER", fused)
         with torch.no_grad():
-            norm, stream, collected, _ = model(tensor, sequence_id=chain, layers_to_collect=collect)
+            norm, stream, collected, _ = model(
+                tensor, sequence_id=chain, layers_to_collect=collect
+            )
         return [norm, stream, *collected]
 
     assert stack._fused_serves(x, forward_only=True)
-    assert not stack._fused_serves(x.requires_grad_(), forward_only=True)  # a stream the caller differentiates takes the gradient glue
+    assert not stack._fused_serves(
+        x.requires_grad_(), forward_only=True
+    )  # a stream the caller differentiates takes the gradient glue
     x = x.detach()
     ref = run(reference, x.double(), False)
     glue, plain = run(stack, x, True), run(stack, x, False)
@@ -110,14 +129,18 @@ def test_prefix_gradient_batch_and_collection_in_the_gradient_glue():
 
     def run(grad_batch):
         xi = x.clone().requires_grad_()
-        norm, _, collected, _ = stack(xi, layers_to_collect=collect, grad_batch=grad_batch)
+        norm, _, collected, _ = stack(
+            xi, layers_to_collect=collect, grad_batch=grad_batch
+        )
         (dx,) = torch.autograd.grad(norm, xi, gradient)
         return dx, collected
 
     dx_plain, hidden_plain = run(None)
     dx_prefix, hidden_prefix = run(2)
     assert len(hidden_plain) == len(hidden_prefix) == len(collect)
-    assert all(torch.equal(a, b) for a, b in zip(hidden_plain, hidden_prefix, strict=True))
+    assert all(
+        torch.equal(a, b) for a, b in zip(hidden_plain, hidden_prefix, strict=True)
+    )
     assert torch.equal(dx_prefix[2:], torch.zeros_like(dx_prefix[2:]))
     # the rows are independent: the same gradient for the differentiated ones (the GEMM tile may change, so equal to bf16 rounding)
     err, worst = _err(dx_prefix[:2], dx_plain[:2])

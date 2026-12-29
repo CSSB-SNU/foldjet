@@ -173,7 +173,7 @@ def test_the_generation_loader_is_built_without_pinned_batches():
     asked = {}
 
     class Loader:
-        def __init__(self, dataset=None, **options) -> None:  # noqa: ANN003
+        def __init__(self, dataset=None, **options) -> None:
             asked.update(options)
 
     upstream.DataLoader = Loader

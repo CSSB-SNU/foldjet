@@ -19,7 +19,7 @@ import itertools
 import numbers
 import sys
 import types
-from collections.abc import Callable, Iterator, MutableMapping
+from collections.abc import Callable, Iterator
 from enum import IntEnum
 
 import numpy as np
@@ -27,6 +27,7 @@ import numpy as np
 from foldjet.structure import atomarray as _base
 
 __all__ = ["Atom", "AtomArray", "BondList", "BondType", "install"]
+
 
 class BondType(IntEnum):
     """``biotite.structure.BondType`` of 1.0.1 (eight members)."""
@@ -91,13 +92,17 @@ class BondList(_base.BondList):
                 raise ValueError(message)
             rows = np.zeros((bonds.shape[0], 3), np.uint32)
             if bonds.shape[1] == 3:
-                rows[:, :2] = np.sort(_positive_index_array(bonds[:, :2], self._atom_count), axis=1)
+                rows[:, :2] = np.sort(
+                    _positive_index_array(bonds[:, :2], self._atom_count), axis=1
+                )
                 if (bonds[:, 2] >= len(BondType)).any():
                     message = f"BondType {np.max(bonds[:, 2])} is invalid"
                     raise ValueError(message)
                 rows[:, 2] = bonds[:, 2]
             elif bonds.shape[1] == 2:
-                rows[:, :2] = np.sort(_positive_index_array(bonds[:, :2], self._atom_count), axis=1)
+                rows[:, :2] = np.sort(
+                    _positive_index_array(bonds[:, :2], self._atom_count), axis=1
+                )
             else:
                 message = "Input array containing bonds must be either of shape (n,2) or (n,3)"
                 raise ValueError(message)
@@ -113,7 +118,9 @@ class BondList(_base.BondList):
         b = self._bonds
         if len(b) < 2:
             return
-        key = b[:, 0].astype(np.uint64) * np.uint64(max(self._atom_count, 1)) + b[:, 1].astype(np.uint64)
+        key = b[:, 0].astype(np.uint64) * np.uint64(max(self._atom_count, 1)) + b[
+            :, 1
+        ].astype(np.uint64)
         _, first = np.unique(key, return_index=True)
         if len(first) != len(b):
             first.sort()
@@ -122,7 +129,11 @@ class BondList(_base.BondList):
     def _get_max_bonds_per_atom(self) -> int:
         if len(self._bonds) == 0:
             return 0
-        return int(np.bincount(self._bonds[:, :2].reshape(-1), minlength=self._atom_count).max())
+        return int(
+            np.bincount(
+                self._bonds[:, :2].reshape(-1), minlength=self._atom_count
+            ).max()
+        )
 
     # -- API
     def copy(self) -> BondList:
@@ -178,9 +189,16 @@ class BondList(_base.BondList):
             loop = b[:, 0] == b[:, 1]
             weight = np.where(np.concatenate([loop, loop]), 2, 1)
             drop = np.concatenate([np.zeros(len(b), bool), loop])
-            atoms, other, kind, row, side, weight = (x[~drop] for x in (atoms, other, kind, row, side, weight))
+            atoms, other, kind, row, side, weight = (
+                x[~drop] for x in (atoms, other, kind, row, side, weight)
+            )
             order = np.lexsort((side, row, atoms))
-            atoms, other, kind, weight = atoms[order], other[order], kind[order], weight[order]
+            atoms, other, kind, weight = (
+                atoms[order],
+                other[order],
+                kind[order],
+                weight[order],
+            )
             first = np.concatenate([[0], np.flatnonzero(atoms[1:] != atoms[:-1]) + 1])
             counts = np.diff(np.append(first, len(atoms)))
             run = np.cumsum(weight) - weight
@@ -195,7 +213,9 @@ class BondList(_base.BondList):
         matrix[self._bonds[:, 1], self._bonds[:, 0]] = True
         return matrix
 
-    def add_bond(self, atom_index1: int, atom_index2: int, bond_type: int = BondType.ANY) -> None:
+    def add_bond(
+        self, atom_index1: int, atom_index2: int, bond_type: int = BondType.ANY
+    ) -> None:
         if int(bond_type) >= len(BondType) or int(bond_type) < 0:
             message = f"BondType {bond_type} is invalid"
             raise ValueError(message)
@@ -208,7 +228,9 @@ class BondList(_base.BondList):
         if len(hit):
             b[hit[0], 2] = int(bond_type)
         else:
-            self._bonds = np.append(b, np.array([(i1, i2, int(bond_type))], np.uint32), axis=0)
+            self._bonds = np.append(
+                b, np.array([(i1, i2, int(bond_type))], np.uint32), axis=0
+            )
             self._max_bonds_per_atom = self._get_max_bonds_per_atom()
 
     def remove_bond(self, atom_index1: int, atom_index2: int) -> None:
@@ -235,7 +257,9 @@ class BondList(_base.BondList):
         merged[len(self._bonds) :, :2] += np.uint32(self._atom_count)
         out = BondList(self._atom_count + bond_list._atom_count)
         out._bonds = merged
-        out._max_bonds_per_atom = max(self._max_bonds_per_atom, bond_list._max_bonds_per_atom)
+        out._max_bonds_per_atom = max(
+            self._max_bonds_per_atom, bond_list._max_bonds_per_atom
+        )
         return out
 
     def __getitem__(self, index: object) -> object:
@@ -457,7 +481,9 @@ class AtomArray(_base.AtomArray):
             raise IndexError(message)
         annot = self._annot
         if category in annot:
-            annot[category] = array.astype(np.promote_types(annot[category].dtype, array.dtype), copy=False)
+            annot[category] = array.astype(
+                np.promote_types(annot[category].dtype, array.dtype), copy=False
+            )
         else:
             annot[category] = array
 
@@ -475,7 +501,9 @@ class AtomArray(_base.AtomArray):
         return sorted(self._annot) == sorted(item._annot)  # type: ignore[attr-defined]
 
     def equal_annotations(self, item: object) -> bool:
-        if not isinstance(item, AtomArray) or not self.equal_annotation_categories(item):
+        if not isinstance(item, AtomArray) or not self.equal_annotation_categories(
+            item
+        ):
             return False
         return all(np.array_equal(self._annot[k], item._annot[k]) for k in self._annot)
 
@@ -536,10 +564,14 @@ class AtomArray(_base.AtomArray):
             message = "Can only concatenate two arrays or two stacks"
             raise TypeError(message)
         out = AtomArray(self._n + array._n)
-        object.__setattr__(out, "coord", np.concatenate((self.coord, array.coord), axis=-2))
+        object.__setattr__(
+            out, "coord", np.concatenate((self.coord, array.coord), axis=-2)
+        )
         for category in self._annot:
             if category in array._annot:
-                out._annot[category] = np.concatenate((self._annot[category], array._annot[category]))
+                out._annot[category] = np.concatenate(
+                    (self._annot[category], array._annot[category])
+                )
         if self.bonds is not None or array.bonds is not None:
             b1 = self.bonds if self.bonds is not None else BondList(self._n)
             b2 = array.bonds if array.bonds is not None else BondList(array._n)
@@ -594,7 +626,9 @@ class AtomArray(_base.AtomArray):
 # ---------------------------------------------------------------------------------------------
 
 
-def get_residue_starts(array: AtomArray, add_exclusive_stop: bool = False) -> np.ndarray:
+def get_residue_starts(
+    array: AtomArray, add_exclusive_stop: bool = False
+) -> np.ndarray:
     change = (
         (array.chain_id[1:] != array.chain_id[:-1])
         | (array.res_id[1:] != array.res_id[:-1])
@@ -629,7 +663,9 @@ def residue_iter(array: AtomArray) -> Iterator[AtomArray]:
     return segment_iter(array, get_residue_starts(array, add_exclusive_stop=True))
 
 
-def apply_segment_wise(starts: np.ndarray, data: np.ndarray, function: Callable, axis: int | None) -> np.ndarray:
+def apply_segment_wise(
+    starts: np.ndarray, data: np.ndarray, function: Callable, axis: int | None
+) -> np.ndarray:
     processed = None
     for i in range(len(starts) - 1):
         segment = data[starts[i] : starts[i + 1]]
@@ -651,11 +687,17 @@ def spread_segment_wise(starts: np.ndarray, input_data: np.ndarray) -> np.ndarra
 
 
 def spread_residue_wise(array: AtomArray, input_data: np.ndarray) -> np.ndarray:
-    return spread_segment_wise(get_residue_starts(array, add_exclusive_stop=True), input_data)
+    return spread_segment_wise(
+        get_residue_starts(array, add_exclusive_stop=True), input_data
+    )
 
 
-def apply_residue_wise(array: AtomArray, data: np.ndarray, function: Callable, axis: int | None = None) -> np.ndarray:
-    return apply_segment_wise(get_residue_starts(array, add_exclusive_stop=True), data, function, axis)
+def apply_residue_wise(
+    array: AtomArray, data: np.ndarray, function: Callable, axis: int | None = None
+) -> np.ndarray:
+    return apply_segment_wise(
+        get_residue_starts(array, add_exclusive_stop=True), data, function, axis
+    )
 
 
 def find_connected(bond_list: BondList, root: int, as_mask: bool = False) -> np.ndarray:
@@ -705,7 +747,9 @@ def repeat(atoms: AtomArray, coord: np.ndarray) -> AtomArray:
     repeated = AtomArray(length)
     repeated.coord = coord.reshape((length, 3))
     for category in atoms.get_annotation_categories():
-        repeated.set_annotation(category, np.tile(atoms.get_annotation(category), repetitions))
+        repeated.set_annotation(
+            category, np.tile(atoms.get_annotation(category), repetitions)
+        )
     if atoms.bonds is not None:
         bonds = atoms.bonds.copy()
         for _ in range(repetitions - 1):
@@ -727,7 +771,9 @@ def matrix_rotate(v: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     return v
 
 
-def vectors_from_unitcell(len_a: float, len_b: float, len_c: float, alpha: float, beta: float, gamma: float) -> np.ndarray:
+def vectors_from_unitcell(
+    len_a: float, len_b: float, len_c: float, alpha: float, beta: float, gamma: float
+) -> np.ndarray:
     a_x = len_a
     b_x = len_b * np.cos(gamma)
     b_y = len_b * np.sin(gamma)
@@ -753,20 +799,15 @@ class BadStructureError(Exception):
     """``biotite.structure.BadStructureError``."""
 
 
-from foldjet.structure.cif import (  # noqa: E402
+from foldjet.structure.cif import (
     CIFBlock,
     CIFCategory,
     CIFColumn,
     CIFData,
     CIFFile,
     MaskValue,
-    _arrayfy,
-    _escape,
-    _fix_text,
     _native_strings,
-    _px_lib,
 )
-
 
 PDBX_COVALENT_TYPES = [
     "covale",
@@ -804,7 +845,9 @@ COMP_BOND_ORDER_TO_TYPE = {
     ("DOUB", "Y"): BondType.AROMATIC_DOUBLE,
     ("TRIP", "Y"): BondType.AROMATIC_TRIPLE,
 }
-COMP_BOND_TYPE_TO_ORDER = {bond_type: order for order, bond_type in COMP_BOND_ORDER_TO_TYPE.items()}
+COMP_BOND_TYPE_TO_ORDER = {
+    bond_type: order for order, bond_type in COMP_BOND_ORDER_TO_TYPE.items()
+}
 
 
 def unitcell_from_vectors(box: np.ndarray) -> tuple:
@@ -825,13 +868,17 @@ def get_segment_starts_for(starts: np.ndarray, indices: np.ndarray) -> np.ndarra
         raise ValueError(message)
     if (indices >= length).any():
         index = np.min(np.where(indices >= length)[0])
-        message = f"Index {index} is out of range for an atom array with length {length}"
+        message = (
+            f"Index {index} is out of range for an atom array with length {length}"
+        )
         raise ValueError(message)
     return starts[np.searchsorted(starts, indices, side="right") - 1]
 
 
 def get_residue_starts_for(array: AtomArray, indices: np.ndarray) -> np.ndarray:
-    return get_segment_starts_for(get_residue_starts(array, add_exclusive_stop=True), indices)
+    return get_segment_starts_for(
+        get_residue_starts(array, add_exclusive_stop=True), indices
+    )
 
 
 def _filter(category: CIFCategory, index: object) -> CIFCategory:
@@ -848,7 +895,7 @@ def _filter(category: CIFCategory, index: object) -> CIFCategory:
 
 def _get_or_fallback(category: CIFCategory, key: str, fallback_key: str) -> CIFColumn:
     if key not in category:
-        import warnings  # noqa: PLC0415
+        import warnings
 
         warnings.warn(
             f"Attribute '{key}' not found within 'atom_site' category. The fallback attribute '{fallback_key}' will be used instead",
@@ -863,14 +910,36 @@ def _get_or_fallback(category: CIFCategory, key: str, fallback_key: str) -> CIFC
     return category[key]
 
 
-def _fill_annotations(array: AtomArray, atom_site: CIFCategory, extra_fields: set, use_author_fields: bool) -> None:
+def _fill_annotations(
+    array: AtomArray, atom_site: CIFCategory, extra_fields: set, use_author_fields: bool
+) -> None:
     prefix, alt_prefix = ("auth", "label") if use_author_fields else ("label", "auth")
-    array.set_annotation("chain_id", _get_or_fallback(atom_site, f"{prefix}_asym_id", f"{alt_prefix}_asym_id").as_array(str))
-    array.set_annotation("res_id", _get_or_fallback(atom_site, f"{prefix}_seq_id", f"{alt_prefix}_seq_id").as_array(int, -1))
+    array.set_annotation(
+        "chain_id",
+        _get_or_fallback(
+            atom_site, f"{prefix}_asym_id", f"{alt_prefix}_asym_id"
+        ).as_array(str),
+    )
+    array.set_annotation(
+        "res_id",
+        _get_or_fallback(
+            atom_site, f"{prefix}_seq_id", f"{alt_prefix}_seq_id"
+        ).as_array(int, -1),
+    )
     array.set_annotation("ins_code", atom_site["pdbx_PDB_ins_code"].as_array(str, ""))
-    array.set_annotation("res_name", _get_or_fallback(atom_site, f"{prefix}_comp_id", f"{alt_prefix}_comp_id").as_array(str))
+    array.set_annotation(
+        "res_name",
+        _get_or_fallback(
+            atom_site, f"{prefix}_comp_id", f"{alt_prefix}_comp_id"
+        ).as_array(str),
+    )
     array.set_annotation("hetero", atom_site["group_PDB"].as_array(str) == "HETATM")
-    array.set_annotation("atom_name", _get_or_fallback(atom_site, f"{prefix}_atom_id", f"{alt_prefix}_atom_id").as_array(str))
+    array.set_annotation(
+        "atom_name",
+        _get_or_fallback(
+            atom_site, f"{prefix}_atom_id", f"{alt_prefix}_atom_id"
+        ).as_array(str),
+    )
     array.set_annotation("element", atom_site["type_symbol"].as_array(str))
     if "atom_id" in extra_fields:
         array.set_annotation("atom_id", atom_site["id"].as_array(int))
@@ -904,14 +973,21 @@ def _find_matches(query_arrays: list, reference_arrays: list) -> np.ndarray:
     key_q = np.zeros(n_query, np.int64)
     key_r = np.zeros(n_ref, np.int64)
     for query, reference in zip(query_arrays, reference_arrays, strict=True):
-        both = np.concatenate([query, reference]) if query.dtype == reference.dtype else np.concatenate([query.astype(reference.dtype), reference])
+        both = (
+            np.concatenate([query, reference])
+            if query.dtype == reference.dtype
+            else np.concatenate([query.astype(reference.dtype), reference])
+        )
         _, codes = np.unique(both, return_inverse=True)
         codes = codes.reshape(-1)
         width = int(codes.max()) + 1 if len(codes) else 1
         key = np.concatenate([key_q, key_r]) * width + codes
         _, joint = np.unique(key, return_inverse=True)
         joint = joint.reshape(-1)
-        key_q, key_r = joint[:n_query].astype(np.int64), joint[n_query:].astype(np.int64)
+        key_q, key_r = (
+            joint[:n_query].astype(np.int64),
+            joint[n_query:].astype(np.int64),
+        )
     order = np.argsort(key_r, kind="stable")
     sorted_r = key_r[order]
     left = np.searchsorted(sorted_r, key_q, side="left")
@@ -930,7 +1006,9 @@ def _find_matches(query_arrays: list, reference_arrays: list) -> np.ndarray:
     return out
 
 
-def _parse_inter_residue_bonds(atom_site: CIFCategory, struct_conn: CIFCategory) -> BondList:
+def _parse_inter_residue_bonds(
+    atom_site: CIFCategory, struct_conn: CIFCategory
+) -> BondList:
     identity = "1_555"
     columns = [
         "label_asym_id",
@@ -943,7 +1021,9 @@ def _parse_inter_residue_bonds(atom_site: CIFCategory, struct_conn: CIFCategory)
         "auth_seq_id",
         "pdbx_PDB_ins_code",
     ]
-    covale_mask = np.isin(struct_conn["conn_type_id"].as_array(str), PDBX_COVALENT_TYPES)
+    covale_mask = np.isin(
+        struct_conn["conn_type_id"].as_array(str), PDBX_COVALENT_TYPES
+    )
     if "ptnr1_symmetry" in struct_conn:
         covale_mask &= struct_conn["ptnr1_symmetry"].as_array(str, identity) == identity
     if "ptnr2_symmetry" in struct_conn:
@@ -980,10 +1060,14 @@ def _get_model_starts(model_array: np.ndarray) -> np.ndarray:
     return indices
 
 
-def _filter_model(atom_site: CIFCategory, model_starts: np.ndarray, model: int) -> CIFCategory:
+def _filter_model(
+    atom_site: CIFCategory, model_starts: np.ndarray, model: int
+) -> CIFCategory:
     model_starts = np.append(model_starts, [atom_site.row_count])
     model_index = model - 1
-    return _filter(atom_site, slice(model_starts[model_index], model_starts[model_index + 1]))
+    return _filter(
+        atom_site, slice(model_starts[model_index], model_starts[model_index + 1])
+    )
 
 
 def _get_box(block: CIFBlock) -> np.ndarray | None:
@@ -991,14 +1075,22 @@ def _get_box(block: CIFBlock) -> np.ndarray | None:
     if cell is None:
         return None
     try:
-        len_a, len_b, len_c = (float(cell[length].as_item()) for length in ["length_a", "length_b", "length_c"])
-        alpha, beta, gamma = (np.deg2rad(float(cell[angle].as_item())) for angle in ["angle_alpha", "angle_beta", "angle_gamma"])
+        len_a, len_b, len_c = (
+            float(cell[length].as_item())
+            for length in ["length_a", "length_b", "length_c"]
+        )
+        alpha, beta, gamma = (
+            np.deg2rad(float(cell[angle].as_item()))
+            for angle in ["angle_alpha", "angle_beta", "angle_gamma"]
+        )
     except ValueError:
         return None
     return vectors_from_unitcell(len_a, len_b, len_c, alpha, beta, gamma)
 
 
-def _apply_transformations(structure: AtomArray, transformation_dict: dict, operations: list) -> AtomArray:
+def _apply_transformations(
+    structure: AtomArray, transformation_dict: dict, operations: list
+) -> AtomArray:
     assembly_coord = np.zeros((len(operations), *structure.coord.shape))
     for i, operation in enumerate(operations):
         coord = structure.coord
@@ -1013,8 +1105,18 @@ def _apply_transformations(structure: AtomArray, transformation_dict: dict, oper
 def _get_transformations(struct_oper: CIFCategory) -> dict:
     transformation_dict = {}
     for index, id_ in enumerate(struct_oper["id"].as_array(str)):
-        rotation_matrix = np.array([[struct_oper[f"matrix[{i}][{j}]"].as_array(float)[index] for j in (1, 2, 3)] for i in (1, 2, 3)])
-        translation_vector = np.array([struct_oper[f"vector[{i}]"].as_array(float)[index] for i in (1, 2, 3)])
+        rotation_matrix = np.array(
+            [
+                [
+                    struct_oper[f"matrix[{i}][{j}]"].as_array(float)[index]
+                    for j in (1, 2, 3)
+                ]
+                for i in (1, 2, 3)
+            ]
+        )
+        translation_vector = np.array(
+            [struct_oper[f"vector[{i}]"].as_array(float)[index] for i in (1, 2, 3)]
+        )
         transformation_dict[id_] = (rotation_matrix, translation_vector)
     return transformation_dict
 
@@ -1060,8 +1162,16 @@ def _filter_bonds(array: AtomArray, connection: str) -> np.ndarray:
     raise ValueError(message)
 
 
-def _set_inter_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCategory | None:
-    columns = ["label_asym_id", "label_comp_id", "label_seq_id", "label_atom_id", "pdbx_PDB_ins_code"]
+def _set_inter_residue_bonds(
+    array: AtomArray, atom_site: CIFCategory
+) -> CIFCategory | None:
+    columns = [
+        "label_asym_id",
+        "label_comp_id",
+        "label_seq_id",
+        "label_atom_id",
+        "pdbx_PDB_ins_code",
+    ]
     bond_array = _filter_bonds(array, "inter")
     if len(bond_array) == 0:
         return None
@@ -1070,16 +1180,22 @@ def _set_inter_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCat
     struct_conn["conn_type_id"] = np.full(len(bond_array), "covale")
     struct_conn["pdbx_value_order"] = CIFColumn(
         np.array([PDBX_BOND_TYPE_TO_ORDER[btype] for btype in bond_array[:, 2]]),
-        np.where(bond_array[:, 2] == BondType.ANY, MaskValue.MISSING, MaskValue.PRESENT),
+        np.where(
+            bond_array[:, 2] == BondType.ANY, MaskValue.MISSING, MaskValue.PRESENT
+        ),
     )
     for col_name in columns:
         annot = atom_site[col_name].as_array()
         for i in range(2):
-            struct_conn[_get_struct_conn_col_name(col_name, i + 1)] = annot[bond_array[:, i]]
+            struct_conn[_get_struct_conn_col_name(col_name, i + 1)] = annot[
+                bond_array[:, i]
+            ]
     return struct_conn
 
 
-def _set_intra_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCategory | None:
+def _set_intra_residue_bonds(
+    array: AtomArray, atom_site: CIFCategory
+) -> CIFCategory | None:
     if (array.res_name == "").any():
         message = "Structure contains atoms with empty residue name, but it is required to write intra-residue bonds"
         raise BadStructureError(message)
@@ -1101,7 +1217,9 @@ def _set_intra_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCat
     atom_id_1 = array.atom_name[bond_array[:, 0]]
     atom_id_2 = array.atom_name[bond_array[:, 1]]
     comp_id = array.res_name[bond_array[:, 0]]
-    _, unique_indices = np.unique(np.stack([comp_id, atom_id_1, atom_id_2], axis=-1), axis=0, return_index=True)
+    _, unique_indices = np.unique(
+        np.stack([comp_id, atom_id_1, atom_id_2], axis=-1), axis=0, return_index=True
+    )
     unique_indices.sort()
     chem_comp_bond = CIFCategory()
     n_bonds = len(unique_indices)
@@ -1110,26 +1228,39 @@ def _set_intra_residue_bonds(array: AtomArray, atom_site: CIFCategory) -> CIFCat
     chem_comp_bond["atom_id_1"] = atom_id_1[unique_indices]
     chem_comp_bond["atom_id_2"] = atom_id_2[unique_indices]
     chem_comp_bond["value_order"] = CIFColumn(
-        value_order[unique_indices], np.where(any_mask[unique_indices], MaskValue.MISSING, MaskValue.PRESENT)
+        value_order[unique_indices],
+        np.where(any_mask[unique_indices], MaskValue.MISSING, MaskValue.PRESENT),
     )
     chem_comp_bond["pdbx_aromatic_flag"] = CIFColumn(
-        aromatic_flag[unique_indices], np.where(any_mask[unique_indices], MaskValue.MISSING, MaskValue.PRESENT)
+        aromatic_flag[unique_indices],
+        np.where(any_mask[unique_indices], MaskValue.MISSING, MaskValue.PRESENT),
     )
-    chem_comp_bond["pdbx_stereo_config"] = CIFColumn(np.zeros(n_bonds, dtype="U1"), np.full(n_bonds, MaskValue.MISSING))
+    chem_comp_bond["pdbx_stereo_config"] = CIFColumn(
+        np.zeros(n_bonds, dtype="U1"), np.full(n_bonds, MaskValue.MISSING)
+    )
     return chem_comp_bond
 
 
 def _get_or_create_block(pdbx_component: object, block_name: str | None) -> CIFBlock:
     if isinstance(pdbx_component, CIFFile):
         if block_name is None:
-            block_name = next(iter(pdbx_component.keys())) if len(pdbx_component) > 0 else "structure"
+            block_name = (
+                next(iter(pdbx_component.keys()))
+                if len(pdbx_component) > 0
+                else "structure"
+            )
         if block_name not in pdbx_component:
             pdbx_component[block_name] = CIFBlock()
         return pdbx_component[block_name]
     return pdbx_component  # type: ignore[return-value]
 
 
-def set_structure(pdbx_file: object, array: AtomArray, data_block: str | None = None, include_bonds: bool = False) -> None:
+def set_structure(
+    pdbx_file: object,
+    array: AtomArray,
+    data_block: str | None = None,
+    include_bonds: bool = False,
+) -> None:
     if not isinstance(array, _base.AtomArray):
         message = f"Structure must be AtomArray or AtomArrayStack, but got {type(array).__name__}"
         raise ValueError(message)
@@ -1141,13 +1272,17 @@ def set_structure(pdbx_file: object, array: AtomArray, data_block: str | None = 
     atom_site["group_PDB"] = np.where(array.hetero, "HETATM", "ATOM")
     atom_site["type_symbol"] = np.copy(array.element)
     atom_site["label_atom_id"] = np.copy(array.atom_name)
-    atom_site["label_alt_id"] = CIFColumn(np.full(array.array_length(), "."), np.full(array.array_length(), MaskValue.INAPPLICABLE))
+    atom_site["label_alt_id"] = CIFColumn(
+        np.full(array.array_length(), "."),
+        np.full(array.array_length(), MaskValue.INAPPLICABLE),
+    )
     atom_site["label_comp_id"] = np.copy(array.res_name)
     atom_site["label_asym_id"] = np.copy(array.chain_id)
     atom_site["label_entity_id"] = _determine_entity_id(array.chain_id)
     atom_site["label_seq_id"] = np.copy(array.res_id)
     atom_site["pdbx_PDB_ins_code"] = CIFColumn(
-        np.copy(array.ins_code), np.where(array.ins_code == "", MaskValue.INAPPLICABLE, MaskValue.PRESENT)
+        np.copy(array.ins_code),
+        np.where(array.ins_code == "", MaskValue.INAPPLICABLE, MaskValue.PRESENT),
     )
     atom_site["auth_seq_id"] = atom_site["label_seq_id"]
     atom_site["auth_comp_id"] = atom_site["label_comp_id"]
@@ -1201,8 +1336,13 @@ def _get_block(pdbx_component: object, block_name: str | None) -> object:
     return pdbx_component
 
 
-def get_component(pdbx_file: object, data_block: str | None = None, use_ideal_coord: bool = True, res_name: str | None = None) -> AtomArray:
-    import warnings  # noqa: PLC0415
+def get_component(
+    pdbx_file: object,
+    data_block: str | None = None,
+    use_ideal_coord: bool = True,
+    res_name: str | None = None,
+) -> AtomArray:
+    import warnings
 
     block = _get_block(pdbx_file, data_block)
     try:
@@ -1211,7 +1351,9 @@ def get_component(pdbx_file: object, data_block: str | None = None, use_ideal_co
         message = "Missing 'chem_comp_atom' category in file"
         raise InvalidFileError(message) from None
     if res_name is not None:
-        atom_category = _filter(atom_category, atom_category["comp_id"].as_array() == res_name)
+        atom_category = _filter(
+            atom_category, atom_category["comp_id"].as_array() == res_name
+        )
         if atom_category.row_count == 0:
             message = f"No rows with residue name '{res_name}' found in 'chem_comp_atom' category"
             raise KeyError(message)
@@ -1239,9 +1381,15 @@ def get_component(pdbx_file: object, data_block: str | None = None, use_ideal_co
     try:
         bond_category = block["chem_comp_bond"]
         if res_name is not None:
-            bond_category = _filter(bond_category, bond_category["comp_id"].as_array() == res_name)
+            bond_category = _filter(
+                bond_category, bond_category["comp_id"].as_array() == res_name
+            )
     except KeyError:
-        warnings.warn("Category 'chem_comp_bond' not found. No bonds will be parsed", UserWarning, stacklevel=2)
+        warnings.warn(
+            "Category 'chem_comp_bond' not found. No bonds will be parsed",
+            UserWarning,
+            stacklevel=2,
+        )
     else:
         bonds = BondList(array.array_length())
         for atom1, atom2, order, aromatic_flag in zip(
@@ -1253,7 +1401,9 @@ def get_component(pdbx_file: object, data_block: str | None = None, use_ideal_co
         ):
             atom_i = np.where(array.atom_name == atom1)[0][0]
             atom_j = np.where(array.atom_name == atom2)[0][0]
-            bonds.add_bond(atom_i, atom_j, COMP_BOND_ORDER_TO_TYPE[order, aromatic_flag])
+            bonds.add_bond(
+                atom_i, atom_j, COMP_BOND_ORDER_TO_TYPE[order, aromatic_flag]
+            )
         array.bonds = bonds
     return array
 
@@ -1277,7 +1427,8 @@ _INTRA_BONDS: dict[str, dict] = {}
 
 def set_ccd(source: object) -> None:
     """The Chemical Component Dictionary ``bonds_in_residue`` / ``link_type`` read: a path to ``components.cif``
-    or a ``foldjet.structure.ccd.CcdIndex``."""
+    or a ``foldjet.structure.ccd.CcdIndex``.
+    """
     _INTRA_BONDS.clear()
     if isinstance(source, (str, bytes)) or hasattr(source, "__fspath__"):
         _CCD["path"], _CCD["index"] = str(source), None
@@ -1293,7 +1444,7 @@ def _ccd_index() -> object:
                 "call foldjet.structure.px_compat.set_ccd(<components.cif>) or install(ccd=...)"
             )
             raise RuntimeError(message)
-        from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
+        from foldjet.structure.ccd import CcdIndex
 
         _CCD["index"] = CcdIndex(_CCD["path"])
     return _CCD["index"]
@@ -1340,9 +1491,18 @@ _NUCLEIC_LINKS = ["RNA LINKING", "DNA LINKING"]
 
 def _connect_inter_residue(atoms: AtomArray, residue_starts: np.ndarray) -> BondList:
     bonds = []
-    atom_names, res_names, res_ids, chain_ids = atoms.atom_name, atoms.res_name, atoms.res_id, atoms.chain_id
+    atom_names, res_names, res_ids, chain_ids = (
+        atoms.atom_name,
+        atoms.res_name,
+        atoms.res_id,
+        atoms.chain_id,
+    )
     for i in range(len(residue_starts) - 2):
-        curr, nxt, after = residue_starts[i], residue_starts[i + 1], residue_starts[i + 2]
+        curr, nxt, after = (
+            residue_starts[i],
+            residue_starts[i + 1],
+            residue_starts[i + 2],
+        )
         if chain_ids[nxt] != chain_ids[curr]:
             continue
         if res_ids[nxt] - res_ids[curr] > 1:
@@ -1362,14 +1522,20 @@ def _connect_inter_residue(atoms: AtomArray, residue_starts: np.ndarray) -> Bond
     return BondList(atoms.array_length(), np.array(bonds, dtype=np.uint32))
 
 
-def connect_via_residue_names(atoms: AtomArray, inter_residue: bool = True, custom_bond_dict: dict | None = None) -> BondList:
+def connect_via_residue_names(
+    atoms: AtomArray, inter_residue: bool = True, custom_bond_dict: dict | None = None
+) -> BondList:
     starts = get_residue_starts(atoms, add_exclusive_stop=True)
     atom_names, res_names = atoms.atom_name, atoms.res_name
     rows: list[tuple[int, int, int]] = []
     for r in range(len(starts) - 1):
         a, b = int(starts[r]), int(starts[r + 1])
         res = res_names[a]
-        table = bonds_in_residue(res) if custom_bond_dict is None else custom_bond_dict.get(res, {})
+        table = (
+            bonds_in_residue(res)
+            if custom_bond_dict is None
+            else custom_bond_dict.get(res, {})
+        )
         if not table:
             continue
         where: dict[str, list[int]] = {}
@@ -1395,7 +1561,14 @@ def connect_via_residue_names(atoms: AtomArray, inter_residue: bool = True, cust
 class CellList:
     """``biotite.structure.CellList`` for the non-periodic case: atoms within a radius of query points."""
 
-    def __init__(self, atom_array: object, cell_size: float, periodic: bool = False, box: np.ndarray | None = None, selection: np.ndarray | None = None) -> None:
+    def __init__(
+        self,
+        atom_array: object,
+        cell_size: float,
+        periodic: bool = False,
+        box: np.ndarray | None = None,
+        selection: np.ndarray | None = None,
+    ) -> None:
         coord = getattr(atom_array, "coord", atom_array)
         coord = np.asarray(coord, np.float32)
         if periodic:
@@ -1403,22 +1576,32 @@ class CellList:
             raise NotImplementedError(message)
         self._geom = None
         try:
-            from foldjet.structure import geom  # type: ignore[attr-defined]  # noqa: PLC0415
+            from foldjet.structure import (
+                geom,  # type: ignore[attr-defined]
+            )
 
             self._geom = geom.CellList(atom_array, cell_size, periodic, box, selection)
         except ImportError:  # TEMPORARY adapter, see the section comment
             self._coord = coord
-            self._selection = np.ones(len(coord), bool) if selection is None else np.asarray(selection, bool)
+            self._selection = (
+                np.ones(len(coord), bool)
+                if selection is None
+                else np.asarray(selection, bool)
+            )
             self._ids = np.flatnonzero(self._selection)
             self._pts = coord[self._ids]
 
-    def get_atoms(self, coord: np.ndarray, radius: float | np.ndarray, as_mask: bool = False) -> np.ndarray:
+    def get_atoms(
+        self, coord: np.ndarray, radius: float | np.ndarray, as_mask: bool = False
+    ) -> np.ndarray:
         if self._geom is not None:
             return self._geom.get_atoms(coord, radius, as_mask)
         coord = np.asarray(coord, np.float32)
         single = coord.ndim == 1
         q = coord.reshape(-1, 3)
-        radii = np.broadcast_to(np.asarray(radius, np.float32), (len(q),)).astype(np.float32)
+        radii = np.broadcast_to(np.asarray(radius, np.float32), (len(q),)).astype(
+            np.float32
+        )
         sq_r = radii * radii
         n_total = len(self._coord)
         hits = []
@@ -1487,7 +1670,7 @@ class PDBFile:
     @classmethod
     def read(cls, file: object) -> PDBFile:
         if isinstance(file, (str, bytes)) or hasattr(file, "__fspath__"):
-            with open(file) as handle:  # noqa: PTH123
+            with open(file) as handle:
                 return cls(handle.read().splitlines())
         return cls(file.read().splitlines())
 
@@ -1495,7 +1678,13 @@ class PDBFile:
         return _pdb_get_structure(self, *args, **kwargs)
 
 
-def _pdb_get_structure(pdb: PDBFile, model: int | None = None, altloc: str = "first", extra_fields: list | None = None, include_bonds: bool = False) -> AtomArray:
+def _pdb_get_structure(
+    pdb: PDBFile,
+    model: int | None = None,
+    altloc: str = "first",
+    extra_fields: list | None = None,
+    include_bonds: bool = False,
+) -> AtomArray:
     message = "px_compat: PDBFile.get_structure is not implemented yet (the PDB-input path of PXDesign)"
     raise NotImplementedError(message)
 
@@ -1566,32 +1755,83 @@ def _modules() -> dict[str, _Module]:
     mods = {
         "biotite": root,
         "biotite.structure": st,
-        "biotite.structure.atoms": _module("biotite.structure.atoms", {"AtomArray": AtomArray, "Atom": Atom, "repeat": repeat}, package=False),
-        "biotite.structure.molecules": _module("biotite.structure.molecules", {"get_molecule_indices": get_molecule_indices}, package=False),
-        "biotite.structure.bonds": _module("biotite.structure.bonds", {"BondList": BondList, "BondType": BondType, "find_connected": find_connected}, package=False),
-        "biotite.structure.residues": _module("biotite.structure.residues", {"get_residue_starts": get_residue_starts, "get_residues": get_residues, "residue_iter": residue_iter}, package=False),
-        "biotite.structure.chains": _module("biotite.structure.chains", {"get_chain_starts": get_chain_starts}, package=False),
-        "biotite.structure.info": _module("biotite.structure.info", {"bonds_in_residue": bonds_in_residue, "bond_type": bond_type, "link_type": link_type}, package=False),
+        "biotite.structure.atoms": _module(
+            "biotite.structure.atoms",
+            {"AtomArray": AtomArray, "Atom": Atom, "repeat": repeat},
+            package=False,
+        ),
+        "biotite.structure.molecules": _module(
+            "biotite.structure.molecules",
+            {"get_molecule_indices": get_molecule_indices},
+            package=False,
+        ),
+        "biotite.structure.bonds": _module(
+            "biotite.structure.bonds",
+            {
+                "BondList": BondList,
+                "BondType": BondType,
+                "find_connected": find_connected,
+            },
+            package=False,
+        ),
+        "biotite.structure.residues": _module(
+            "biotite.structure.residues",
+            {
+                "get_residue_starts": get_residue_starts,
+                "get_residues": get_residues,
+                "residue_iter": residue_iter,
+            },
+            package=False,
+        ),
+        "biotite.structure.chains": _module(
+            "biotite.structure.chains",
+            {"get_chain_starts": get_chain_starts},
+            package=False,
+        ),
+        "biotite.structure.info": _module(
+            "biotite.structure.info",
+            {
+                "bonds_in_residue": bonds_in_residue,
+                "bond_type": bond_type,
+                "link_type": link_type,
+            },
+            package=False,
+        ),
         "biotite.structure.io": _module("biotite.structure.io", {}, package=True),
-        "biotite.structure.io.pdb": _module("biotite.structure.io.pdb", {"PDBFile": PDBFile}, package=False),
-        "biotite.structure.io.pdbx": _module("biotite.structure.io.pdbx", pdbx_names, package=True),
-        "biotite.structure.io.pdbx.convert": _module("biotite.structure.io.pdbx.convert", convert_names, package=False),
-        "biotite.structure.io.pdbx.cif": _module("biotite.structure.io.pdbx.cif", {k: pdbx_names[k] for k in ("CIFFile", "CIFBlock", "CIFCategory", "CIFColumn", "CIFData")}, package=False),
+        "biotite.structure.io.pdb": _module(
+            "biotite.structure.io.pdb", {"PDBFile": PDBFile}, package=False
+        ),
+        "biotite.structure.io.pdbx": _module(
+            "biotite.structure.io.pdbx", pdbx_names, package=True
+        ),
+        "biotite.structure.io.pdbx.convert": _module(
+            "biotite.structure.io.pdbx.convert", convert_names, package=False
+        ),
+        "biotite.structure.io.pdbx.cif": _module(
+            "biotite.structure.io.pdbx.cif",
+            {
+                k: pdbx_names[k]
+                for k in ("CIFFile", "CIFBlock", "CIFCategory", "CIFColumn", "CIFData")
+            },
+            package=False,
+        ),
     }
     for name, module in mods.items():
         if "." in name:
             parent, child = name.rsplit(".", 1)
             setattr(mods[parent], child, module)
-    mods["biotite.structure.io.pdbx"].convert = mods["biotite.structure.io.pdbx.convert"]
+    mods["biotite.structure.io.pdbx"].convert = mods[
+        "biotite.structure.io.pdbx.convert"
+    ]
     return mods
 
 
 _HELD: list[dict] = []
 
 
-def installed(ccd: object = None):  # noqa: ANN201
+def installed(ccd: object = None):
     """Context manager: the ``biotite.*`` names resolve to this module's objects inside the block."""
-    import contextlib  # noqa: PLC0415
+    import contextlib
 
     @contextlib.contextmanager
     def manager() -> Iterator[None]:
@@ -1613,7 +1853,11 @@ def install(ccd: object = None) -> Callable[[], None]:
     an error rather than a silent mix of two ``AtomArray`` classes.
     """
     real = sys.modules.get("biotite")
-    if real is not None and not getattr(real, "__px_compat__", False) and not getattr(real, "__fj_native__", False):
+    if (
+        real is not None
+        and not getattr(real, "__px_compat__", False)
+        and not getattr(real, "__fj_native__", False)
+    ):
         message = "px_compat.install(): the real 'biotite' is already imported in this process"
         raise RuntimeError(message)
     if ccd is not None:

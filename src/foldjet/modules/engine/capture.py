@@ -50,7 +50,7 @@ def stale_error() -> type[BaseException]:
     return _NeverRaised
 
 
-class _NeverRaised(Exception):  # noqa: N818 - a placeholder that is never raised
+class _NeverRaised(Exception):
     """Stands for ``StaleStaticInputs`` on an engine that has none."""
 
 

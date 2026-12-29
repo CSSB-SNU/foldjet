@@ -113,7 +113,7 @@ def main() -> None:
         writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    print(f"{len(rows)} forward-bearing classes inventoried")  # noqa: T201
+    print(f"{len(rows)} forward-bearing classes inventoried")
 
 
 if __name__ == "__main__":

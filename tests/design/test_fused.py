@@ -1,4 +1,3 @@
-# ruff: noqa: E501, ANN202
 """A generator's designs into MPNN in one process: the hand-off is the file route's input, bit for bit, and the files are the same.
 
 The contract (``foldjet.design.fused``): the stage gets the coordinates *as the structure file holds them* (3 decimals), so every field
@@ -21,11 +20,15 @@ def _table(coords, chains, numbers, ligand=None, inserted=()):
         "coord": coords.reshape(-1, 3),
         "chain_id": np.repeat(chains, 4),
         "res_id": np.repeat(numbers, 4).astype(np.int32),
-        "res_name": np.repeat(np.array(["ALA", "GLY", "TRP", "LYS"])[np.arange(length) % 4], 4),
+        "res_name": np.repeat(
+            np.array(["ALA", "GLY", "TRP", "LYS"])[np.arange(length) % 4], 4
+        ),
         "atom_name": names,
         "element": np.array([n[0] for n in names]),
         "hetero": np.zeros(length * 4, bool),
-        "ins_code": np.repeat(np.where(np.isin(np.arange(length), list(inserted)), "A", ""), 4),
+        "ins_code": np.repeat(
+            np.where(np.isin(np.arange(length), list(inserted)), "A", ""), 4
+        ),
     }
     if ligand is not None:
         rows = {
@@ -54,15 +57,29 @@ def _coordinates(rng, shape):
 
 def _assert_equal(a, b):
     assert a.sequence == b.sequence
-    for field in ("backbone", "residue_mask", "residue_index", "chain_index", "chain_id", "ligand_coordinates", "ligand_types"):
-        np.testing.assert_array_equal(getattr(a, field), getattr(b, field), err_msg=field)
-        if field != "chain_id":  # a string column's width is the longest name of its table, not a value
+    for field in (
+        "backbone",
+        "residue_mask",
+        "residue_index",
+        "chain_index",
+        "chain_id",
+        "ligand_coordinates",
+        "ligand_types",
+    ):
+        np.testing.assert_array_equal(
+            getattr(a, field), getattr(b, field), err_msg=field
+        )
+        if (
+            field != "chain_id"
+        ):  # a string column's width is the longest name of its table, not a value
             assert getattr(a, field).dtype == getattr(b, field).dtype, field
 
 
 @pytest.mark.parametrize("suffix", [".pdb", ".cif"])
 @pytest.mark.parametrize("ligand", [False, True])
-def test_the_handed_over_structure_is_the_file_route_s_bit_for_bit(tmp_path, suffix, ligand):
+def test_the_handed_over_structure_is_the_file_route_s_bit_for_bit(
+    tmp_path, suffix, ligand
+):
     from foldjet.structure import write_cif, write_pdb
 
     rng = np.random.default_rng(0)
@@ -86,13 +103,22 @@ def test_the_handed_over_structure_is_the_file_route_s_bit_for_bit(tmp_path, suf
 
 def test_as_written_is_printf_rounding_for_every_float32():
     rng = np.random.default_rng(1)
-    values = np.concatenate([_coordinates(rng, (200000,)), (rng.integers(-2_000_000, 2_000_000, 100000) / 8000).astype(np.float32)])
+    values = np.concatenate(
+        [
+            _coordinates(rng, (200000,)),
+            (rng.integers(-2_000_000, 2_000_000, 100000) / 8000).astype(np.float32),
+        ]
+    )
     expected = np.array([np.float32(float(f"{v:.3f}")) for v in values], np.float32)
     np.testing.assert_array_equal(fused.as_written(values), expected)
-    assert np.signbit(fused.as_written(np.float32(-0.0004)))  # the file says -0.000, the parser reads negative zero
+    assert np.signbit(
+        fused.as_written(np.float32(-0.0004))
+    )  # the file says -0.000, the parser reads negative zero
 
 
-def test_atom37_hand_off_drops_a_residue_without_ca_and_masks_a_missing_oxygen(tmp_path):
+def test_atom37_hand_off_drops_a_residue_without_ca_and_masks_a_missing_oxygen(
+    tmp_path,
+):
     from foldjet.structure import write_pdb
 
     rng = np.random.default_rng(2)
@@ -116,7 +142,9 @@ def test_atom37_hand_off_drops_a_residue_without_ca_and_masks_a_missing_oxygen(t
     path = tmp_path / "d.pdb"
     write_pdb(path, table)
     from_file = read_structure(path)
-    handed = fused.structure_from_atom37(atoms, mask, chain_id=chains, residue_number=numbers, sequence="G" * length)
+    handed = fused.structure_from_atom37(
+        atoms, mask, chain_id=chains, residue_number=numbers, sequence="G" * length
+    )
     assert int(keep.sum()) == len(handed.sequence) == len(from_file.sequence)
     _assert_equal(handed, from_file)
     assert not handed.residue_mask[5]  # the residue without O
@@ -124,7 +152,9 @@ def test_atom37_hand_off_drops_a_residue_without_ca_and_masks_a_missing_oxygen(t
 
 def test_unrounded_hand_off_is_the_generators_float32():
     x = np.array([[[1.00049, 2.0, 3.0]] * 4], np.float32)
-    got = fused.structure_from_backbone(x, chain_id=["A"], residue_number=[1], sequence="A", decimals=None)
+    got = fused.structure_from_backbone(
+        x, chain_id=["A"], residue_number=[1], sequence="A", decimals=None
+    )
     np.testing.assert_array_equal(got.backbone, x)
 
 
@@ -140,7 +170,9 @@ def test_the_bounded_writer_never_holds_more_than_it_may_and_reports_a_failure()
         done.append(i)
 
     writer = fused.BoundedWriter(threads=2, pending=3)
-    futures = [writer.submit(job, i) for i in range(3)]  # 2 running + 1 queued fill the room
+    futures = [
+        writer.submit(job, i) for i in range(3)
+    ]  # 2 running + 1 queued fill the room
     blocked = threading.Event()
 
     def fourth():
@@ -174,7 +206,9 @@ def _model():
     from foldjet.design.mpnn import core
 
     torch.manual_seed(0)
-    return core.ProteinMPNN(core.ProteinMPNNConfig(k_neighbors=48, neighbor_scale=30)).eval()
+    return core.ProteinMPNN(
+        core.ProteinMPNNConfig(k_neighbors=48, neighbor_scale=30)
+    ).eval()
 
 
 def _backbones(tmp_path):
@@ -184,25 +218,40 @@ def _backbones(tmp_path):
     out = {}
     (tmp_path / "files").mkdir(exist_ok=True)
     for name, length in (("a", 30), ("b", 70), ("c", 33)):
-        line = np.stack([3.8 * np.arange(length), np.zeros(length), np.zeros(length)], -1)[:, None, :]
+        line = np.stack(
+            [3.8 * np.arange(length), np.zeros(length), np.zeros(length)], -1
+        )[:, None, :]
         coords = (line + rng.normal(0, 0.8, (length, 4, 3))).astype(np.float32)
         chains = np.array(["A"] * length)
         numbers = np.arange(1, length + 1)
         write_pdb(tmp_path / "files" / f"{name}.pdb", _table(coords, chains, numbers))
-        out[name] = (coords, chains, numbers, "".join("AGWK"[i % 4] for i in range(length)))
+        out[name] = (
+            coords,
+            chains,
+            numbers,
+            "".join("AGWK"[i % 4] for i in range(length)),
+        )
     return out
 
 
 def test_the_stage_writes_what_design_sample_writes(tmp_path):
     from foldjet.design import inputs
+    from foldjet.design.generation.sequence_base import SummaryTable
     from foldjet.design.mpnn import batch as mpnn_batch
     from foldjet.design.mpnn import run as mpnn_run
-    from foldjet.design.generation.sequence_base import SummaryTable
     from foldjet.design.prefetch import read_backbone
 
     model = _model()
     sets = _backbones(tmp_path)
-    settings = {"seed": 5, "num": 3, "temperature": 0.2, "batch": 2, "graph": False, "device": "cpu", "backend": "pytorch"}
+    settings = {
+        "seed": 5,
+        "num": 3,
+        "temperature": 0.2,
+        "batch": 2,
+        "graph": False,
+        "device": "cpu",
+        "backend": "pytorch",
+    }
 
     # the file route, with the same sink and sampler
     files = sorted((tmp_path / "files").glob("*.pdb"))
@@ -213,7 +262,15 @@ def test_the_stage_writes_what_design_sample_writes(tmp_path):
 
     pool = ThreadPoolExecutor(1)
     options = {p.stem: inputs.Options() for p in files}
-    sink = mpnn_run.SampleSink(table, pool, out_dir=route, tables_dir=None, temperature=0.2, options=options, where=dict(enumerate(files)))
+    sink = mpnn_run.SampleSink(
+        table,
+        pool,
+        out_dir=route,
+        tables_dir=None,
+        temperature=0.2,
+        options=options,
+        where=dict(enumerate(files)),
+    )
     mpnn_batch.sample_many(
         model, [(i, p.stem, read_backbone(p)) for i, p in enumerate(files)], sink,
         seed=5, sequences=3, temperature=0.2, batch=2, graph=False, options=options,
@@ -223,25 +280,56 @@ def test_the_stage_writes_what_design_sample_writes(tmp_path):
     pool.shutdown()
 
     fused_out = tmp_path / "fused"
-    stage = fused.SequenceStage(None, fused_out, model=model, source=lambda name: tmp_path / "files" / f"{name}.pdb", **settings)
+    stage = fused.SequenceStage(
+        None,
+        fused_out,
+        model=model,
+        source=lambda name: tmp_path / "files" / f"{name}.pdb",
+        **settings,
+    )
     designs = (
-        (name, fused.structure_from_backbone(c, chain_id=ch, residue_number=n, sequence=s))
+        (
+            name,
+            fused.structure_from_backbone(c, chain_id=ch, residue_number=n, sequence=s),
+        )
         for name, (c, ch, n, s) in sets.items()
     )
     report = stage.run(designs)
     assert report["done"] == 3
     for name in sets:
-        assert (fused_out / f"{name}.fa").read_bytes() == (route / f"{name}.fa").read_bytes()
-    assert (fused_out / "summary.tsv").read_text().replace("fused/", "route/") == (route / "summary.tsv").read_text()  # even the path column: source() names the file
+        assert (fused_out / f"{name}.fa").read_bytes() == (
+            route / f"{name}.fa"
+        ).read_bytes()
+    assert (fused_out / "summary.tsv").read_text().replace("fused/", "route/") == (
+        route / "summary.tsv"
+    ).read_text()  # even the path column: source() names the file
 
 
 def test_the_pushed_stage_orders_and_finishes(tmp_path):
     model = _model()
     sets = _backbones(tmp_path)
-    stage = fused.SequenceStage(None, tmp_path / "out", model=model, seed=1, num=2, graph=False, device="cpu", backend="pytorch", depth=2)
+    stage = fused.SequenceStage(
+        None,
+        tmp_path / "out",
+        model=model,
+        seed=1,
+        num=2,
+        graph=False,
+        device="cpu",
+        backend="pytorch",
+        depth=2,
+    )
     stage.start()
-    for name, (c, ch, n, s) in sets.items():  # more designs than the queue holds: the offers wait for the stage
-        stage.offer(name, fused.structure_from_backbone(c, chain_id=ch, residue_number=n, sequence=s))
+    for (
+        name,
+        (c, ch, n, s),
+    ) in (
+        sets.items()
+    ):  # more designs than the queue holds: the offers wait for the stage
+        stage.offer(
+            name,
+            fused.structure_from_backbone(c, chain_id=ch, residue_number=n, sequence=s),
+        )
     report = stage.finish()
     assert report["done"] == 3
     rows = (tmp_path / "out" / "summary.tsv").read_text().splitlines()[1:]
@@ -269,13 +357,19 @@ def _atom37_design(design_id, length, seed):
 def test_a_ca_only_design_is_refused_and_an_atom37_one_is_the_backbone():
     from foldjet.design.generation.native import GeneratedDesign
 
-    trace = GeneratedDesign(design_id="t", coords_ca=np.zeros((5, 3), np.float32), sequence="AAAAA")
+    trace = GeneratedDesign(
+        design_id="t", coords_ca=np.zeros((5, 3), np.float32), sequence="AAAAA"
+    )
     from foldjet.design.structure import is_trace
 
-    assert is_trace(fused.structure_from_design(trace))  # a C-alpha-only design is a trace: the Calpha-only model takes it
+    assert is_trace(
+        fused.structure_from_design(trace)
+    )  # a C-alpha-only design is a trace: the Calpha-only model takes it
     design = _atom37_design("d", 9, 0)
     got = fused.structure_from_design(design)
-    np.testing.assert_array_equal(got.backbone, fused.as_written(design.coords_atom37[:, [0, 1, 2, 4]]))
+    np.testing.assert_array_equal(
+        got.backbone, fused.as_written(design.coords_atom37[:, [0, 1, 2, 4]])
+    )
     assert got.residue_mask.all()
     assert got.sequence == "A" * 9
 
@@ -290,12 +384,23 @@ def test_the_cif_of_an_atom37_design_is_what_the_stage_was_given(tmp_path):
     design.sequence = "ACDEFGHIKLMN"
     path = write_design_cif(design, tmp_path / "d.cif")
     from_file, handed = read_structure(path), fused.structure_from_design(design)
-    for name in ("sequence", "backbone", "residue_mask", "residue_index", "chain_index", "chain_id", "ligand_coordinates", "ligand_types"):
+    for name in (
+        "sequence",
+        "backbone",
+        "residue_mask",
+        "residue_index",
+        "chain_index",
+        "chain_id",
+        "ligand_coordinates",
+        "ligand_types",
+    ):
         got, want = getattr(from_file, name), getattr(handed, name)
         assert np.array_equal(got, want), name
 
 
-def test_the_native_loop_hands_every_design_to_the_stage_and_still_writes_its_files(tmp_path):
+def test_the_native_loop_hands_every_design_to_the_stage_and_still_writes_its_files(
+    tmp_path,
+):
     from foldjet.design.generation import native
 
     class Backend:
@@ -311,8 +416,24 @@ def test_the_native_loop_hands_every_design_to_the_stage_and_still_writes_its_fi
             return _atom37_design(f"d{design_idx}", binder_len, design_idx)
 
     native.register_backend("fake", Backend)
-    task = native.DesignTask(model="fake", weights=tmp_path, out_dir=tmp_path / "cif", num_designs=4, binder_min_len=20, binder_max_len=40)
-    stage = fused.SequenceStage(None, tmp_path / "seq", model=_model(), seed=2, num=2, graph=False, device="cpu", backend="pytorch")
+    task = native.DesignTask(
+        model="fake",
+        weights=tmp_path,
+        out_dir=tmp_path / "cif",
+        num_designs=4,
+        binder_min_len=20,
+        binder_max_len=40,
+    )
+    stage = fused.SequenceStage(
+        None,
+        tmp_path / "seq",
+        model=_model(),
+        seed=2,
+        num=2,
+        graph=False,
+        device="cpu",
+        backend="pytorch",
+    )
     paths = native.run_native_generation(task, device="cpu", stage=stage)
     assert len(paths) == 4
     assert all(path.exists() for path in paths)
@@ -330,32 +451,52 @@ def test_mpnn_options_are_checked_before_anything_runs():
     result = runner.invoke(commands.design, ["generate", "rfd4", "--mpnn-samples", "2"])
     assert result.exit_code == 2
     assert "--mpnn-* options need --mpnn" in result.output
-    result = runner.invoke(commands.design, ["generate", "boltzgen", "--mpnn", "--mpnn-checkpoint", __file__])
+    result = runner.invoke(
+        commands.design,
+        ["generate", "boltzgen", "--mpnn", "--mpnn-checkpoint", __file__],
+    )
     assert result.exit_code == 2
     assert "--mpnn is wired for" in result.output
 
 
 @pytest.mark.parametrize(
     ("capability", "want"),
-    [((9, 0), "triton"), ((8, 6), "triton"), ((12, 0), "triton"), ((8, 0), "pytorch"), ((10, 0), "pytorch"), (None, "pytorch")],
+    [
+        ((9, 0), "triton"),
+        ((8, 6), "triton"),
+        ((12, 0), "triton"),
+        ((8, 0), "pytorch"),
+        ((10, 0), "pytorch"),
+        (None, "pytorch"),
+    ],
 )
-def test_the_fused_stage_runs_triton_on_the_h100_and_design_sample_does_not(capability, want):
+def test_the_fused_stage_runs_triton_on_the_h100_and_design_sample_does_not(
+    capability, want
+):
     from foldjet.design.mpnn_backend import mpnn_backend_for_capability
 
     assert fused.stage_backend_for_capability(capability) == want
-    assert mpnn_backend_for_capability((9, 0)) == "pytorch"  # the file route's policy is untouched
+    assert (
+        mpnn_backend_for_capability((9, 0)) == "pytorch"
+    )  # the file route's policy is untouched
     assert fused.stage_backend("cpu") == "pytorch"
 
 
 @pytest.mark.parametrize(("decimals", "suffix"), [(3, ".cif"), (3, ".pdb")])
-def test_columns_of_an_all_atom_array_hand_over_what_the_file_gives_back(tmp_path, decimals, suffix):
+def test_columns_of_an_all_atom_array_hand_over_what_the_file_gives_back(
+    tmp_path, decimals, suffix
+):
     """The PXDesign / RFD4 hook: columns of the generator's atom array, built through the file route's own function."""
     from foldjet.structure import write_cif, write_pdb
 
     rng = np.random.default_rng(1)
     length = 30
     coords = _coordinates(rng, (length, 4, 3))
-    chains = np.array(["A0"] * 18 + ["B0"] * 12) if suffix == ".cif" else np.array(["A"] * 18 + ["B"] * 12)
+    chains = (
+        np.array(["A0"] * 18 + ["B0"] * 12)
+        if suffix == ".cif"
+        else np.array(["A"] * 18 + ["B"] * 12)
+    )
     numbers = np.concatenate([np.arange(1, 19), np.arange(1, 13)])
     table = _table(coords, chains, numbers)
     path = tmp_path / f"d{suffix}"
@@ -376,11 +517,46 @@ def test_the_device_rounding_is_the_host_rounding_value_for_value(decimals, wher
         pytest.skip("no card")
     rng = np.random.default_rng(7)
     values = _coordinates(rng, (50_000,))
-    ties = np.array([0.0005, 0.0015, 0.0025, 0.5, 1.5, 2.5, -0.0005, -0.0015, 1e-4, -1e-4, 0.0, -0.0, 123.4565, -123.4565, 999.9995, 8.8285913, 1e-7], np.float32)
-    scaled = (np.arange(-3000, 3000, dtype=np.float64) + 0.5) / 1000.0  # every half-way case of three decimals the float32 can hold
-    values = np.concatenate([values, ties, scaled.astype(np.float32), np.nextafter(ties, np.float32(1e9)), np.nextafter(ties, np.float32(-1e9))])
+    ties = np.array(
+        [
+            0.0005,
+            0.0015,
+            0.0025,
+            0.5,
+            1.5,
+            2.5,
+            -0.0005,
+            -0.0015,
+            1e-4,
+            -1e-4,
+            0.0,
+            -0.0,
+            123.4565,
+            -123.4565,
+            999.9995,
+            8.8285913,
+            1e-7,
+        ],
+        np.float32,
+    )
+    scaled = (
+        np.arange(-3000, 3000, dtype=np.float64) + 0.5
+    ) / 1000.0  # every half-way case of three decimals the float32 can hold
+    values = np.concatenate(
+        [
+            values,
+            ties,
+            scaled.astype(np.float32),
+            np.nextafter(ties, np.float32(1e9)),
+            np.nextafter(ties, np.float32(-1e9)),
+        ]
+    )
     want = fused.as_written(values, decimals)
-    got = fused.as_written_device(torch.as_tensor(values, device=where), decimals).cpu().numpy()
+    got = (
+        fused.as_written_device(torch.as_tensor(values, device=where), decimals)
+        .cpu()
+        .numpy()
+    )
     assert got.dtype == want.dtype
     assert got.tobytes() == want.tobytes()  # including the sign of every zero
 
@@ -391,22 +567,55 @@ def test_a_device_resident_structure_gives_the_same_sequences_as_the_host_one(tm
         pytest.skip("no card")
     model = _model().cuda()
     sets = _backbones(tmp_path)
-    settings = {"seed": 5, "num": 3, "temperature": 0.2, "batch": 2, "graph": False, "device": "cuda", "backend": "pytorch"}
+    settings = {
+        "seed": 5,
+        "num": 3,
+        "temperature": 0.2,
+        "batch": 2,
+        "graph": False,
+        "device": "cuda",
+        "backend": "pytorch",
+    }
     outs = {}
     for label, resident in (("host", False), ("card", True)):
         stage = fused.SequenceStage(None, tmp_path / label, model=model, **settings)
         designs = (
-            (name, fused.structure_from_backbone(torch.as_tensor(c).cuda() if resident else c, chain_id=ch, residue_number=n, sequence=s, resident=resident))
+            (
+                name,
+                fused.structure_from_backbone(
+                    torch.as_tensor(c).cuda() if resident else c,
+                    chain_id=ch,
+                    residue_number=n,
+                    sequence=s,
+                    resident=resident,
+                ),
+            )
             for name, (c, ch, n, s) in sets.items()
         )
         if resident:
             first = next(iter(sets.values()))
-            made = fused.structure_from_backbone(torch.as_tensor(first[0]).cuda(), chain_id=first[1], residue_number=first[2], sequence=first[3], resident=True)
+            made = fused.structure_from_backbone(
+                torch.as_tensor(first[0]).cuda(),
+                chain_id=first[1],
+                residue_number=first[2],
+                sequence=first[3],
+                resident=True,
+            )
             assert made.backbone is None
             assert made.device_backbone.is_cuda
-            np.testing.assert_array_equal(fused.structure_from_backbone(first[0], chain_id=first[1], residue_number=first[2], sequence=first[3]).backbone, made.device_backbone.cpu().numpy())
+            np.testing.assert_array_equal(
+                fused.structure_from_backbone(
+                    first[0],
+                    chain_id=first[1],
+                    residue_number=first[2],
+                    sequence=first[3],
+                ).backbone,
+                made.device_backbone.cpu().numpy(),
+            )
         assert stage.run(designs)["done"] == 3
-        outs[label] = {name: (tmp_path / label / f"{name}.fa").read_bytes() for name in sets}
+        outs[label] = {
+            name: (tmp_path / label / f"{name}.fa").read_bytes() for name in sets
+        }
     assert outs["host"] == outs["card"]
 
 
@@ -437,9 +646,16 @@ def test_a_calpha_trace_is_refused_by_the_full_backbone_model():
 
     trace = fused.structure_from_design(
         __import__("types").SimpleNamespace(
-            coords_atom37=None, atom37_mask=None, coords_ca=np.cumsum(np.full((6, 3), 2.0, np.float32), 0), sequence="", chain_ids=None, residue_indices=None,
+            coords_atom37=None,
+            atom37_mask=None,
+            coords_ca=np.cumsum(np.full((6, 3), 2.0, np.float32), 0),
+            sequence="",
+            chain_ids=None,
+            residue_indices=None,
         )
     )
-    model = __import__("types").SimpleNamespace(config=__import__("types").SimpleNamespace(ca_only=False))
+    model = __import__("types").SimpleNamespace(
+        config=__import__("types").SimpleNamespace(ca_only=False)
+    )
     with pytest.raises(ValueError, match="Calpha-only"):
         mpnn_batch._encode_group(model, [trace], __import__("torch").device("cpu"))

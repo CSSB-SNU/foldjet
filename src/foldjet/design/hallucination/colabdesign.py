@@ -328,7 +328,7 @@ def schedule(
                             pssm=soft > 0,
                         )
                     )
-                    if m < 2:  # noqa: PLR2004 -- upstream halves the count twice
+                    if m < 2:
                         left //= 2
         return stages
     msg = f"unknown schedule {name!r}; expected one of {SCHEDULES}"

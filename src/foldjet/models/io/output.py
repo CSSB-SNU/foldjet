@@ -38,7 +38,7 @@ def numpy_tree(value: Any) -> Any:
     return value
 
 
-def json_value(value: Any) -> Any:  # noqa: PLR0911 - explicit JSON value variants
+def json_value(value: Any) -> Any:
     """Compute json value."""
     if isinstance(value, torch.Tensor):
         return value.detach().float().cpu().tolist()
@@ -156,7 +156,7 @@ def write_output(
     if payload.get("ptm") is not None:
         # AlphaFold 3's sample ranking rule (pTM/ipTM + 0.5 fraction_disordered
         # - 100 has_clash, DSSP-style accessibility); coordinates are untouched.
-        from foldjet.eval.ranking import rank_samples  # noqa: PLC0415
+        from foldjet.eval.ranking import rank_samples
 
         samples, best = rank_samples(
             result.cifs,
@@ -185,7 +185,7 @@ def write_output(
     if result.arrays is not None:
         np.savez_compressed(directory / f"{name}.npz", **result.arrays)
     if images:
-        from foldjet.models.io.images import write_images  # noqa: PLC0415
+        from foldjet.models.io.images import write_images
 
         report["images"] = write_images(result, directory, images)
         report_text = json.dumps(json_value(report), indent=2, allow_nan=False) + "\n"

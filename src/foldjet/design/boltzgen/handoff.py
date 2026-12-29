@@ -27,13 +27,13 @@ tensors bit for bit on real designs. A blob is taken as a fresh unpickled copy, 
 from __future__ import annotations
 
 import contextlib
+import gc
 import hashlib
 import io
 import multiprocessing
 import os
 import pickle
 import shutil
-import gc
 import threading
 import time
 import zlib
@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import torch
+
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -59,22 +60,38 @@ STAGES = ("inverse_folding", "folding", "design_folding")
 
 #: Dataset attributes (all of them reach ``get_feat`` / ``getitem_from_paths``) the digest of a dataset configuration is made of.
 _ATTRS = (
-    "return_native", "target_templates", "design_mask_templates", "compute_affinity", "design", "backbone_only", "atom14",
-    "max_seqs", "inverse_fold", "disulfide_prob", "disulfide_on", "design_mask_override", "use_new_design_mask",
-    "return_designfolding", "reference_metadata_dir", "extra_mol_dir", "moldir",
+    "return_native",
+    "target_templates",
+    "design_mask_templates",
+    "compute_affinity",
+    "design",
+    "backbone_only",
+    "atom14",
+    "max_seqs",
+    "inverse_fold",
+    "disulfide_prob",
+    "disulfide_on",
+    "design_mask_override",
+    "use_new_design_mask",
+    "return_designfolding",
+    "reference_metadata_dir",
+    "extra_mol_dir",
+    "moldir",
 )
 
 #: The blob directory of this command (``None``: no hand-off in this process).
 ROOT: list[Path | None] = [None]
 
 
-def root_for(output: Any) -> Path:  # noqa: ANN401
+def root_for(output: Any) -> Path:
     """The ``/dev/shm`` directory of the command whose output directory is ``output`` (the same in every lane)."""
-    key = hashlib.sha1(str(Path(output).resolve()).encode(), usedforsecurity=False).hexdigest()[:16]
-    return Path("/dev/shm") / f"foldjet-handoff-{key}"
+    key = hashlib.sha1(
+        str(Path(output).resolve()).encode(), usedforsecurity=False
+    ).hexdigest()[:16]
+    return Path("/dev/shm") / f"foldjet-handoff-{key}"  # noqa: S108 - POSIX shared memory, named per handoff key
 
 
-def _plain(value: Any) -> Any:  # noqa: ANN401
+def _plain(value: Any) -> Any:
     """``value`` as something whose ``repr`` is the same in every process: simple values kept, objects by type and simple attributes."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
@@ -84,11 +101,15 @@ def _plain(value: Any) -> Any:  # noqa: ANN401
         return sorted(_plain(v) for v in value)
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
-    attrs = {k: _plain(v) for k, v in sorted(vars(value).items()) if not k.startswith("_")} if hasattr(value, "__dict__") else {}
+    attrs = (
+        {k: _plain(v) for k, v in sorted(vars(value).items()) if not k.startswith("_")}
+        if hasattr(value, "__dict__")
+        else {}
+    )
     return [type(value).__module__ + "." + type(value).__qualname__, attrs]
 
 
-def _parts(dataset: Any) -> list:  # noqa: ANN401
+def _parts(dataset: Any) -> list:
     parts = [(name, _plain(getattr(dataset, name, None))) for name in _ATTRS]
     parts.append(("extra_features", _plain(getattr(dataset, "extra_features", None))))
     parts.append(("tokenizer", _plain(dataset.tokenizer)))
@@ -96,9 +117,11 @@ def _parts(dataset: Any) -> list:  # noqa: ANN401
     return parts
 
 
-def digest(dataset: Any) -> str:  # noqa: ANN401
+def digest(dataset: Any) -> str:
     """The configuration digest of a ``FromGeneratedDataset``: what its features are a function of besides the files."""
-    return hashlib.sha1(repr(_parts(dataset)).encode(), usedforsecurity=False).hexdigest()[:16]
+    return hashlib.sha1(
+        repr(_parts(dataset)).encode(), usedforsecurity=False
+    ).hexdigest()[:16]
 
 
 def _signature(*paths: Path | None) -> tuple | None:
@@ -118,7 +141,7 @@ def _signature(*paths: Path | None) -> tuple | None:
 
 def _scope() -> tuple | None:
     """The random scope keys the running item draws under (``("item", design number)``), ``None`` outside one."""
-    state = getattr(seeding._RNG_SCOPE, "state", None)  # noqa: SLF001
+    state = getattr(seeding._RNG_SCOPE, "state", None)
     return tuple(state[0]) if state is not None else None
 
 
@@ -127,9 +150,9 @@ def _blob(root: Path, key: str, stem: str) -> Path:
 
 
 def _run_seed() -> int:
-    from foldjet.design.boltzgen import core  # noqa: PLC0415
+    from foldjet.design.boltzgen import core
 
-    return core._run_seed()  # noqa: SLF001
+    return core._run_seed()
 
 
 #: Blobs a waiting lane read ahead (:func:`preload`): ``(dataset digest, stem) -> the unpickled blob``; a lookup takes each once.
@@ -139,13 +162,13 @@ _LOADED_LOCK = threading.Lock()
 PRELOAD_POLL = 0.003
 
 
-def preload(dataset: Any, first: int, last: int, timeout: float = 900.0) -> None:  # noqa: ANN401
+def preload(dataset: Any, first: int, last: int, timeout: float = 900.0) -> None:
     """A lane that waits for designs ``first..last-1`` of a served step: read their blobs on a side thread as the daemons publish them.
 
     The step's loader then takes each from memory instead of unpickling it, one after the other, on the way to the step's first
     batch (10 x 15 ms, traces). The thread only reads files and unpickles; nothing is drawn.
     """
-    from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+    from foldjet.design.boltzgen import lanes
 
     root = ROOT[0]
     if root is None or last <= first:
@@ -190,7 +213,9 @@ def _preloaded(key: str, stem: str) -> tuple | None:
 # ------------------------------------------------------------------------------------------------------------ lookup
 
 
-def lookup(dataset: Any, metadata_path: Path, generated_path: Path, native_path: Path | None) -> Any:  # noqa: ANN401
+def lookup(
+    dataset: Any, metadata_path: Path, generated_path: Path, native_path: Path | None
+) -> Any:
     """The featurised design a feature daemon left for this dataset, or ``None`` (the caller computes it)."""
     root = ROOT[0]
     if root is None:
@@ -199,7 +224,9 @@ def lookup(dataset: Any, metadata_path: Path, generated_path: Path, native_path:
     key = digest(dataset)
     path = _blob(root, key, stem)
     busy = path.with_suffix(".busy")
-    served = (root / key / "_config.txt").exists()  # a dataset the daemons watch for; the analysis step's datasets are not
+    served = (
+        root / key / "_config.txt"
+    ).exists()  # a dataset the daemons watch for; the analysis step's datasets are not
     if not served:
         return None
     ahead = _preloaded(key, stem)
@@ -207,7 +234,9 @@ def lookup(dataset: Any, metadata_path: Path, generated_path: Path, native_path:
         saved_scope, saved_sig, saved_seed, features = ahead
     else:
         start = time.monotonic()
-        while not path.exists() and time.monotonic() - start < (WAIT if busy.exists() else LAG):
+        while not path.exists() and time.monotonic() - start < (
+            WAIT if busy.exists() else LAG
+        ):
             time.sleep(0.005)
         if not path.exists():
             _miss(stem, "no blob yet")
@@ -260,8 +289,8 @@ def _ready(directory: Path) -> list[str]:
 
 def _templates(output: Path, steps: list[str]) -> list[tuple[str, Path, Any]]:
     """``(step, directory it reads, dataset)`` for every served step: the dataset its own config builds, with no designs yet."""
-    import hydra  # noqa: PLC0415
-    import omegaconf  # noqa: PLC0415
+    import hydra
+    import omegaconf
 
     out = []
     for step in STAGES:
@@ -269,26 +298,45 @@ def _templates(output: Path, steps: list[str]) -> list[tuple[str, Path, Any]]:
             continue
         cfg = omegaconf.OmegaConf.load(output / "config" / f"{step}.yaml")
         data = cfg.get("data")
-        if data is None or not str(data.get("_target_", "")).endswith("FromGeneratedDataModule"):
+        if data is None or not str(data.get("_target_", "")).endswith(
+            "FromGeneratedDataModule"
+        ):
             continue
-        if data.get("skip_existing") or data.get("reference_metadata_dir") or data.get("subset_target_ids"):
+        if (
+            data.get("skip_existing")
+            or data.get("reference_metadata_dir")
+            or data.get("subset_target_ids")
+        ):
             continue
         directory = Path(str(data.design_dir))
-        directory.mkdir(parents=True, exist_ok=True)  # the writer makes it at its start; the dataset asserts it exists
-        with contextlib.redirect_stdout(io.StringIO()):  # "Initializing ... Found 1 targets" is the stage's own line, not ours
+        directory.mkdir(
+            parents=True, exist_ok=True
+        )  # the writer makes it at its start; the dataset asserts it exists
+        with contextlib.redirect_stdout(
+            io.StringIO()
+        ):  # "Initializing ... Found 1 targets" is the stage's own line, not ours
             module = hydra.utils.instantiate(data, fail_if_no_designs=False)
         out.append((step, directory, module.predict_set))
     return out
 
 
-def _daemon(index: int, count: int, output: str, steps: list[str], root: str, seed: int, stop: Any, parent: int) -> None:  # noqa: ANN401
+def _daemon(
+    index: int,
+    count: int,
+    output: str,
+    steps: list[str],
+    root: str,
+    seed: int,
+    stop: Any,
+    parent: int,
+) -> None:
     """One feature daemon: featurise each design of its share the moment its files are complete."""
-    import torch  # noqa: PLC0415
+    import torch
 
-    from foldjet.design.boltzgen import core, lanes  # noqa: PLC0415
+    from foldjet.design.boltzgen import core, lanes
 
     torch.set_num_threads(1)
-    core._RUN["seed"] = seed  # noqa: SLF001
+    core._RUN["seed"] = seed
     _warm_featuriser()
     kinds = []
     for step, directory, dataset in _templates(Path(output), steps):
@@ -300,12 +348,14 @@ def _daemon(index: int, count: int, output: str, steps: list[str], root: str, se
     done: set[tuple[str, str]] = set()
     while not stop.is_set() and os.getppid() == parent:
         worked = False
-        for step, directory, dataset, key in kinds:
+        for _step, directory, dataset, key in kinds:
             for stem in _ready(directory):
                 if (key, stem) in done:
                     continue
                 number = lanes.design_index(stem)
-                if (number if number is not None else zlib.crc32(stem.encode())) % count != index:
+                if (
+                    number if number is not None else zlib.crc32(stem.encode())
+                ) % count != index:
                     continue
                 done.add((key, stem))
                 worked = True
@@ -322,16 +372,25 @@ def _warm_featuriser() -> None:
     last kernel to the next stage's first. Making one of the same key and value types compiles them; nothing is drawn.
     """
     try:
-        import numba  # noqa: PLC0415
+        import numba
 
-        key = numba.types.Tuple([numba.types.int64, numba.types.int64, numba.types.int64])
+        key = numba.types.Tuple(
+            [numba.types.int64, numba.types.int64, numba.types.int64]
+        )
         made = numba.typed.Dict.empty(key_type=key, value_type=numba.types.int64)
         made.update({(0, 0, 0): 0})
     except Exception as error:  # noqa: BLE001 -- a warm-up: the first design compiles it instead
         print(f"[handoff] featuriser warm-up skipped: {error!r}", flush=True)
 
 
-def _featurise(dataset: Any, directory: Path, stem: str, number: int | None, folder: Path, seed: int) -> None:  # noqa: ANN401
+def _featurise(
+    dataset: Any,
+    directory: Path,
+    stem: str,
+    number: int | None,
+    folder: Path,
+    seed: int,
+) -> None:
     """One design: ``getitem_from_paths`` as the dataset's own ``__getitem__`` would call it, under the same random scope."""
     cif, npz = directory / f"{stem}.cif", directory / f"{stem}.npz"
     native = directory / f"{stem}_native.cif" if dataset.return_native else None
@@ -354,7 +413,11 @@ def _featurise(dataset: Any, directory: Path, stem: str, number: int | None, fol
             return
         tmp = target.with_suffix(".tmp")
         with open(tmp, "wb") as handle:
-            pickle.dump((("item", scope), before, seed, features), handle, protocol=pickle.HIGHEST_PROTOCOL)
+            pickle.dump(
+                (("item", scope), before, seed, features),
+                handle,
+                protocol=pickle.HIGHEST_PROTOCOL,
+            )
         os.replace(tmp, target)
     except BaseException as error:  # noqa: BLE001 -- the stage computes it itself, and reports the real error
         print(f"[handoff] daemon skipped {stem}: {error!r}", flush=True)
@@ -375,8 +438,18 @@ class Service:
         self.children = [
             context.Process(
                 target=_daemon,
-                args=(k, PROCS, str(output), list(steps), str(self.root), seed, self.stop, os.getpid()),
-                name="foldjet-handoff", daemon=True,
+                args=(
+                    k,
+                    PROCS,
+                    str(output),
+                    list(steps),
+                    str(self.root),
+                    seed,
+                    self.stop,
+                    os.getpid(),
+                ),
+                name="foldjet-handoff",
+                daemon=True,
             )
             for k in range(PROCS)
         ]
@@ -402,14 +475,19 @@ IF_PREBUILT: dict[tuple, Any] = {}
 BUILD: list[Any] = []
 
 
-def _if_key(checkpoint: Any, temperature: Any, restriction: Any, tie: Any) -> tuple:  # noqa: ANN401
-    return (str(checkpoint), temperature, tuple(restriction) if restriction is not None else None, tie)
+def _if_key(checkpoint: Any, temperature: Any, restriction: Any, tie: Any) -> tuple:
+    return (
+        str(checkpoint),
+        temperature,
+        tuple(restriction) if restriction is not None else None,
+        tie,
+    )
 
 
 def prebuild_inverse_folding(output: Path) -> None:
     """``SolubleMPNN.__init__`` (1.5-2 s of host work) before the inverse-folding step needs it; the step takes this one's state."""
-    import omegaconf  # noqa: PLC0415
-    from boltzgen.task.predict import predict_solublempnn as released  # noqa: PLC0415
+    import omegaconf
+    from boltzgen.task.predict import predict_solublempnn as released
 
     path = output / "config" / "inverse_folding.yaml"
     if not path.is_file():
@@ -417,10 +495,18 @@ def prebuild_inverse_folding(output: Path) -> None:
     cfg = omegaconf.OmegaConf.load(path)
     restriction = cfg.get("inverse_fold_restriction")
     restriction = list(restriction) if restriction is not None else None
-    key = _if_key(cfg.checkpoint, cfg.sampling_temperature, restriction, cfg.get("tie_symmetric_sequences", True))
+    key = _if_key(
+        cfg.checkpoint,
+        cfg.sampling_temperature,
+        restriction,
+        cfg.get("tie_symmetric_sequences", True),
+    )
     if key not in IF_PREBUILT:
         IF_PREBUILT[key] = released.SolubleMPNN(
-            cfg.checkpoint, cfg.sampling_temperature, restriction, cfg.get("tie_symmetric_sequences", True)
+            cfg.checkpoint,
+            cfg.sampling_temperature,
+            restriction,
+            cfg.get("tie_symmetric_sequences", True),
         ).eval()
 
 
@@ -470,7 +556,7 @@ def _wait_tokens(timeout: float = 30.0) -> list[int] | None:
         except (OSError, ValueError):
             time.sleep(0.02)
             continue
-        if len(values) == 2:  # noqa: PLR2004
+        if len(values) == 2:
             TOKENS[:] = values
             return TOKENS
         time.sleep(0.02)
@@ -479,7 +565,11 @@ def _wait_tokens(timeout: float = 30.0) -> list[int] | None:
 
 def _design_tokens(batch: dict) -> int:
     """Tokens of the chains that carry a designed residue (what the design-folding step refolds), from a design-step batch."""
-    asym, design, valid = batch.get("asym_id"), batch.get("design_mask"), batch.get("token_pad_mask")
+    asym, design, valid = (
+        batch.get("asym_id"),
+        batch.get("design_mask"),
+        batch.get("token_pad_mask"),
+    )
     if asym is None or design is None or valid is None:
         return 0
     asym, valid = asym[0], valid[0].bool()
@@ -495,9 +585,9 @@ def prewarm_decode(tokens: int) -> None:
     Called on the main thread of a lane that waits for its designs (no other thread of it draws meanwhile; the capture's warm-up
     puts the process streams back), with the matmul precision the step will run under.
     """
-    import torch  # noqa: PLC0415
+    import torch
 
-    from foldjet.design.boltzgen import core  # noqa: PLC0415
+    from foldjet.design.boltzgen import core
 
     entries = list(IF_PREBUILT.items())
     if not entries:
@@ -510,7 +600,9 @@ def prewarm_decode(tokens: int) -> None:
     rows = core.IF_GROUP
     gen = seeding.make_generator(0)
     dev = torch.device("cuda")
-    ca = torch.cumsum(torch.randn(rows, length, 3, generator=gen), dim=1) * 1.2  # a random walk: consecutive CA ~ 1.2 apart
+    ca = (
+        torch.cumsum(torch.randn(rows, length, 3, generator=gen), dim=1) * 1.2
+    )  # a random walk: consecutive CA ~ 1.2 apart
     offsets = torch.randn(rows, length, 4, 3, generator=gen) * 0.5
     f = {
         "X": (ca[:, :, None, :] + offsets).to(dev),
@@ -527,23 +619,26 @@ def prewarm_decode(tokens: int) -> None:
     }
     start = time.monotonic()
     with torch.no_grad():
-        core._GRAPHS.decode(model, f)  # noqa: SLF001
+        core._GRAPHS.decode(model, f)
     torch.cuda.synchronize()
-    print(f"[handoff] inverse-folding decode graph for {tokens} tokens (bucket {length}) ready in {time.monotonic() - start:.2f} s", flush=True)
+    print(
+        f"[handoff] inverse-folding decode graph for {tokens} tokens (bucket {length}) ready in {time.monotonic() - start:.2f} s",
+        flush=True,
+    )
 
 
-def _cached_refold_model(output: Path) -> Any:  # noqa: ANN401
+def _cached_refold_model(output: Path) -> Any:
     """The refold model in upstream's cross-step cache (built ahead by the build thread), or ``None``."""
-    import omegaconf  # noqa: PLC0415
-    from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
-    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
+    import omegaconf
+    from boltzgen.cli import boltzgen as cli
+    from boltzgen.task.predict import predict as predicted
 
-    cache = predicted._ACTIVE_MODEL_CACHE  # noqa: SLF001
+    cache = predicted._ACTIVE_MODEL_CACHE
     path = output / "config" / "folding.yaml"
     if cache is None or not path.is_file():
         return None
     cfg = omegaconf.OmegaConf.load(path)
-    key = cli._predict_step_cache_key(cfg)  # noqa: SLF001
+    key = cli._predict_step_cache_key(cfg)
     return None if key is None else cache["models"].get(key)
 
 
@@ -566,7 +661,7 @@ def reserve_ahead(tokens: int) -> None:
     ~0.3 s (stack samples) after the lane's own trunk captures. One block of the expected size, made and freed here, leaves
     that memory mapped in the cache, and the step's tensors are cut from it. Nothing is computed; values are unaffected.
     """
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if tokens <= 0 or not torch.cuda.is_available() or switched_off("reserveahead"):
         return
@@ -578,11 +673,13 @@ def reserve_ahead(tokens: int) -> None:
             return
         block = torch.empty(size, dtype=torch.uint8, device="cuda")
         del block
-    except RuntimeError as error:  # out of memory: the step grows the cache itself, as before
+    except (
+        RuntimeError
+    ) as error:  # out of memory: the step grows the cache itself, as before
         print(f"[handoff] cache not grown ahead: {error!r}", flush=True)
 
 
-def lane_warmup(lane: Any, inverse_fold: bool) -> None:  # noqa: ANN401, FBT001
+def lane_warmup(lane: Any, inverse_fold: bool) -> None:
     """A lane waiting for its designs (main thread, the card idle): what its next steps would do first, done now.
 
     * Waiting to inverse-fold: the engine's encoder and the decode graph of the run's length bucket (:func:`prewarm_decode`).
@@ -591,22 +688,29 @@ def lane_warmup(lane: Any, inverse_fold: bool) -> None:  # noqa: ANN401, FBT001
     Each under the matmul precision its step runs under (the inverse-folding step leaves the process's own; the refolds set
     theirs), put back after.
     """
-    import omegaconf  # noqa: PLC0415
+    import omegaconf
 
-    from foldjet.design.boltzgen import core  # noqa: PLC0415
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.boltzgen import core
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("handoffwarm") or not torch.cuda.is_available():
         return
     output = Path(lane.output)
     first, last = lane.range_for(inverse_fold=inverse_fold)
-    if inverse_fold and last > first and "if" not in WARMED and "inverse_folding" in lane.steps:
+    if (
+        inverse_fold
+        and last > first
+        and "if" not in WARMED
+        and "inverse_folding" in lane.steps
+    ):
         WARMED.add("if")
         IF_READY.wait(60.0)
         tokens = _wait_tokens()
         cfg = omegaconf.OmegaConf.load(output / "config" / "inverse_folding.yaml")
         wanted = cfg.get("matmul_precision")
-        if tokens and (wanted is None or wanted == torch.get_float32_matmul_precision()):
+        if tokens and (
+            wanted is None or wanted == torch.get_float32_matmul_precision()
+        ):
             prewarm_decode(tokens[0])
     refolds = [s for s in ("folding", "design_folding") if s in lane.steps]
     if "trunk" in WARMED or not refolds or lane.first == lane.last:
@@ -617,7 +721,11 @@ def lane_warmup(lane: Any, inverse_fold: bool) -> None:  # noqa: ANN401, FBT001
     tokens = _wait_tokens()
     if model is None or not tokens:
         return
-    lengths = [n for step, n in zip(("folding", "design_folding"), tokens, strict=True) if step in refolds and n > 0]
+    lengths = [
+        n
+        for step, n in zip(("folding", "design_folding"), tokens, strict=True)
+        if step in refolds and n > 0
+    ]
     cfg = omegaconf.OmegaConf.load(output / "config" / f"{refolds[0]}.yaml")
     wanted = cfg.get("matmul_precision")
     before = torch.get_float32_matmul_precision()
@@ -628,31 +736,39 @@ def lane_warmup(lane: Any, inverse_fold: bool) -> None:  # noqa: ANN401, FBT001
         done = core.precapture_trunk(model, lengths)
     finally:
         torch.set_float32_matmul_precision(before)
-    print(f"[handoff] lane {lane.index}: refold trunk graphs {[k[0][0][1] for k in done]} captured in {time.monotonic() - start:.2f} s", flush=True)
+    print(
+        f"[handoff] lane {lane.index}: refold trunk graphs {[k[0][0][1] for k in done]} captured in {time.monotonic() - start:.2f} s",
+        flush=True,
+    )
     reserve_ahead(max(lengths))
 
 
-def _build_ahead(output: Path, steps: list[str], coordinator: bool, if_elsewhere: bool = False) -> None:
+def _build_ahead(
+    output: Path, steps: list[str], coordinator: bool, if_elsewhere: bool = False
+) -> None:
     """The thread body: the inverse-folding model, then (the command's process only: a lane builds its own while it
-    waits) the refold model. Each has its own event: a step waits for the one it needs, not for the whole thread."""
-    from types import SimpleNamespace  # noqa: PLC0415
+    waits) the refold model. Each has its own event: a step waits for the one it needs, not for the whole thread.
+    """
+    from types import SimpleNamespace
 
-    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
-
-    from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+    from boltzgen.task.predict import predict as predicted
 
     try:
         if "inverse_folding" in steps and not if_elsewhere:
             try:
                 prebuild_inverse_folding(output)
             except Exception as error:  # noqa: BLE001 -- the step builds its own
-                print(f"[handoff] inverse-folding pre-build failed: {error!r}", flush=True)
+                print(
+                    f"[handoff] inverse-folding pre-build failed: {error!r}", flush=True
+                )
         IF_READY.set()
         if "folding" in steps:
             deadline = time.monotonic() + 60.0
-            while predicted._ACTIVE_MODEL_CACHE is None and time.monotonic() < deadline:  # noqa: SLF001 -- upstream makes it when ``execute`` starts
+            while predicted._ACTIVE_MODEL_CACHE is None and time.monotonic() < deadline:
                 time.sleep(0.01)
-            _REAL_PREBUILD[0](SimpleNamespace(output=str(output), steps=tuple(steps), index=0))
+            _REAL_PREBUILD[0](
+                SimpleNamespace(output=str(output), steps=tuple(steps), index=0)
+            )
     except Exception as error:  # noqa: BLE001 -- the steps build their own
         print(f"[handoff] model pre-build failed: {error!r}", flush=True)
     finally:
@@ -660,8 +776,15 @@ def _build_ahead(output: Path, steps: list[str], coordinator: bool, if_elsewhere
         FOLD_READY.set()
 
 
-def start_build(output: Path, steps: list[str], *, coordinator: bool, if_elsewhere: bool = False) -> None:
-    thread = threading.Thread(target=_build_ahead, args=(output, steps, coordinator, if_elsewhere), name="foldjet-handoff-build", daemon=True)
+def start_build(
+    output: Path, steps: list[str], *, coordinator: bool, if_elsewhere: bool = False
+) -> None:
+    thread = threading.Thread(
+        target=_build_ahead,
+        args=(output, steps, coordinator, if_elsewhere),
+        name="foldjet-handoff-build",
+        daemon=True,
+    )
     BUILD.append(thread)
     thread.start()
 
@@ -681,11 +804,30 @@ def wait_fold_ready(timeout: float = 60.0) -> None:
 # ------------------------------------------------------------------------------------------------------------ collate
 
 #: The keys upstream ``data_from_generated.collate`` keeps as lists; it stacks every other one.
-_LISTED = frozenset({
-    "metadata", "str_gen", "id", "path", "native_metadata", "native_str_gen", "native_id", "native_path", "exception",
-    "native_exception", "skip", "native_skip", "structure_bonds", "native_structure_bonds", "extra_mols", "native_extra_mols",
-    "structure", "tokenized", "data_sample_idx", "source_context",
-})
+_LISTED = frozenset(
+    {
+        "metadata",
+        "str_gen",
+        "id",
+        "path",
+        "native_metadata",
+        "native_str_gen",
+        "native_id",
+        "native_path",
+        "exception",
+        "native_exception",
+        "skip",
+        "native_skip",
+        "structure_bonds",
+        "native_structure_bonds",
+        "extra_mols",
+        "native_extra_mols",
+        "structure",
+        "tokenized",
+        "data_sample_idx",
+        "source_context",
+    }
+)
 
 
 def _row_major(shape: torch.Size) -> tuple[int, ...]:
@@ -696,12 +838,13 @@ def _row_major(shape: torch.Size) -> tuple[int, ...]:
     return tuple(reversed(strides))
 
 
-def single_collate(collate: Any) -> Any:  # noqa: ANN401
+def single_collate(collate: Any) -> Any:
     """``collate`` with a one-item batch as views: ``torch.stack([v])`` copies every tensor of the item (0.1 s an item, the
     pull thread's stack samples at N=32: 16 items before the first inverse-folding group moves), ``v.unsqueeze(0)`` is the
-    same values, shape, dtype and (contiguous) layout without the copy. Anything else is the upstream collate's."""
+    same values, shape, dtype and (contiguous) layout without the copy. Anything else is the upstream collate's.
+    """
 
-    def run(data: list) -> Any:  # noqa: ANN401
+    def run(data: list) -> Any:
         if len(data) != 1 or data[0].get("exception"):
             return collate(data)
         out = {}
@@ -711,7 +854,11 @@ def single_collate(collate: Any) -> Any:  # noqa: ANN401
             elif isinstance(value, torch.Tensor):
                 view = value.unsqueeze(0)
                 # the strides torch.stack gives (row-major, an empty dimension counted as 1), else the stack itself
-                out[key] = view if view.stride() == _row_major(view.shape) else torch.stack([value])
+                out[key] = (
+                    view
+                    if view.stride() == _row_major(view.shape)
+                    else torch.stack([value])
+                )
             else:
                 return collate(data)
         return out
@@ -722,9 +869,9 @@ def single_collate(collate: Any) -> Any:  # noqa: ANN401
 # ------------------------------------------------------------------------------------------------------------ patches
 
 
-def _supported(args: Any, output: Path) -> list[str] | None:  # noqa: ANN401
+def _supported(args: Any, output: Path) -> list[str] | None:
     """The served steps of this command, or ``None`` when it is one the hand-off does not take."""
-    import yaml  # noqa: PLC0415
+    import yaml
 
     steps_file = output / "steps.yaml"
     if not steps_file.is_file() or getattr(args, "subprocess", None):
@@ -738,26 +885,28 @@ def _supported(args: Any, output: Path) -> list[str] | None:  # noqa: ANN401
 @contextlib.contextmanager
 def patches() -> Iterator[None]:
     """The lookup in every ``FromGeneratedDataset``, and the daemons for the command's process (lane processes only look up)."""
-    from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
+    from foldjet.design.generation.driver import switched_off
 
     if switched_off("stagehandoff"):
         yield
         return
-    from boltzgen.cli import boltzgen as cli  # noqa: PLC0415
-    from boltzgen.task.predict import data_from_generated as generated  # noqa: PLC0415
-    from boltzgen.task.predict import predict as predicted  # noqa: PLC0415
-    from boltzgen.model.models import boltz as boltz_mod  # noqa: PLC0415
-    from boltzgen.task.predict import predict_solublempnn as released_mpnn  # noqa: PLC0415
+    from boltzgen.cli import boltzgen as cli
+    from boltzgen.model.models import boltz as boltz_mod
+    from boltzgen.task.predict import data_from_generated as generated
+    from boltzgen.task.predict import predict as predicted
+    from boltzgen.task.predict import (
+        predict_solublempnn as released_mpnn,
+    )
 
-    from foldjet.design.boltzgen import core, lanes  # noqa: PLC0415
+    from foldjet.design.boltzgen import core, lanes
 
     inner = generated.FromGeneratedDataset.getitem_from_paths
     inner_loader = generated.FromGeneratedDataModule.predict_dataloader
     execute = cli.execute_command
     mpnn_init = released_mpnn.SolubleMPNN.__init__
-    real_prebuild = lanes._prebuild  # noqa: SLF001
+    real_prebuild = lanes._prebuild
 
-    def prebuild_waiting(lane: Any) -> None:  # noqa: ANN401
+    def prebuild_waiting(lane: Any) -> None:
         if BUILD:
             wait_fold_ready()  # the build thread makes (and warms) the refold model; a second build would only compete with it
             return
@@ -768,31 +917,50 @@ def patches() -> Iterator[None]:
     ahead = not switched_off("handoffbuild")
     features = not switched_off("handofffeat")
 
-    def mpnn_new(self: Any, checkpoint: Any, sampling_temperature: Any = 0.1, restriction: Any = None, tie: Any = True) -> None:  # noqa: ANN401
+    def mpnn_new(
+        self: Any,
+        checkpoint: Any,
+        sampling_temperature: Any = 0.1,
+        restriction: Any = None,
+        tie: Any = True,
+    ) -> None:
         wait_if_ready()
-        ready = IF_PREBUILT.pop(_if_key(checkpoint, sampling_temperature, restriction, tie), None)
+        ready = IF_PREBUILT.pop(
+            _if_key(checkpoint, sampling_temperature, restriction, tie), None
+        )
         if ready is None:
             mpnn_init(self, checkpoint, sampling_temperature, restriction, tie)
         else:  # the module built ahead takes this one's place (same parameters, no second build)
             self.__dict__.update(ready.__dict__)
 
-    def step(self: Any, batch: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        first = not TOKENS and not PENDING and lanes.KIND[0] == "design" and not lanes.is_lane_process() and "token_pad_mask" in batch
+    def step(self: Any, batch: Any, *args: Any, **kwargs: Any) -> Any:
+        first = (
+            not TOKENS
+            and not PENDING
+            and lanes.KIND[0] == "design"
+            and not lanes.is_lane_process()
+            and "token_pad_mask" in batch
+        )
         if first:
-            PENDING[:] = [int(batch["token_pad_mask"].shape[1]), _design_tokens(batch)]  # the inverse-folding backbone has the same residues
+            PENDING[:] = [
+                int(batch["token_pad_mask"].shape[1]),
+                _design_tokens(batch),
+            ]  # the inverse-folding backbone has the same residues
         try:
             return boltz_step(self, batch, *args, **kwargs)
         finally:
             if first:
                 publish_pending()  # a design call that did not sample (no hook ran): the lanes still get the counts
 
-    def run(self: Any, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
-        if type(getattr(self, "data", None)).__name__ == "FromGeneratedDataModule":  # a refold step: its model may be in the making
+    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        if (
+            type(getattr(self, "data", None)).__name__ == "FromGeneratedDataModule"
+        ):  # a refold step: its model may be in the making
             wait_fold_ready()
         return predict_run(self, *args, **kwargs)
 
     class _Cuda:
-        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        def __getattr__(self, name: str) -> Any:
             return getattr(torch.cuda, name)
 
         @staticmethod
@@ -802,11 +970,11 @@ def patches() -> Iterator[None]:
     class _Torch:
         cuda = _Cuda()
 
-        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        def __getattr__(self, name: str) -> Any:
             return getattr(torch, name)
 
     class _Gc:
-        def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        def __getattr__(self, name: str) -> Any:
             return getattr(gc, name)
 
         @staticmethod
@@ -819,18 +987,22 @@ def patches() -> Iterator[None]:
     views = not switched_off("viewcollate")
 
     def release_quiet(retain_keys: set) -> None:
-        cache = predicted._ACTIVE_MODEL_CACHE  # noqa: SLF001
+        cache = predicted._ACTIVE_MODEL_CACHE
         if cache is None:
             return
         cache["retain_keys"] = set(retain_keys)
         for key in [k for k in cache["models"] if k not in retain_keys]:
             del cache["models"][key]
 
-    def predict_dataloader(self: Any) -> Any:  # noqa: ANN401
+    def predict_dataloader(self: Any) -> Any:
         # a served step's items are blobs the daemons made: a lookup is an unpickle, which the loader's own pull thread
         # does in less time than worker processes take to fork and hand tensors over (0.3-0.5 s a step, stack samples)
         root, dataset = ROOT[0], getattr(self, "predict_set", None)
-        if root is not None and dataset is not None and (root / digest(dataset) / "_config.txt").exists():
+        if (
+            root is not None
+            and dataset is not None
+            and (root / digest(dataset) / "_config.txt").exists()
+        ):
             # and unpinned: without workers the loader pins in the thread that pulls it, beside the main thread's graph
             # captures, and a pinned allocation during a capture is refused (cudaErrorStreamCaptureUnsupported, N=20 lanes=3)
             self.cfg.num_workers = 0
@@ -840,15 +1012,23 @@ def patches() -> Iterator[None]:
             loader.collate_fn = single_collate(loader.collate_fn)
         return loader
 
-    def getitem_from_paths(self: Any, metadata_path: Any, generated_path: Any, native_path: Any) -> Any:  # noqa: ANN401
+    def getitem_from_paths(
+        self: Any, metadata_path: Any, generated_path: Any, native_path: Any
+    ) -> Any:
         hit = lookup(self, metadata_path, generated_path, native_path)
-        return hit if hit is not None else inner(self, metadata_path, generated_path, native_path)
+        return (
+            hit
+            if hit is not None
+            else inner(self, metadata_path, generated_path, native_path)
+        )
 
-    def execute_command(args: Any) -> Any:  # noqa: ANN401
+    def execute_command(args: Any) -> Any:
         _run_seed()  # fixed before any loader forks
         output = Path(args.output)
-        if lanes.is_lane_process() and not lanes._await_go(output):  # noqa: SLF001 -- a standby lane starts before the run's
-            return execute(args)  # configs are written (its own wait, inside, stands it down)
+        if lanes.is_lane_process() and not lanes._await_go(output):
+            return execute(
+                args
+            )  # configs are written (its own wait, inside, stands it down)
         steps = _supported(args, output)
         if steps is None or "design" not in _all_steps(output, args):
             return execute(args)
@@ -856,13 +1036,20 @@ def patches() -> Iterator[None]:
         previous = ROOT[0]
         try:
             if lanes.is_lane_process():
-                ROOT[0] = root_for(output)  # the command's process made it (or no daemon runs: every lookup misses)
+                ROOT[0] = root_for(
+                    output
+                )  # the command's process made it (or no daemon runs: every lookup misses)
             elif features:
                 service = Service(output, steps)
                 ROOT[0] = service.root
             if ahead:
                 coordinator = not lanes.is_lane_process()
-                start_build(output, _all_steps(output, args), coordinator=coordinator, if_elsewhere=coordinator and _if_elsewhere(output, args))
+                start_build(
+                    output,
+                    _all_steps(output, args),
+                    coordinator=coordinator,
+                    if_elsewhere=coordinator and _if_elsewhere(output, args),
+                )
             return execute(args)
         finally:
             ROOT[0] = previous
@@ -875,10 +1062,13 @@ def patches() -> Iterator[None]:
     cli.execute_command = execute_command
     released_mpnn.SolubleMPNN.__init__ = mpnn_new
     _REAL_PREBUILD[:] = [real_prebuild]
-    lanes._prebuild = prebuild_waiting  # noqa: SLF001
+    lanes._prebuild = prebuild_waiting
     boltz_mod.Boltz.predict_step = step
     if quiet:
-        cli.gc, cli.torch = _Gc(), _Torch()  # the loop between two steps: gc.collect() + empty_cache() are 0.3-0.5 s each with the card idle
+        cli.gc, cli.torch = (
+            _Gc(),
+            _Torch(),
+        )  # the loop between two steps: gc.collect() + empty_cache() are 0.3-0.5 s each with the card idle
         predicted.release_unused_cached_models = release_quiet
     predicted.Predict.run = run
     lanes.WAIT_HOOKS.append(lane_warmup)
@@ -898,27 +1088,33 @@ def patches() -> Iterator[None]:
         generated.FromGeneratedDataModule.predict_dataloader = inner_loader
         cli.execute_command = execute
         released_mpnn.SolubleMPNN.__init__ = mpnn_init
-        lanes._prebuild = real_prebuild  # noqa: SLF001
+        lanes._prebuild = real_prebuild
         boltz_mod.Boltz.predict_step = boltz_step
         cli.gc, cli.torch = cli_gc, cli_torch
         predicted.release_unused_cached_models = release
         predicted.Predict.run = predict_run
 
 
-def _if_elsewhere(output: Path, args: Any) -> bool:  # noqa: ANN401
+def _if_elsewhere(output: Path, args: Any) -> bool:
     """Whether the command's process leaves every design's inverse folding to lane 1 (:func:`lanes.lane_of`)."""
-    from foldjet.config import get_config  # noqa: PLC0415
-    from foldjet.design.boltzgen import lanes  # noqa: PLC0415
+    from foldjet.config import get_config
+    from foldjet.design.boltzgen import lanes
 
     try:
         base = lanes.plan(output, args, int(get_config().design.boltzgen.lanes), None)
     except Exception:  # noqa: BLE001 -- no plan: the sequential pipeline, which inverse-folds itself
         return False
-    return base is not None and (base.items < base.count or base.split > 1) and lanes.if_in_idle_lane()
+    return (
+        base is not None
+        and (base.items < base.count or base.split > 1)
+        and lanes.if_in_idle_lane()
+    )
 
 
-def _all_steps(output: Path, args: Any) -> list[str]:  # noqa: ANN401
-    import yaml  # noqa: PLC0415
+def _all_steps(output: Path, args: Any) -> list[str]:
+    import yaml
 
-    names = [s["name"] for s in yaml.safe_load((output / "steps.yaml").read_text())["steps"]]
+    names = [
+        s["name"] for s in yaml.safe_load((output / "steps.yaml").read_text())["steps"]
+    ]
     return [n for n in names if args.steps is None or n in args.steps]

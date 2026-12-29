@@ -19,7 +19,6 @@ The patches are made before the workers start: forked workers inherit them. The
 training process itself runs torch's CPU ops on one thread (``design.rfd4.main_threads``):
 its idle intra-op pool otherwise spins on the cores the workers need.
 """
-# ruff: noqa: PLC0415 - the upstream package is optional
 
 from __future__ import annotations
 
@@ -53,9 +52,15 @@ def segments_uniform(starts: np.ndarray, values: np.ndarray) -> np.ndarray | Non
     first = np.repeat(values[starts[:-1]], lengths, axis=0)
     with np.errstate(invalid="ignore"):
         equal = segment == first
-    if not isinstance(equal, np.ndarray) or equal.shape != segment.shape or equal.dtype != bool:
+    if (
+        not isinstance(equal, np.ndarray)
+        or equal.shape != segment.shape
+        or equal.dtype != bool
+    ):
         return None
-    if np.issubdtype(values.dtype, np.floating) or np.issubdtype(values.dtype, np.complexfloating):
+    if np.issubdtype(values.dtype, np.floating) or np.issubdtype(
+        values.dtype, np.complexfloating
+    ):
         equal |= np.isnan(segment) & np.isnan(first)
     if equal.ndim > 1:
         equal = equal.reshape(equal.shape[0], -1).all(axis=1)
@@ -68,13 +73,20 @@ def _segments_any(starts: np.ndarray, values: np.ndarray) -> np.ndarray | None:
     lengths = np.diff(starts)
     if lengths.size == 0:
         return np.zeros(0, dtype=bool)
-    if (lengths <= 0).any() or not isinstance(values, np.ndarray) or values.dtype != bool or values.ndim != 1:
+    if (
+        (lengths <= 0).any()
+        or not isinstance(values, np.ndarray)
+        or values.dtype != bool
+        or values.ndim != 1
+    ):
         return None
-    return np.logical_or.reduceat(values[starts[0] : starts[-1]], starts[:-1] - starts[0])
+    return np.logical_or.reduceat(
+        values[starts[0] : starts[-1]], starts[:-1] - starts[0]
+    )
 
 
 def _fast_segment_wise(upstream: Callable, one_value: Callable) -> Callable:
-    def apply_segment_wise(starts, data, function, axis=None):  # noqa: ANN001, ANN202
+    def apply_segment_wise(starts, data, function, axis=None):
         if axis is None:
             fast = None
             if function is one_value:
@@ -100,7 +112,7 @@ def _cached_namespaces(upstream: Callable) -> Callable:
 
     state: list = [-1, frozenset(), []]
 
-    def is_loaded_module_namespace(value) -> bool:  # noqa: ANN001
+    def is_loaded_module_namespace(value) -> bool:
         if type(value) is not dict:
             return False
         modules = tuple(sys.modules.values())
@@ -148,7 +160,7 @@ def _cached_examples(directory: str, variants: int) -> Callable:
     verify = [get_config().design.rfd4.example_verify, 0, 0]  # left to check, ok, bad
     keyed: dict = {}
 
-    def folder(self) -> Path:  # noqa: ANN001
+    def folder(self) -> Path:
         if "dir" not in keyed:
             digest = hashlib.sha256(b"foldjet-example-cache-1")
             try:
@@ -156,12 +168,18 @@ def _cached_examples(directory: str, variants: int) -> Callable:
 
                 for source in sorted(Path(rfproteina.__file__).parent.rglob("*.py")):
                     stat = source.stat()
-                    digest.update(f"{source.name}{stat.st_size}{int(stat.st_mtime)}".encode())
+                    digest.update(
+                        f"{source.name}{stat.st_size}{int(stat.st_mtime)}".encode()
+                    )
             except ImportError:
                 pass
             for dataset in (self.dataset, self.fallback_dataset):
                 size = len(dataset)
-                ends = [dataset.idx_to_id(i) for i in (0, size - 1)] if hasattr(dataset, "idx_to_id") and size else []
+                ends = (
+                    [dataset.idx_to_id(i) for i in (0, size - 1)]
+                    if hasattr(dataset, "idx_to_id") and size
+                    else []
+                )
                 digest.update(f"{size}{ends}".encode())
             digest.update(str(variants).encode())
             path = Path(directory).expanduser() / digest.hexdigest()[:16]
@@ -169,7 +187,7 @@ def _cached_examples(directory: str, variants: int) -> Callable:
             keyed["dir"] = path
         return keyed["dir"]
 
-    def _diff(a, b, path: str = "item"):  # noqa: ANN001, ANN202, C901, PLR0911
+    def _diff(a, b, path: str = "item"):
         """The path of the first difference between two examples (None: identical, bit for bit)."""
         import dataclasses
 
@@ -178,10 +196,32 @@ def _cached_examples(directory: str, variants: int) -> Callable:
         if type(a) is not type(b):
             return f"{path}: {type(a).__name__} vs {type(b).__name__}"
         if isinstance(a, torch.Tensor):
-            same = a.shape == b.shape and a.dtype == b.dtype and (a.cpu().view(torch.uint8).flatten().equal(b.cpu().view(torch.uint8).flatten()) if a.numel() else True)
+            same = (
+                a.shape == b.shape
+                and a.dtype == b.dtype
+                and (
+                    a.cpu()
+                    .view(torch.uint8)
+                    .flatten()
+                    .equal(b.cpu().view(torch.uint8).flatten())
+                    if a.numel()
+                    else True
+                )
+            )
             return None if same else f"{path}: tensor {tuple(a.shape)} {a.dtype}"
         if isinstance(a, np.ndarray):
-            same = a.shape == b.shape and a.dtype == b.dtype and (a.tobytes() == b.tobytes() if a.dtype != object else all(_diff(x, y, path) is None for x, y in zip(a.flat, b.flat, strict=True)))
+            same = (
+                a.shape == b.shape
+                and a.dtype == b.dtype
+                and (
+                    a.tobytes() == b.tobytes()
+                    if a.dtype != object
+                    else all(
+                        _diff(x, y, path) is None
+                        for x, y in zip(a.flat, b.flat, strict=True)
+                    )
+                )
+            )
             return None if same else f"{path}: array {a.shape} {a.dtype}"
         if isinstance(a, dict):
             if a.keys() != b.keys():
@@ -201,11 +241,17 @@ def _cached_examples(directory: str, variants: int) -> Callable:
             return None
         if dataclasses.is_dataclass(a):
             for field in dataclasses.fields(a):
-                found = _diff(getattr(a, field.name), getattr(b, field.name), f"{path}.{field.name}")
+                found = _diff(
+                    getattr(a, field.name),
+                    getattr(b, field.name),
+                    f"{path}.{field.name}",
+                )
                 if found:
                     return found
             return None
-        if hasattr(a, "get_annotation_categories") and hasattr(a, "coord"):  # a biotite atom array
+        if hasattr(a, "get_annotation_categories") and hasattr(
+            a, "coord"
+        ):  # a biotite atom array
             for name in ("coord", *a.get_annotation_categories()):
                 found = _diff(getattr(a, name), getattr(b, name), f"{path}.{name}")
                 if found:
@@ -216,14 +262,16 @@ def _cached_examples(directory: str, variants: int) -> Callable:
         except (ValueError, TypeError):
             return f"{path}: {type(a).__name__} not comparable"
 
-    def build(dataset, index: int, primary: bool, variant: int):  # noqa: ANN001, ANN202
-        with seeding.cpu_seed_context(seeding.derive(0, "rfd4-example", int(primary), index, variant)):
+    def build(dataset, index: int, primary: bool, variant: int):
+        with seeding.cpu_seed_context(
+            seeding.derive(0, "rfd4-example", int(primary), index, variant)
+        ):
             return dataset[index]
 
-    def getitem(self, idxs):  # noqa: ANN001, ANN202
+    def getitem(self, idxs):
         if not keyed.get("told"):
             keyed["told"] = True
-            print(f"EXAMPLE CACHE getitem in pid {os.getpid()}", flush=True)  # noqa: T201
+            print(f"EXAMPLE CACHE getitem in pid {os.getpid()}", flush=True)
         variant = zlib.crc32(repr(tuple(idxs)).encode()) % variants
         errors: list = []
         for i, idx in enumerate(idxs):
@@ -233,15 +281,18 @@ def _cached_examples(directory: str, variants: int) -> Callable:
             hit, miss = stem.with_suffix(".pkl"), stem.with_suffix(".fail")
             try:
                 if miss.exists():
-                    raise RuntimeError(miss.read_text())  # noqa: TRY301
+                    raise RuntimeError(miss.read_text())
                 if hit.exists():
-                    item = torch.load(hit, weights_only=False)  # noqa: S614 - our own cache
+                    item = torch.load(hit, weights_only=False)
                     if verify[0] > 0:
                         verify[0] -= 1
                         found = _diff(build(dataset, idx, primary, variant), item)
                         same = found is None
                         verify[1 if same else 2] += 1
-                        print(f"CACHE VERIFY index {idx} variant {variant}: {'identical' if same else 'MISMATCH ' + str(found)} (ok {verify[1]}, bad {verify[2]})", flush=True)  # noqa: T201
+                        print(
+                            f"CACHE VERIFY index {idx} variant {variant}: {'identical' if same else 'MISMATCH ' + str(found)} (ok {verify[1]}, bad {verify[2]})",
+                            flush=True,
+                        )
                     return item
                 try:
                     item = build(dataset, idx, primary, variant)
@@ -256,11 +307,17 @@ def _cached_examples(directory: str, variants: int) -> Callable:
                 return item
             except (KeyboardInterrupt, StopIteration):
                 raise
-            except Exception as error:  # noqa: BLE001 - upstream's own catch
+            except Exception as error:
                 errors.append(error)
-                log.error("(%s): Error (%s) at index %s.", "Primary dataset" if primary else f"Fallback {i}", error, idx)
+                log.exception(
+                    "(%s): error at index %s.",
+                    "Primary dataset" if primary else f"Fallback {i}",
+                    idx,
+                )
         msg = f"All attempts failed for indices {idxs}. See error_list for details."
-        raise RuntimeError(msg) from ExceptionGroup("All fallback attempts failed", errors)
+        raise RuntimeError(msg) from ExceptionGroup(
+            "All fallback attempts failed", errors
+        )
 
     return getitem
 
@@ -273,7 +330,7 @@ def _sampled_validation(upstream: Callable, every: int, first: int = 16) -> Call
     """
     count = [0]
 
-    def forward(self, data):  # noqa: ANN001, ANN202
+    def forward(self, data):
         count[0] += 1
         if count[0] > first and count[0] % every:
             return data
@@ -283,7 +340,7 @@ def _sampled_validation(upstream: Callable, every: int, first: int = 16) -> Call
 
 
 def _cached_parse(resolve: Callable) -> Callable:
-    def resolve_parse_config(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    def resolve_parse_config(*args, **kwargs):
         config = resolve(*args, **kwargs)
         if config.cache_dir and not (config.save_to_cache or config.load_from_cache):
             config = config.replace(save_to_cache=True, load_from_cache=True)
@@ -295,8 +352,13 @@ def _cached_parse(resolve: Callable) -> Callable:
 def _fast_deepcopy_for_unindexing(orig_deepcopy: Callable) -> Callable:
     """Use native ``AtomArray.copy()`` instead of Python ``copy.deepcopy``."""
 
-    def fast_deepcopy(obj, memo=None):  # noqa: ANN001, ANN202
-        if memo is None and hasattr(obj, "coord") and hasattr(obj, "copy") and hasattr(obj, "array_length"):
+    def fast_deepcopy(obj, memo=None):
+        if (
+            memo is None
+            and hasattr(obj, "coord")
+            and hasattr(obj, "copy")
+            and hasattr(obj, "array_length")
+        ):
             return obj.copy()
         return orig_deepcopy(obj, memo)
 
@@ -313,7 +375,7 @@ def _dedup_chirality_pack(orig_pack: Callable, chirality_mod: object) -> Callabl
     orig_identify = chirality_mod.identify_stereogenic_centers  # type: ignore[attr-defined]
     active: list[tuple[int, int, list] | None] = [None]
 
-    def cached_identify(atom_array):  # noqa: ANN001, ANN202
+    def cached_identify(atom_array):
         if (
             "atomize" in atom_array.get_annotation_categories()
             and not atom_array.atomize.any()
@@ -328,7 +390,7 @@ def _dedup_chirality_pack(orig_pack: Callable, chirality_mod: object) -> Callabl
             active[0] = (key[0], key[1], result)
         return result
 
-    def wrapped_pack(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+    def wrapped_pack(*args, **kwargs):
         prev = active[0]
         active[0] = (-1, -1, [])
         try:
@@ -352,7 +414,7 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
     std_dna = invariants_mod.STANDARD_DNA  # type: ignore[attr-defined]
     std_poly = list(invariants_mod.STANDARD_POLYMER_RESIDUES)  # type: ignore[attr-defined]
 
-    def check(aa):  # noqa: ANN001, ANN202, C901, PLR0912, PLR0915
+    def check(aa):
         aap = as_aap(aa)
         bounds = get_starts(aap, add_exclusive_stop=True)
         residue_starts = bounds[:-1]
@@ -371,7 +433,9 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
             expected_mask = np.repeat(res_mask, lengths)
             if (atom_mask != expected_mask).any():
                 n_nonuniform_masks = int(
-                    np.logical_or.reduceat(atom_mask != expected_mask, residue_starts).sum()
+                    np.logical_or.reduceat(
+                        atom_mask != expected_mask, residue_starts
+                    ).sum()
                 )
                 violations.append(
                     violation_cls(
@@ -382,9 +446,13 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
                 )
             res_prob = atom_probabilities[residue_starts]
             expected_values = np.repeat(res_prob, lengths)
-            inconsistent = atom_mask & ~np.isclose(atom_probabilities, expected_values, equal_nan=True)
+            inconsistent = atom_mask & ~np.isclose(
+                atom_probabilities, expected_values, equal_nan=True
+            )
             if inconsistent.any():
-                n_nonuniform_values = int(np.maximum.reduceat(inconsistent, residue_starts).sum())
+                n_nonuniform_values = int(
+                    np.maximum.reduceat(inconsistent, residue_starts).sum()
+                )
                 violations.append(
                     violation_cls(
                         check="sequence_probability_nonuniform_residue_value",
@@ -409,7 +477,9 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
                     count=n_nonfinite,
                 )
             )
-        out_of_range = specified & finite & ((probabilities < 0.0) | (probabilities > 1.0))
+        out_of_range = (
+            specified & finite & ((probabilities < 0.0) | (probabilities > 1.0))
+        )
         n_out_of_range = int(out_of_range.sum())
         if n_out_of_range:
             violations.append(
@@ -461,10 +531,14 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
                     count=n_exceeds_one,
                 )
             )
-        fully_specified = compatible.any(axis=-1) & (specified | ~compatible).all(axis=-1)
+        fully_specified = compatible.any(axis=-1) & (specified | ~compatible).all(
+            axis=-1
+        )
         sequence_targets = c_seq.annotation(aap, default="generate")[residue_starts]
         noncanonical_exact = seq_conditioned & ~np.isin(sequence_targets, std_poly)
-        missing_mass = fully_specified & ~noncanonical_exact & (specified_mass < 1.0 - 1e-6)
+        missing_mass = (
+            fully_specified & ~noncanonical_exact & (specified_mass < 1.0 - 1e-6)
+        )
         n_missing_mass = int(missing_mass.sum())
         if n_missing_mass:
             violations.append(
@@ -490,7 +564,9 @@ def _fast_seq_prob_check(invariants_mod: object) -> Callable:
         expected = np.zeros_like(probabilities)
         for channel, condition in enumerate(seq_conds):
             expected[:, channel] = sequence_targets == condition.token_name
-        conflicts = seq_conditioned[:, None] & specified & ~np.isclose(probabilities, expected)
+        conflicts = (
+            seq_conditioned[:, None] & specified & ~np.isclose(probabilities, expected)
+        )
         n_conflicting = int(conflicts.any(axis=-1).sum())
         if n_conflicting:
             violations.append(
@@ -549,7 +625,7 @@ def _fast_pad_and_stack(
         for k, (dtype, default_val, dim_str) in specs.items()
     }
 
-    def pad_and_stack(self):  # noqa: ANN001, ANN202, C901
+    def pad_and_stack(self):
         samples = self.data_samples
         if not samples or type(samples[0]) is not proteina_cls:
             return orig_pad_and_stack(self)
@@ -674,7 +750,9 @@ def _copy_prefix_data(data: dict) -> dict:
     return out
 
 
-def _cached_prefix_getitem(orig_getitem: Callable, *, max_entries: int = 512) -> Callable:
+def _cached_prefix_getitem(
+    orig_getitem: Callable, *, max_entries: int = 512
+) -> Callable:
     """Cache loader + deterministic pre-crop filtering (stages 0..14) per worker process.
 
     ``RandomRotationTransform`` commutes with all deterministic filtering stages and is
@@ -684,7 +762,9 @@ def _cached_prefix_getitem(orig_getitem: Callable, *, max_entries: int = 512) ->
     """
     import collections
 
-    cache: collections.OrderedDict[tuple[int, int], tuple[bool, object]] = collections.OrderedDict()
+    cache: collections.OrderedDict[tuple[int, int], tuple[bool, object]] = (
+        collections.OrderedDict()
+    )
     split_cache: dict[int, tuple[list, list, list] | None] = {}
 
     def _split(transform: object) -> tuple[list, list, list] | None:
@@ -698,7 +778,7 @@ def _cached_prefix_getitem(orig_getitem: Callable, *, max_entries: int = 512) ->
         det: list = []
         rot: list = []
         idx = 0
-        for idx, tr in enumerate(transforms):
+        for _idx, tr in enumerate(transforms):
             name = type(tr).__name__
             if name in _DETERMINISTIC_PREFIX_NAMES:
                 det.append(tr)
@@ -715,7 +795,7 @@ def _cached_prefix_getitem(orig_getitem: Callable, *, max_entries: int = 512) ->
         split_cache[tid] = res
         return res
 
-    def getitem(self, idx: int):  # noqa: ANN001, ANN202
+    def getitem(self, idx: int):
         parts = _split(self.transform)
         if parts is None:
             return orig_getitem(self, idx)
@@ -795,9 +875,12 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
     except ImportError:
         invariants = None
     if invariants is not None and hasattr(invariants, "_segment_has_one_value"):
-        restore.append((invariants, "apply_segment_wise", invariants.apply_segment_wise))
+        restore.append(
+            (invariants, "apply_segment_wise", invariants.apply_segment_wise)
+        )
         invariants.apply_segment_wise = _fast_segment_wise(
-            invariants.apply_segment_wise, invariants._segment_has_one_value  # noqa: SLF001
+            invariants.apply_segment_wise,
+            invariants._segment_has_one_value,
         )
     if invariants is not None and hasattr(
         invariants, "check_sequence_probability_conditioning_violations"
@@ -816,7 +899,11 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
         from rfproteina.transforms import chirality_feature
     except ImportError:
         chirality_feature = None
-    if chirality_feature is not None and ae_only and hasattr(chirality_feature, "AddChiralityFeature"):
+    if (
+        chirality_feature is not None
+        and ae_only
+        and hasattr(chirality_feature, "AddChiralityFeature")
+    ):
         restore.append(
             (
                 chirality_feature.AddChiralityFeature,
@@ -829,7 +916,8 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
         chirality_feature, "_pack_chirality_frames"
     ):
         cached_id, wrapped_pack = _dedup_chirality_pack(
-            chirality_feature._pack_chirality_frames, chirality_feature  # noqa: SLF001
+            chirality_feature._pack_chirality_frames,
+            chirality_feature,
         )
         restore.append(
             (
@@ -842,11 +930,11 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
             (
                 chirality_feature,
                 "_pack_chirality_frames",
-                chirality_feature._pack_chirality_frames,  # noqa: SLF001
+                chirality_feature._pack_chirality_frames,
             )
         )
         chirality_feature.identify_stereogenic_centers = cached_id
-        chirality_feature._pack_chirality_frames = wrapped_pack  # noqa: SLF001
+        chirality_feature._pack_chirality_frames = wrapped_pack
     if ae_only:
         try:
             from rfproteina.datapipes import pipeline as rfd4_pipeline
@@ -873,7 +961,11 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
         schema_base = schema_proteina = None
     if schema_base is not None and schema_proteina is not None:
         restore.append(
-            (schema_base.BatchedDataSample, "pad_and_stack", schema_base.BatchedDataSample.pad_and_stack)
+            (
+                schema_base.BatchedDataSample,
+                "pad_and_stack",
+                schema_base.BatchedDataSample.pad_and_stack,
+            )
         )
         schema_base.BatchedDataSample.pad_and_stack = _fast_pad_and_stack(
             schema_base.BatchedDataSample.pad_and_stack,
@@ -899,11 +991,11 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
         u_cls = unindexing.UnindexFlaggedTokens
         orig_u_fwd = u_cls.forward
         c_idx = unindexing.C_IDX
-        check_idx_grp = unindexing._check_index_group_consistency  # noqa: SLF001
+        check_idx_grp = unindexing._check_index_group_consistency
         add_tok_id = unindexing.add_global_token_id_annotation
         add_atom_id = unindexing.add_global_atom_id_annotation
 
-        def _fast_unindex_forward(self, data: dict) -> dict:  # noqa: ANN001
+        def _fast_unindex_forward(self, data: dict) -> dict:
             atom_array = data["atom_array"]
             is_unindexed = ~c_idx.mask(atom_array, default="generate")
             if not is_unindexed.any():
@@ -911,8 +1003,12 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
                     data["feats"] = {}
                 check_idx_grp(atom_array)
                 n_atoms = atom_array.array_length()
-                atom_array.set_annotation("is_unindexed_source", np.zeros(n_atoms, dtype=bool))
-                atom_array.set_annotation("insertion_source_idx", np.full(n_atoms, -1, dtype=np.int32))
+                atom_array.set_annotation(
+                    "is_unindexed_source", np.zeros(n_atoms, dtype=bool)
+                )
+                atom_array.set_annotation(
+                    "insertion_source_idx", np.full(n_atoms, -1, dtype=np.int32)
+                )
                 atom_array = add_tok_id(atom_array)
                 atom_array = add_atom_id(atom_array)
                 data["atom_array"] = atom_array
@@ -935,20 +1031,46 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
         )
 
     if rfd4_cfg.parse_cache and hasattr(aw_datasets, "_resolve_parse_config"):
-        restore.append((aw_datasets, "_resolve_parse_config", aw_datasets._resolve_parse_config))  # noqa: SLF001
-        aw_datasets._resolve_parse_config = _cached_parse(aw_datasets._resolve_parse_config)  # noqa: SLF001
+        restore.append(
+            (aw_datasets, "_resolve_parse_config", aw_datasets._resolve_parse_config)
+        )
+        aw_datasets._resolve_parse_config = _cached_parse(
+            aw_datasets._resolve_parse_config
+        )
     if rfd4_cfg.parse_cache and hasattr(aw_datasets, "PandasDataset"):
-        restore.append((aw_datasets.PandasDataset, "__getitem__", aw_datasets.PandasDataset.__getitem__))
-        aw_datasets.PandasDataset.__getitem__ = _cached_prefix_getitem(aw_datasets.PandasDataset.__getitem__)
+        restore.append(
+            (
+                aw_datasets.PandasDataset,
+                "__getitem__",
+                aw_datasets.PandasDataset.__getitem__,
+            )
+        )
+        aw_datasets.PandasDataset.__getitem__ = _cached_prefix_getitem(
+            aw_datasets.PandasDataset.__getitem__
+        )
     try:
         from hydra._internal import target_policy
     except ImportError:
         target_policy = None
-    if target_policy is not None and hasattr(target_policy, "_is_loaded_module_namespace"):
-        restore.append((target_policy, "_is_loaded_module_namespace", target_policy._is_loaded_module_namespace))  # noqa: SLF001
-        target_policy._is_loaded_module_namespace = _cached_namespaces(target_policy._is_loaded_module_namespace)  # noqa: SLF001
+    if target_policy is not None and hasattr(
+        target_policy, "_is_loaded_module_namespace"
+    ):
+        restore.append(
+            (
+                target_policy,
+                "_is_loaded_module_namespace",
+                target_policy._is_loaded_module_namespace,
+            )
+        )
+        target_policy._is_loaded_module_namespace = _cached_namespaces(
+            target_policy._is_loaded_module_namespace
+        )
     every = rfd4_cfg.validate_every
-    if every > 1 and invariants is not None and hasattr(invariants, "ValidateBatchInvariants"):
+    if (
+        every > 1
+        and invariants is not None
+        and hasattr(invariants, "ValidateBatchInvariants")
+    ):
         check = invariants.ValidateBatchInvariants
         restore.append((check, "forward", check.forward))
         check.forward = _sampled_validation(check.forward, every)
@@ -956,7 +1078,7 @@ def fast_data_pipeline(*, ae_only: bool = False) -> Iterator[None]:
     if cache:
         wrapper = aw_datasets.FallbackDatasetWrapper
         restore.append((wrapper, "__getitem__", wrapper.__getitem__))
-        print(f"EXAMPLE CACHE on: {cache}", flush=True)  # noqa: T201
+        print(f"EXAMPLE CACHE on: {cache}", flush=True)
         wrapper.__getitem__ = _cached_examples(cache, max(1, rfd4_cfg.example_variants))
     try:
         with _dl.file_system_sharing():

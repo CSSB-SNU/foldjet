@@ -89,7 +89,7 @@ def _guess_polymer_type(residues: Sequence[str]) -> str:
     return max(counts.items(), key=lambda item: (item[1], rank[item[0]]))[0]
 
 
-def _complete_tables(c: dict[str, list[str]]) -> None:  # noqa: C901, PLR0912 - AF3 table fallbacks
+def _complete_tables(c: dict[str, list[str]]) -> None:
     """Add ``_struct_asym`` / ``_entity`` / ``_entity_poly`` derived from atoms."""
     entities = c.get("_atom_site.label_entity_id", [])
     if entities and "_entity.id" not in c and set(entities) == {"?"}:

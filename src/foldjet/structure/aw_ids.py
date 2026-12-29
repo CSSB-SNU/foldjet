@@ -39,7 +39,9 @@ def _components(n: int, edges: np.ndarray) -> list[list[int]]:
     return [groups[r] for r in sorted(groups)]
 
 
-def _coarse(keys: np.ndarray, bonds: np.ndarray, exclude_coordination: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _coarse(
+    keys: np.ndarray, bonds: np.ndarray, exclude_coordination: bool
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Nodes (sorted unique ``keys``), per-atom node index, and the node pairs joined by a bond."""
     nodes, atom_to_node = np.unique(keys, return_inverse=True)
     if exclude_coordination and len(bonds):
@@ -48,7 +50,9 @@ def _coarse(keys: np.ndarray, bonds: np.ndarray, exclude_coordination: bool) -> 
         return nodes, atom_to_node, np.empty((0, 2), np.int64)
     a, b = atom_to_node[bonds[:, 0]], atom_to_node[bonds[:, 1]]
     keep = a != b
-    pairs = np.unique(np.stack((np.minimum(a, b)[keep], np.maximum(a, b)[keep]), axis=1), axis=0)
+    pairs = np.unique(
+        np.stack((np.minimum(a, b)[keep], np.maximum(a, b)[keep]), axis=1), axis=0
+    )
     return nodes, atom_to_node, pairs
 
 
@@ -59,11 +63,15 @@ def _blake(text: str) -> str:
 def _wl_key(colors: list[str], pairs: np.ndarray, rounds: int = 3) -> str:
     """Weisfeiler-Lehman graph key of a coloured graph with a self loop on every node."""
     n = len(colors)
-    if rounds == 3 and "".join(colors).isascii():  # noqa: PLR2004
-        from foldjet.structure.aw_native import wl_hash  # noqa: PLC0415
+    if rounds == 3 and "".join(colors).isascii():
+        from foldjet.structure.aw_native import wl_hash
 
         counts = Counter(colors)
-        return f"{wl_hash(colors, pairs)}_{n}_" + ",".join(f"{k}:{counts[k]}" for k in sorted(counts)) + f"_{len(pairs) + n}"
+        return (
+            f"{wl_hash(colors, pairs)}_{n}_"
+            + ",".join(f"{k}:{counts[k]}" for k in sorted(counts))
+            + f"_{len(pairs) + n}"
+        )
     nbrs: list[list[int]] = [[i] for i in range(n)]
     for a, b in pairs.tolist():
         nbrs[a].append(b)
@@ -71,13 +79,27 @@ def _wl_key(colors: list[str], pairs: np.ndarray, rounds: int = 3) -> str:
     labels = list(colors)
     seen: list[tuple[str, int]] = []
     for _ in range(rounds):
-        labels = [_blake(labels[i] + "".join(sorted(labels[j] for j in nbrs[i]))) for i in range(n)]
+        labels = [
+            _blake(labels[i] + "".join(sorted(labels[j] for j in nbrs[i])))
+            for i in range(n)
+        ]
         seen.extend(sorted(Counter(labels).items()))
     counts = Counter(colors)
-    return f"{_blake(str(tuple(seen)))}_{n}_" + ",".join(f"{k}:{counts[k]}" for k in sorted(counts)) + f"_{len(pairs) + n}"
+    return (
+        f"{_blake(str(tuple(seen)))}_{n}_"
+        + ",".join(f"{k}:{counts[k]}" for k in sorted(counts))
+        + f"_{len(pairs) + n}"
+    )
 
 
-def _entities(array: Any, level: str, lower_id: str, lower_entity: str, bond_hash: bool, bonds: np.ndarray) -> np.ndarray:  # noqa: ANN401
+def _entities(
+    array: Any,
+    level: str,
+    lower_id: str,
+    lower_entity: str,
+    bond_hash: bool,
+    bonds: np.ndarray,
+) -> np.ndarray:
     ids = np.asarray(array.get_annotation(level + "_id"))
     lower = np.asarray(array.get_annotation(lower_id))
     entity = np.asarray(array.get_annotation(lower_entity))
@@ -100,10 +122,18 @@ def _entities(array: Any, level: str, lower_id: str, lower_entity: str, bond_has
         sb_all = bonds
         b_bounds = np.zeros(len(uniq) + 1, np.int64)
     for g in range(len(uniq)):
-        atoms = order[bounds[g] : bounds[g + 1]]  # ascending atom indices of this instance
+        atoms = order[
+            bounds[g] : bounds[g + 1]
+        ]  # ascending atom indices of this instance
         sub_lower = lower[atoms]
         sb = sb_all[b_bounds[g] : b_bounds[g + 1]]
-        nodes, atom_to_node, pairs = _coarse(sub_lower, np.stack((rank[sb[:, 0]], rank[sb[:, 1]], sb[:, 2]), axis=1) if len(sb) else sb, True)
+        _nodes, atom_to_node, pairs = _coarse(
+            sub_lower,
+            np.stack((rank[sb[:, 0]], rank[sb[:, 1]], sb[:, 2]), axis=1)
+            if len(sb)
+            else sb,
+            True,
+        )
         first = np.unique(atom_to_node, return_index=True)[1]
         ent = entity[atoms]
         colors = [str(ent[i]) for i in first]
@@ -112,18 +142,42 @@ def _entities(array: Any, level: str, lower_id: str, lower_entity: str, bond_has
             inter = sb[lower[sb[:, 0]] != lower[sb[:, 1]]]
             inter = inter[inter[:, 2] != COORDINATION]
             if len(inter):
+
                 def desc(i: int) -> tuple:
-                    return (entity[i].item(), int(res_id[i]), str(res_name[i]), str(atom_name[i]))
-                key = (key, tuple(sorted(tuple(sorted((desc(a), desc(b)))) for a, b, _ in inter.tolist())))
+                    return (
+                        entity[i].item(),
+                        int(res_id[i]),
+                        str(res_name[i]),
+                        str(atom_name[i]),
+                    )
+
+                key = (
+                    key,
+                    tuple(
+                        sorted(
+                            tuple(sorted((desc(a), desc(b))))
+                            for a, b, _ in inter.tolist()
+                        )
+                    ),
+                )
         out[atoms] = keys.setdefault(key, len(keys))
     return out
 
 
-def add_id_and_entity_annotations(array: Any, overwrite: bool = True, exclude_bond_types: Any = None) -> Any:  # noqa: ANN401, FBT001, FBT002
+def add_id_and_entity_annotations(
+    array: Any, overwrite: bool = True, exclude_bond_types: Any = None
+) -> Any:
     """``pn_unit_id``, ``molecule_id`` and the three ``*_entity`` annotations (coordination bonds never connect)."""
-    del overwrite, exclude_bond_types  # only the coordination exclusion the callers use is supported
+    del (
+        overwrite,
+        exclude_bond_types,
+    )  # only the coordination exclusion the callers use is supported
     n = len(array)
-    bonds = array.bonds.as_array() if array.bonds is not None else np.empty((0, 3), np.int64)
+    bonds = (
+        array.bonds.as_array()
+        if array.bonds is not None
+        else np.empty((0, 3), np.int64)
+    )
     chain = np.asarray(array.chain_id)
     chain_u, chain_inv = np.unique(chain, return_inverse=True)
     label = chain_u.astype(object)
@@ -131,9 +185,19 @@ def add_id_and_entity_annotations(array: Any, overwrite: bool = True, exclude_bo
     if len(nonpoly):
         local = np.full(n, -1, np.int64)
         local[nonpoly] = np.arange(len(nonpoly))
-        sel = (local[bonds[:, 0]] >= 0) & (local[bonds[:, 1]] >= 0) if len(bonds) else np.zeros(0, bool)
+        sel = (
+            (local[bonds[:, 0]] >= 0) & (local[bonds[:, 1]] >= 0)
+            if len(bonds)
+            else np.zeros(0, bool)
+        )
         sb = bonds[sel]
-        nodes, _, pairs = _coarse(chain[nonpoly], np.stack((local[sb[:, 0]], local[sb[:, 1]], sb[:, 2]), axis=1) if len(sb) else sb, True)
+        nodes, _, pairs = _coarse(
+            chain[nonpoly],
+            np.stack((local[sb[:, 0]], local[sb[:, 1]], sb[:, 2]), axis=1)
+            if len(sb)
+            else sb,
+            True,
+        )
         for comp in _components(len(nodes), pairs):
             joined = ",".join(sorted(str(nodes[i]) for i in comp))
             for i in comp:
@@ -146,7 +210,12 @@ def add_id_and_entity_annotations(array: Any, overwrite: bool = True, exclude_bo
         node_mol[comp] = k
     mol = node_mol[atom_to_node] if n else np.zeros(0, np.int16)
     array.set_annotation("molecule_id", mol)
-    for level, lower_id, lower_ent, bh in (("chain", "res_id", "res_name", False), ("pn_unit", "chain_id", "chain_entity", True),
-                                           ("molecule", "pn_unit_id", "pn_unit_entity", True)):
-        array.set_annotation(f"{level}_entity", _entities(array, level, lower_id, lower_ent, bh, bonds))
+    for level, lower_id, lower_ent, bh in (
+        ("chain", "res_id", "res_name", False),
+        ("pn_unit", "chain_id", "chain_entity", True),
+        ("molecule", "pn_unit_id", "pn_unit_entity", True),
+    ):
+        array.set_annotation(
+            f"{level}_entity", _entities(array, level, lower_id, lower_ent, bh, bonds)
+        )
     return array

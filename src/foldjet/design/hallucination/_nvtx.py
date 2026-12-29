@@ -23,12 +23,12 @@ class _Range:
         self.name = name
 
     def __enter__(self) -> None:
-        import torch  # noqa: PLC0415
+        import torch
 
         torch.cuda.nvtx.range_push(self.name)
 
     def __exit__(self, *exc: object) -> None:
-        import torch  # noqa: PLC0415
+        import torch
 
         torch.cuda.nvtx.range_pop()
 

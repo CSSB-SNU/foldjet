@@ -54,7 +54,7 @@ def _state(stepper: T.Stepper, *, grads: bool) -> dict[str, torch.Tensor]:
     return out
 
 
-def _run_arm(  # noqa: C901
+def _run_arm(
     *, graph: bool, off: tuple[str, ...]
 ) -> tuple[list[dict[str, torch.Tensor]], list[str]]:
     """Repeat one step ``RUNS`` times from identical state.
@@ -175,14 +175,14 @@ def _check(arm: str, ref_arm: str, got: tuple, ref: tuple) -> None:
     for bi, (a, b) in enumerate(zip(got[0], ref[0], strict=True)):
         bad = _diff(a, b)
         if bad:
-            print(f"BITWISE {arm} vs {ref_arm}, batch {bi}: {_fmt(bad, 10)}")  # noqa: T201
+            print(f"BITWISE {arm} vs {ref_arm}, batch {bi}: {_fmt(bad, 10)}")
         if bad and bad[0][2] > REL_TOL:
             problems.append(f"{arm} vs {ref_arm}, batch {bi}: {_fmt(bad)}")
     assert not problems, "\n".join(problems)
 
 
 @pytest.mark.parametrize("graph", [True, False], ids=["graph", "eager"])
-def test_step_is_bit_identical_across_runs_and_switches(graph: bool) -> None:  # noqa: FBT001
+def test_step_is_bit_identical_across_runs_and_switches(graph: bool) -> None:
     saved = dict(engine_model._TRAIN_FUSE)
     try:
         off_overlap = _run_arm(graph=graph, off=("overlap",))

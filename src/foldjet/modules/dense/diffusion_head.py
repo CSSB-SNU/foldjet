@@ -101,7 +101,7 @@ class FourierEmbeddings(nn.Module):
 class DiffusionHead(nn.Module):
     """The denoiser: conditioning, atom encoder, token transformer, atom decoder."""
 
-    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:  # noqa: PLR0915 - one checkpoint layout
+    def __init__(self, spec: DenseSpec = ALPHAFOLD3) -> None:
         super().__init__()
         self.spec = spec
         affine = spec.affine_norms

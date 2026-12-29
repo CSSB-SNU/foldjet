@@ -140,7 +140,7 @@ def _rcsb_chains(header: str) -> list[str] | None:
     duplicates, digits) become "" so the caller numbers all the copies itself.
     """
     parts = [p.strip() for p in header.split("|")]
-    if len(parts) < 2:  # noqa: PLR2004 - ID|Chains LIST
+    if len(parts) < 2:
         return None
     match = _RCSB_CHAINS.match(parts[1])
     if match is None:
@@ -165,9 +165,9 @@ def _header(header: str) -> tuple[list[str] | None, str | None, str | None]:
     (the type may follow from a PDB-style type word).
     """
     parts = [p.strip() for p in header.split("|")]
-    if len(parts) >= 2 and parts[1].lower() in TYPES:  # noqa: PLR2004 - ID|TYPE
+    if len(parts) >= 2 and parts[1].lower() in TYPES:
         chain = parts[0].upper() or None
-        msa = parts[2] if len(parts) > 2 else None  # noqa: PLR2004 - ID|TYPE|MSA
+        msa = parts[2] if len(parts) > 2 else None
         return ([chain] if chain else None), parts[1].lower(), msa
     rcsb = _rcsb_chains(header)
     if rcsb is not None:
@@ -187,10 +187,10 @@ def _header(header: str) -> tuple[list[str] | None, str | None, str | None]:
 def _reject_mistyped(parts: list[str]) -> None:
     """``>A|prot`` is a typo for ``>A|protein``: say so instead of folding a label."""
     if (
-        len(parts) >= 2  # noqa: PLR2004 - ID|TYPE
+        len(parts) >= 2
         and parts[0].isalpha()
         and parts[0].isascii()
-        and len(parts[0]) <= 2  # noqa: PLR2004 - chain-id-like
+        and len(parts[0]) <= 2
         and parts[0].lower() not in _DATABASE_TAGS
         and re.fullmatch(r"[A-Za-z]{2,12}", parts[1])
         and _pdb_type(parts[1]) is None
@@ -245,7 +245,7 @@ def _modified_residues(
     """
     if "(" not in sequence and ")" not in sequence:
         return sequence, []
-    from foldjet.data.inputs.fasta import _MODRES_PROTEIN_PARENT  # noqa: PLC0415
+    from foldjet.data.inputs.fasta import _MODRES_PROTEIN_PARENT
 
     plain: list[str] = []
     mods: list[dict[str, Any]] = []
@@ -452,7 +452,7 @@ def read_query(argument: str | Path) -> Query:
             raise InputError(message) from error
         name = data.get("name") if isinstance(data, dict) else None
         return Query(path.resolve(), target_name(name or path.stem), "json")
-    from foldjet.data.inputs.build import load  # noqa: PLC0415 - YAML only
+    from foldjet.data.inputs.build import load
 
     target = load(path)
     return Query(path.resolve(), target_name(target.spec.name or path.stem), "yaml")

@@ -7,7 +7,9 @@ from foldjet.design import pxdesign_data, pxdesign_train
 
 
 def test_lr_schedule_is_protenix_af3():
-    cfg = pxdesign_train.TrainConfig(lr=1.0, warmup_steps=10, decay_every=100, decay_factor=0.5)
+    cfg = pxdesign_train.TrainConfig(
+        lr=1.0, warmup_steps=10, decay_every=100, decay_factor=0.5
+    )
     assert pxdesign_train.lr_at(5, cfg) == pytest.approx(0.5)
     assert pxdesign_train.lr_at(10, cfg) == pytest.approx(1.0)
     assert pxdesign_train.lr_at(150, cfg) == pytest.approx(0.5)
@@ -21,7 +23,9 @@ def test_parse_entry():
 
 
 def test_task_dict(tmp_path):
-    task = pxdesign_data.task_dict("t", tmp_path / "x.cif", "A", 80, crop="1-116", hotspots=(40, 99))
+    task = pxdesign_data.task_dict(
+        "t", tmp_path / "x.cif", "A", 80, crop="1-116", hotspots=(40, 99)
+    )
     assert task["binder_length"] == 80
     assert task["target"]["chains"]["A"] == {"crop": ["1-116"], "hotspots": [40, 99]}
 
@@ -37,7 +41,9 @@ def test_ema_lerp():
     assert torch.allclose(ema.shadow[0], torch.full((3,), 0.1))
 
 
-protenix_loss = pytest.importorskip("protenix.model.loss", reason="Protenix's losses are upstream's")
+protenix_loss = pytest.importorskip(
+    "protenix.model.loss", reason="Protenix's losses are upstream's"
+)
 
 
 #: smooth LDDT of a perfect prediction is not 0: the sigmoids at delta 0 are 0.62 .. 0.98 (AF3 algorithm 27)
@@ -68,14 +74,18 @@ def test_sigma_below_4_is_masked_from_lddt_and_distogram():
     cfg = pxdesign_train.TrainConfig(samples=2)
     feats, label, pred = _batch(samples=2)
     pred = pred.clone()
-    pred[0] += torch.randn_like(pred[0]) * 5  # the bad sample has sigma 1 < 4: must not count
+    pred[0] += (
+        torch.randn_like(pred[0]) * 5
+    )  # the bad sample has sigma 1 < 4: must not count
     sigma = torch.tensor([1.0, 8.0])
     out = pxdesign_train.Losses(cfg)(pred, sigma, feats, label)
     assert out["smooth_lddt"] == pytest.approx(PERFECT_LDDT, abs=0.02)
     n_tok = int(feats["distogram_rep_atom_mask"].sum())
     logits = torch.zeros(2, n_tok, n_tok, 64)
     out = pxdesign_train.Losses(cfg)(pred, sigma, feats, label, token_logits=logits)
-    assert out["distogram_token"] == pytest.approx(torch.log(torch.tensor(64.0)).item(), rel=1e-3)
+    assert out["distogram_token"] == pytest.approx(
+        torch.log(torch.tensor(64.0)).item(), rel=1e-3
+    )
 
 
 def test_token_distogram_shape():
@@ -100,14 +110,22 @@ def test_rigid_align_matches_protenix_kabsch():
     x = torch.randn(3, 40, 3, generator=g) * 6
     target = torch.randn(3, 40, 3, generator=g) * 6 + 2
     weight = torch.rand(40, generator=g) + 0.1
-    theirs = weighted_rigid_align(x=x, x_target=target, atom_weight=weight, stop_gradient=True)
+    theirs = weighted_rigid_align(
+        x=x, x_target=target, atom_weight=weight, stop_gradient=True
+    )
     ours = pxdesign_train.rigid_align(x, target, weight)
     assert torch.allclose(ours, theirs, atol=1e-3)
     exact = torch.randn(40, 3, generator=g)
     angle = torch.tensor(0.7)
-    rot = torch.tensor([[angle.cos(), -angle.sin(), 0], [angle.sin(), angle.cos(), 0], [0, 0, 1.0]])
+    rot = torch.tensor(
+        [[angle.cos(), -angle.sin(), 0], [angle.sin(), angle.cos(), 0], [0, 0, 1.0]]
+    )
     moved = exact @ rot.T + torch.tensor([1.0, -2.0, 3.0])
-    assert torch.allclose(pxdesign_train.rigid_align(exact[None], moved[None], torch.ones(40))[0], moved, atol=1e-4)
+    assert torch.allclose(
+        pxdesign_train.rigid_align(exact[None], moved[None], torch.ones(40))[0],
+        moved,
+        atol=1e-4,
+    )
 
 
 def test_distogram_by_index_matches_upstream_label():
@@ -118,17 +136,32 @@ def test_distogram_by_index_matches_upstream_label():
     feats = pxdesign_train.with_rep_index(feats)
     n = int(feats["distogram_rep_atom_mask"].sum())
     logits = torch.randn(n, n, 64)
-    ours = pxdesign_train.Losses(cfg)._distogram(logits, feats, label, None)  # noqa: SLF001
-    bins, pair = DistogramLoss().calculate_label(label["coordinate"], label["coordinate_mask"], feats["distogram_rep_atom_mask"])
+    ours = pxdesign_train.Losses(cfg)._distogram(logits, feats, label, None)
+    bins, pair = DistogramLoss().calculate_label(
+        label["coordinate"], label["coordinate_mask"], feats["distogram_rep_atom_mask"]
+    )
     err = softmax_cross_entropy(logits=logits, labels=bins)
-    assert ours.item() == pytest.approx(((err * pair).sum() / (pair.sum() + 1e-6)).item(), rel=1e-5)
+    assert ours.item() == pytest.approx(
+        ((err * pair).sum() / (pair.sum() + 1e-6)).item(), rel=1e-5
+    )
 
 
 def test_paper_config_values_and_overrides():
-    cfg = pxdesign_train.paper_config(steps=7, seed=3, engine=True, graph=True, overrides=("samples=2", "workers=5"))
-    assert (cfg.batch_size, cfg.samples, cfg.crop, cfg.lr, cfg.steps, cfg.workers) == (64, 2, 640, 5e-4, 7, 5)
+    cfg = pxdesign_train.paper_config(
+        steps=7, seed=3, engine=True, graph=True, overrides=("samples=2", "workers=5")
+    )
+    assert (cfg.batch_size, cfg.samples, cfg.crop, cfg.lr, cfg.steps, cfg.workers) == (
+        64,
+        2,
+        640,
+        5e-4,
+        7,
+        5,
+    )
     with pytest.raises(ValueError, match="not a PXDesign training hyper-parameter"):
-        pxdesign_train.paper_config(steps=1, seed=0, engine=True, graph=True, overrides=("nope=1",))
+        pxdesign_train.paper_config(
+            steps=1, seed=0, engine=True, graph=True, overrides=("nope=1",)
+        )
 
 
 def test_epoch_order_is_a_function_of_seed_and_epoch():

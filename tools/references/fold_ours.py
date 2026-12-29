@@ -15,8 +15,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-from foldjet.cli import main as foldjet  # noqa: E402
-from foldjet.eval.references import FAMILIES, REFERENCES  # noqa: E402
+from foldjet.cli import main as foldjet
+from foldjet.eval.references import FAMILIES, REFERENCES
 
 parser = argparse.ArgumentParser()
 parser.add_argument("family", choices=list(FAMILIES))

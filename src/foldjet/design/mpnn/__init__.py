@@ -13,7 +13,11 @@ def __getattr__(name: str) -> Any:
     A submodule (``from foldjet.design.mpnn import settings``) is the import system's:
     ``core`` imports torch, which the command line's ``--help`` must not load.
     """
-    if name != "core" and not name.startswith("__") and importlib.util.find_spec(f"{__name__}.{name}") is not None:
+    if (
+        name != "core"
+        and not name.startswith("__")
+        and importlib.util.find_spec(f"{__name__}.{name}") is not None
+    ):
         raise AttributeError(name)
     core = importlib.import_module(f"{__name__}.core")
     if name == "core":

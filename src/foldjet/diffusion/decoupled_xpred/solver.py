@@ -209,7 +209,7 @@ class XPredDecoupledSolver(DiffusionSolver):
         return y_next, x_pred, x_with_noise
 
     @torch.no_grad()
-    def sample(  # noqa: C901, PLR0912 - one sampling loop, kept as released
+    def sample(
         self,
         model_fn: ModelFn,
         shape: torch.Size,
@@ -280,7 +280,7 @@ class XPredDecoupledSolver(DiffusionSolver):
 
         if init_x0 is not None:
             init_x0 = init_x0.to(device=device, dtype=torch.float32)
-            if init_x0.ndim == 2:  # noqa: PLR2004 - (L, 3)
+            if init_x0.ndim == 2:
                 init_x0 = init_x0.unsqueeze(0)
             if init_x0.shape[-2:] != shape[-2:]:
                 msg = (

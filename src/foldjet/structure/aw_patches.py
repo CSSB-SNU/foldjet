@@ -11,28 +11,42 @@ from typing import Any
 import numpy as np
 
 
-def patch_coordinate_transfer(mod: Any) -> None:  # noqa: ANN401
-    original_copy = mod._copy_coords_by_atom_name  # noqa: SLF001
+def patch_coordinate_transfer(mod: Any) -> None:
+    original_copy = mod._copy_coords_by_atom_name
     original_levels = mod.get_residue_level_annotations
 
-    def copy_coords_by_atom_name(source_array: Any, source_mask: np.ndarray, target_array: Any, target_mask: np.ndarray) -> None:  # noqa: ANN401
+    def copy_coords_by_atom_name(
+        source_array: Any,
+        source_mask: np.ndarray,
+        target_array: Any,
+        target_mask: np.ndarray,
+    ) -> None:
         s_idx, t_idx = np.flatnonzero(source_mask), np.flatnonzero(target_mask)
-        s_names, t_names = source_array.atom_name[s_idx].tolist(), target_array.atom_name[t_idx].tolist()
+        s_names, t_names = (
+            source_array.atom_name[s_idx].tolist(),
+            target_array.atom_name[t_idx].tolist(),
+        )
         where = {n: i for i, n in enumerate(s_names)}
         if len(where) != len(s_names) or len(set(t_names)) != len(t_names):
-            original_copy(source_array, source_mask, target_array, target_mask)  # repeated names: upstream's pairing rule
+            original_copy(
+                source_array, source_mask, target_array, target_mask
+            )  # repeated names: upstream's pairing rule
             return
         pairs = [(i, where[n]) for i, n in enumerate(t_names) if n in where]
         if pairs:
             ti, si = zip(*pairs, strict=True)
             target_array.coord[t_idx[list(ti)]] = source_array.coord[s_idx[list(si)]]
 
-    def get_residue_level_annotations(atom_array: Any, token_mask: np.ndarray, annotations_to_exclude: Any = None) -> dict:  # noqa: ANN401
+    def get_residue_level_annotations(
+        atom_array: Any, token_mask: np.ndarray, annotations_to_exclude: Any = None
+    ) -> dict:
         if annotations_to_exclude is None:
             return original_levels(atom_array, token_mask, annotations_to_exclude)
         idx = np.flatnonzero(token_mask)
         out = {}
-        for annot in set(atom_array.get_annotation_categories(n_body=1)) - annotations_to_exclude:
+        for annot in (
+            set(atom_array.get_annotation_categories(n_body=1)) - annotations_to_exclude
+        ):
             values = atom_array.get_annotation(annot)[idx]
             if values.ndim > 1:
                 continue
@@ -46,24 +60,26 @@ def patch_coordinate_transfer(mod: Any) -> None:  # noqa: ANN401
                 out[annot] = first
         return out
 
-    mod._copy_coords_by_atom_name = copy_coords_by_atom_name  # noqa: SLF001
+    mod._copy_coords_by_atom_name = copy_coords_by_atom_name
     mod.get_residue_level_annotations = get_residue_level_annotations
-    from foldjet.structure import aw_copy  # noqa: PLC0415
+    from foldjet.structure import aw_copy
 
-    aw_copy.install(mod)  # the whole token loop and the export glue behind it: one pass over columns
+    aw_copy.install(
+        mod
+    )  # the whole token loop and the export glue behind it: one pass over columns
 
 
 PATCHES = {"rfproteina.utils.coordinate_transfer": patch_coordinate_transfer}
 
 
-def patch_metrics_pool(mod: Any) -> None:  # noqa: ANN401
+def patch_metrics_pool(mod: Any) -> None:
     """Upstream's metrics workers are spawned (they would import the real atomworks): give them the adapter first."""
-    import multiprocessing as mp  # noqa: PLC0415
-    from concurrent.futures import ProcessPoolExecutor  # noqa: PLC0415
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
 
-    from foldjet.structure.aw_compat import metrics_worker_init  # noqa: PLC0415
+    from foldjet.structure.aw_compat import metrics_worker_init
 
-    def start(self: Any, val_dataset_tags: Any) -> None:  # noqa: ANN401
+    def start(self: Any, val_dataset_tags: Any) -> None:
         if self.num_workers <= 0 or self._executor is not None:
             return
         self._executor = ProcessPoolExecutor(
@@ -80,7 +96,7 @@ def patch_metrics_pool(mod: Any) -> None:  # noqa: ANN401
 PATCHES["rfproteina.metrics.utils.metrics_utils"] = patch_metrics_pool
 
 
-def patch_flow_matcher_encoding(mod: Any) -> None:  # noqa: ANN401
+def patch_flow_matcher_encoding(mod: Any) -> None:
     """The flow matcher's sequence loss reads ``<M>`` from the vocabulary of the checkpoint.
 
     Upstream imports ``UNIFIED_ATOM37_ENCODING`` from ``atomworks.ml.encoding_definitions``, a name the adapter does not
@@ -88,9 +104,11 @@ def patch_flow_matcher_encoding(mod: Any) -> None:  # noqa: ANN401
     integer tensor that ``torch.where`` refuses). The same module's other readers (``rfproteina.proteina``, the data schema)
     use ``rfproteina.encoding.UNIFIED_ATOM37_ENCODING``, the vocabulary packaged with RFD4: this module reads it too.
     """
-    from rfproteina.encoding import UNIFIED_ATOM37_ENCODING  # noqa: PLC0415
+    from rfproteina.encoding import UNIFIED_ATOM37_ENCODING
 
     mod.UNIFIED_ATOM37_ENCODING = UNIFIED_ATOM37_ENCODING
 
 
-PATCHES["rfproteina.flow_matching.product_space_flow_matcher"] = patch_flow_matcher_encoding
+PATCHES["rfproteina.flow_matching.product_space_flow_matcher"] = (
+    patch_flow_matcher_encoding
+)

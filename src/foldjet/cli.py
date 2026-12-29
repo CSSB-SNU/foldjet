@@ -1,5 +1,4 @@
 """Human-friendly commands over FoldJet's public Python prediction API."""
-# ruff: noqa: PLC0415 - optional commands remain lazy
 
 from __future__ import annotations
 
@@ -208,7 +207,11 @@ def main(argv: list[str] | None = None) -> int:
 #: through click, writes its ``--out`` with ``np.savez`` and starts nothing either.
 #: ``fold`` must NOT be here -- its MSA server and ``fold-batch``'s workers are shut
 #: down by exactly the handlers this skips.
-_EXIT_WITHOUT_FINALISING = (("design", "sample"), ("design", "score"), ("design", "sequence"))
+_EXIT_WITHOUT_FINALISING = (
+    ("design", "sample"),
+    ("design", "score"),
+    ("design", "sequence"),
+)
 #: ``design generate esm3`` (and its older spelling ``design esm3``): every design
 #: file is written and closed before the command returns, and the only thread (the
 #: function-table reader) has delivered its result by then. ``design generate`` as a
@@ -231,7 +234,9 @@ def console() -> int:
     """
     code = main()
     argv = tuple(sys.argv[1:4])
-    named = any(argv[: len(command)] == command for command in _EXIT_WITHOUT_FINALISING_COMMANDS)
+    named = any(
+        argv[: len(command)] == command for command in _EXIT_WITHOUT_FINALISING_COMMANDS
+    )
     if argv[:2] not in _EXIT_WITHOUT_FINALISING and not named:
         return code
     sys.stdout.flush()

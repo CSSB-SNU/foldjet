@@ -53,8 +53,7 @@ GLOBAL_WARM = 2
 MAX_MICRO_GRAPHS = 64
 
 
-
-def boltz_draws(module: Any) -> tuple[int, int]:  # noqa: ANN401
+def boltz_draws(module: Any) -> tuple[int, int]:
     """The two host draws of ``Boltz.training_step`` (recycling and sampling steps), exactly as upstream makes them."""
     from foldjet.utils.seed import numpy_generator
 
@@ -62,9 +61,15 @@ def boltz_draws(module: Any) -> tuple[int, int]:  # noqa: ANN401
     if module.no_random_recycling_training:
         recycling = int(args.recycling_steps)
     else:
-        recycling = int(numpy_generator(module.global_step).integers(0, args.recycling_steps + 1).item())
+        recycling = int(
+            numpy_generator(module.global_step)
+            .integers(0, args.recycling_steps + 1)
+            .item()
+        )
     if args.get("sampling_steps_random", None) is not None:
-        sampling = int(numpy_generator(module.global_step).choice(args.sampling_steps_random))
+        sampling = int(
+            numpy_generator(module.global_step).choice(args.sampling_steps_random)
+        )
     else:
         sampling = int(args.sampling_steps)
     return recycling, sampling
@@ -73,7 +78,7 @@ def boltz_draws(module: Any) -> tuple[int, int]:  # noqa: ANN401
 class _Entry:
     """One captured shape."""
 
-    def __init__(self, graph, names, static, loss, logs, key=()) -> None:  # noqa: ANN001
+    def __init__(self, graph, names, static, loss, logs, key=()) -> None:
         self.graph = graph
         self.key = key
         self.names = names
@@ -84,7 +89,7 @@ class _Entry:
 
 
 @contextlib.contextmanager
-def _instance_attrs(owner: Any, **values: Any) -> Iterator[None]:  # noqa: ANN401
+def _instance_attrs(owner: Any, **values: Any) -> Iterator[None]:
     """Set instance attributes for the duration; the earlier instance value (or its absence) comes back."""
     absent = object()
     held = {k: owner.__dict__.get(k, absent) for k in values}
@@ -105,8 +110,8 @@ class MicroBatchGraph:
 
     def __init__(
         self,
-        module: Any,  # noqa: ANN401
-        owned: Any,  # noqa: ANN401
+        module: Any,
+        owned: Any,
         *,
         accumulate: int = 1,
         draws: Callable[[Any], tuple] = boltz_draws,
@@ -118,33 +123,58 @@ class MicroBatchGraph:
         ready: Callable[[], bool] | None = None,
         prewarm_dtypes: dict[str, tuple[torch.dtype, ...]] | None = None,
     ) -> None:
-        self.module, self.owned, self.accumulate, self.draws = module, owned, max(1, int(accumulate)), draws
+        self.module, self.owned, self.accumulate, self.draws = (
+            module,
+            owned,
+            max(1, int(accumulate)),
+            draws,
+        )
         self.original = module.training_step
         self.real_log = module.log
         self.real_training_log = module.training_log
         self.entries: collections.OrderedDict[tuple, _Entry] = collections.OrderedDict()
         self.seen: dict[tuple, int] = {}
-        self.shapes: dict[str, set] = {}  # observability: the distinct shapes of each batch tensor
+        self.shapes: dict[
+            str, set
+        ] = {}  # observability: the distinct shapes of each batch tensor
         self.dtypes: dict[str, set] = {}
         self.off = ""
         self.capture_s = 0.0
         self.captures = self.replays = self.fallbacks = self.evictions = 0
         self.ready = ready  # a gate: no capture before it says so (the loss connection reads back its first calls on the host)
-        self.ignore = frozenset(ignore)  # batch tensors the step never reads (their shapes follow the data, not the graph)
-        self.prewarm_atoms, self.draw_space, self.force_draws = tuple(prewarm_atoms), draw_space, force_draws
-        self.prewarmed: set[tuple] = set()  # the dtype signatures of the batches whose shapes were captured ahead
-        self.prewarm_dtypes = dict(prewarm_dtypes or {})  # batch tensors whose dtype follows the data: every dtype is captured at the prewarm
-        self.pending_draws: dict[tuple, int] = {}  # dtype signature -> CUDA generator draws of its probes, made when its first batch arrives
+        self.ignore = frozenset(
+            ignore
+        )  # batch tensors the step never reads (their shapes follow the data, not the graph)
+        self.prewarm_atoms, self.draw_space, self.force_draws = (
+            tuple(prewarm_atoms),
+            draw_space,
+            force_draws,
+        )
+        self.prewarmed: set[tuple] = (
+            set()
+        )  # the dtype signatures of the batches whose shapes were captured ahead
+        self.prewarm_dtypes = dict(
+            prewarm_dtypes or {}
+        )  # batch tensors whose dtype follows the data: every dtype is captured at the prewarm
+        self.pending_draws: dict[
+            tuple, int
+        ] = {}  # dtype signature -> CUDA generator draws of its probes, made when its first batch arrives
         self.prewarm_s = 0.0
-        self.phases: dict[str, float] = {}  # seconds of the captures by phase (probe, own, record, end)
-        self.replay_counts: collections.Counter = collections.Counter()  # replays per (draws, atoms, dtypes) key
+        self.phases: dict[
+            str, float
+        ] = {}  # seconds of the captures by phase (probe, own, record, end)
+        self.replay_counts: collections.Counter = (
+            collections.Counter()
+        )  # replays per (draws, atoms, dtypes) key
         self.pool = torch.cuda.graph_pool_handle() if shared_pool else None
         self.probe_stream = None
-        self.backward_probed: set[tuple] = set()  # the batch shapes whose backward kernels a probe has run
+        self.backward_probed: set[tuple] = (
+            set()
+        )  # the batch shapes whose backward kernels a probe has run
         self.shared_pool = shared_pool
 
     # -- the step -----------------------------------------------------------------------------------------------------
-    def __call__(self, batch: dict, batch_idx: int, *rest: Any) -> Any:  # noqa: ANN401
+    def __call__(self, batch: dict, batch_idx: int, *rest: Any) -> Any:
         module = self.module
         usable = (
             not self.off
@@ -154,7 +184,15 @@ class MicroBatchGraph:
             and not torch.cuda.is_current_stream_capturing()
             and isinstance(batch, dict)
         )
-        tensors = {k: v for k, v in batch.items() if torch.is_tensor(v) and k not in self.ignore} if usable else {}
+        tensors = (
+            {
+                k: v
+                for k, v in batch.items()
+                if torch.is_tensor(v) and k not in self.ignore
+            }
+            if usable
+            else {}
+        )
         if not usable or any(not v.is_cuda for v in tensors.values()):
             self.fallbacks += 1
             return self.original(batch, batch_idx, *rest)
@@ -162,19 +200,31 @@ class MicroBatchGraph:
             self.shapes.setdefault(k, set()).add(tuple(v.shape))
             self.dtypes.setdefault(k, set()).add(str(v.dtype))
         sig = tuple(str(v.dtype) for _, v in sorted(tensors.items()))
-        if self.prewarm_atoms and sig not in self.prewarmed and self.fallbacks >= GLOBAL_WARM and (self.ready is None or self.ready()):
+        if (
+            self.prewarm_atoms
+            and sig not in self.prewarmed
+            and self.fallbacks >= GLOBAL_WARM
+            and (self.ready is None or self.ready())
+        ):
             self._prewarm(batch, tensors, batch_idx)
         if sig in self.pending_draws:
             # this signature was captured with the first one, its probes' draws undone; they are made now, where the run made them when
             # each signature was prewarmed at its own first batch (the random stream of every micro-batch is the one it always was)
-            from foldjet.utils.seed import advance_cuda_offset  # noqa: PLC0415
+            from foldjet.utils.seed import advance_cuda_offset
 
             advance_cuda_offset(self.pending_draws.pop(sig))
-        key = (*self.draws(module), tuple((k, tuple(v.shape), v.dtype) for k, v in sorted(tensors.items())))
+        key = (
+            *self.draws(module),
+            tuple((k, tuple(v.shape), v.dtype) for k, v in sorted(tensors.items())),
+        )
         entry = self.entries.get(key)
         if entry is None:
             count = self.seen[key] = self.seen.get(key, 0) + 1
-            if count <= WARM or self.fallbacks < GLOBAL_WARM or (self.ready is not None and not self.ready()):
+            if (
+                count <= WARM
+                or self.fallbacks < GLOBAL_WARM
+                or (self.ready is not None and not self.ready())
+            ):
                 self.fallbacks += 1
                 return self.original(batch, batch_idx, *rest)
             t0 = time.perf_counter()
@@ -194,14 +244,16 @@ class MicroBatchGraph:
         logging = bool(every) and not module.global_step % every
         if logging:
             self.real_training_log()  # upstream logs the norms inside the step, before this micro-batch's backward
-        torch._foreach_copy_(entry.static_list, [tensors[n] for n in entry.names], non_blocking=True)  # noqa: SLF001
+        torch._foreach_copy_(
+            entry.static_list, [tensors[n] for n in entry.names], non_blocking=True
+        )
         entry.graph.replay()
         self.replays += 1
         self.replay_counts[entry.key] += 1
         # what Lightning "back-propagates": a leaf, the gradients are already in the buffers (it divides by the accumulation count and
         # reaches only this leaf)
         loss = entry.loss.detach().clone().requires_grad_(True)
-        module._fj_last_loss = loss  # noqa: SLF001 - diagnosis tools (nanhunt) read the loss of the micro-batch from here
+        module._fj_last_loss = loss
         if logging:
             for name, (value, kwargs) in entry.logs.items():
                 self.real_log(name, value.clone(), **kwargs)
@@ -214,23 +266,29 @@ class MicroBatchGraph:
     def _own_leaves(self, leaves: list) -> None:
         """Give every parameter the graph's backward reaches its persistent gradient buffer BEFORE the capture (a buffer made inside it would
         live in the graph's pool). The halves of a fused weight (the engine's views) take no buffer: their gradient is added to the fused weight's
-        inside the graph (``sync_packed_gradients``), whose buffer is owned instead."""
-        halves = self.owned._halves()  # noqa: SLF001
+        inside the graph (``sync_packed_gradients``), whose buffer is owned instead.
+        """
+        halves = self.owned._halves()
         for p in leaves:
             if p in halves:
-                self.owned._own(halves[p][0])  # noqa: SLF001
+                self.owned._own(halves[p][0])
             else:
-                self.owned._own(p)  # noqa: SLF001
+                self.owned._own(p)
 
     def _prewarm(self, batch: dict, tensors: dict, batch_idx: int) -> None:
         """Capture every (draws, atom bucket, dtype) shape of the run once, at the start, from the first batch resized to each bucket (and cast to
         each dtype of :attr:`prewarm_dtypes`): a lazy capture (0.5-1 s with the card idle) at every new shape would otherwise land inside the
         steady window. The batch's own dtype signature is captured first, as it always was; another signature's probes draw from the CUDA
         generator too, so the generator is put back after them and the same draws are made when that signature's first batch arrives
-        (:attr:`pending_draws`), where a prewarm per signature made them."""
-        import gc  # noqa: PLC0415
+        (:attr:`pending_draws`), where a prewarm per signature made them.
+        """
+        import gc
 
-        from foldjet.utils.seed import cuda_rng_offset, cuda_rng_state, restore_cuda_rng_state  # noqa: PLC0415
+        from foldjet.utils.seed import (
+            cuda_rng_offset,
+            cuda_rng_state,
+            restore_cuda_rng_state,
+        )
 
         t0 = time.perf_counter()
         own_sig = tuple(str(v.dtype) for _, v in sorted(tensors.items()))
@@ -265,14 +323,19 @@ class MicroBatchGraph:
 
     def _dtype_variants(self, tensors: dict) -> list[dict]:
         """``tensors`` with the tensors of :attr:`prewarm_dtypes` cast to each other combination of their dtypes (0/1 masks: exact)."""
-        import itertools  # noqa: PLC0415
+        import itertools
 
         names = [n for n in sorted(self.prewarm_dtypes) if n in tensors]
         out = []
         for combo in itertools.product(*(self.prewarm_dtypes[n] for n in names)):
             if all(tensors[n].dtype == d for n, d in zip(names, combo, strict=True)):
                 continue
-            out.append({**tensors, **{n: tensors[n].to(d) for n, d in zip(names, combo, strict=True)}})
+            out.append(
+                {
+                    **tensors,
+                    **{n: tensors[n].to(d) for n, d in zip(names, combo, strict=True)},
+                }
+            )
         return out
 
     def _prewarm_signature(self, batch: dict, tensors: dict, batch_idx: int) -> None:
@@ -282,7 +345,12 @@ class MicroBatchGraph:
             for atoms in self.prewarm_atoms:
                 moved = {k: resize_atoms(v, n, atoms) for k, v in tensors.items()}
                 synth = {**batch, **moved}
-                key = (*draws, tuple((k, tuple(v.shape), v.dtype) for k, v in sorted(moved.items())))
+                key = (
+                    *draws,
+                    tuple(
+                        (k, tuple(v.shape), v.dtype) for k, v in sorted(moved.items())
+                    ),
+                )
                 if key in self.entries or self.off:
                     continue
                 with self.force_draws(module, draws):
@@ -291,7 +359,9 @@ class MicroBatchGraph:
                 if entry is not None and key not in self.entries:
                     self.entries[key] = entry
 
-    def _capture(self, key: tuple, batch: dict, tensors: dict, batch_idx: int) -> _Entry | None:  # noqa: PLR0915
+    def _capture(
+        self, key: tuple, batch: dict, tensors: dict, batch_idx: int
+    ) -> _Entry | None:
         from foldjet_engine.kernels import _capture
 
         from foldjet.design.boltzgen.core import sync_packed_gradients
@@ -305,7 +375,7 @@ class MicroBatchGraph:
         ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
         logs: dict[str, tuple] = {}
 
-        def collect(name: str, value: Any, *_a: Any, **kwargs: Any) -> None:  # noqa: ANN401
+        def collect(name: str, value: Any, *_a: Any, **kwargs: Any) -> None:
             if torch.is_tensor(value):
                 logs[name] = (value.detach(), kwargs)
 
@@ -313,14 +383,16 @@ class MicroBatchGraph:
         try:
             if hasattr(torch.autograd.graph, "set_override_stale_capture_stream"):
                 torch.autograd.graph.set_override_stale_capture_stream(True)
-            if hasattr(torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"):
+            if hasattr(
+                torch.autograd.graph, "set_warn_on_accumulate_grad_stream_mismatch"
+            ):
                 torch.autograd.graph.set_warn_on_accumulate_grad_stream_mismatch(False)
             torch.cuda.synchronize()
             # the logging of the step is replaced for the duration: every ``self.log`` value of the graph is kept as a graph tensor and logged
             # (cloned) by :meth:`_replay` at the logging steps; the norms of ``training_log`` are not part of the graph
             sm = getattr(module, "structure_module", None)
 
-            def loud_loss(*a: Any, **k: Any) -> Any:  # noqa: ANN401
+            def loud_loss(*a: Any, **k: Any) -> Any:
                 # upstream turns an error of the loss into "skip this batch"; inside a capture that must be a visible capture failure
                 try:
                     return sm.__class__.compute_loss(sm, *a, **k)
@@ -330,24 +402,40 @@ class MicroBatchGraph:
                     _tb.print_exc()
                     raise
 
-            with _instance_attrs(module, log=collect, training_log=lambda *a, **k: None, log_loss_every_steps=1), (
-                _instance_attrs(sm, compute_loss=loud_loss) if sm is not None else contextlib.nullcontext()
+            with (
+                _instance_attrs(
+                    module,
+                    log=collect,
+                    training_log=lambda *a, **k: None,
+                    log_loss_every_steps=1,
+                ),
+                (
+                    _instance_attrs(sm, compute_loss=loud_loss)
+                    if sm is not None
+                    else contextlib.nullcontext()
+                ),
             ):
                 # probe: which leaves the backward reaches (a parameter it never reaches keeps ``.grad`` None, as upstream's)
                 if self.probe_stream is None:
                     self.probe_stream = torch.cuda.Stream()
-                with torch.cuda.stream(self.probe_stream):  # one side stream for every probe: its cached blocks serve the next probe
+                with torch.cuda.stream(
+                    self.probe_stream
+                ):  # one side stream for every probe: its cached blocks serve the next probe
                     probe = self.original(dict(graph_batch), batch_idx)
                     t_fwd = time.perf_counter()
                     if probe is None or not probe.requires_grad:
                         msg = "training_step returned no differentiable loss (the batch was skipped)"
-                        raise RuntimeError(msg)  # noqa: TRY301
-                    leaves = _reachable_leaves((probe,), set())  # from the forward's autograd graph alone
+                        raise RuntimeError(msg)
+                    leaves = _reachable_leaves(
+                        (probe,), set()
+                    )  # from the forward's autograd graph alone
                     if key[-1] not in self.backward_probed:
                         # the backward kernels of these batch shapes are built here, not inside the capture; another draw of the same shapes
                         # (recycling steps) runs the same backward kernels, so its probe is the forward only: the forward is still run for
                         # every key, its CUDA generator draws (dropout, noise) are the ones the run has always made before a capture
-                        with torch.autocast("cuda", enabled=False):  # a backward never runs inside the forward's autocast
+                        with torch.autocast(
+                            "cuda", enabled=False
+                        ):  # a backward never runs inside the forward's autocast
                             torch.autograd.grad(probe, leaves, allow_unused=True)
                         self.backward_probed.add(key[-1])
                     del probe
@@ -357,12 +445,17 @@ class MicroBatchGraph:
                 self._own_leaves(leaves)
                 torch.cuda.synchronize()
                 t_own = time.perf_counter()
-                with _capture.mutable_weights(), capture_graph(pool=self.pool, release_cache=False) as graph:
-                    with torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False):
+                with (
+                    _capture.mutable_weights(),
+                    capture_graph(pool=self.pool, release_cache=False) as graph,
+                ):
+                    with torch.autocast(
+                        "cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False
+                    ):
                         loss = self.original(dict(graph_batch), batch_idx)
                     if loss is None or not loss.requires_grad:
                         msg = "training_step returned no differentiable loss (the batch was skipped)"
-                        raise RuntimeError(msg)  # noqa: TRY301
+                        raise RuntimeError(msg)
                     with torch.autocast("cuda", enabled=False):
                         (loss / self.accumulate).backward()
                         sync_packed_gradients()
@@ -371,13 +464,20 @@ class MicroBatchGraph:
                     t_record = time.perf_counter()
             torch.cuda.synchronize()
             t_end = time.perf_counter()
-            for name, value in (("probe_fwd", t_fwd - t_start), ("probe", t_probe - t_start), ("own", t_own - t_probe), ("record", t_record - t_own), ("end", t_end - t_record)):
+            for name, value in (
+                ("probe_fwd", t_fwd - t_start),
+                ("probe", t_probe - t_start),
+                ("own", t_own - t_probe),
+                ("record", t_record - t_own),
+                ("end", t_end - t_record),
+            ):
                 self.phases[name] = self.phases.get(name, 0.0) + value
         except Exception as exc:  # noqa: BLE001 - any capture failure leaves the step eager
             import traceback
 
             self.off = f"{type(exc).__name__}: {exc} | " + " <- ".join(
-                f"{f.name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)[-6:]
+                f"{f.name}:{f.lineno}"
+                for f in traceback.extract_tb(exc.__traceback__)[-6:]
             )
             traceback.print_exc()
             with contextlib.suppress(Exception):
@@ -405,12 +505,22 @@ class MicroBatchGraph:
             "graphs": len(self.entries),
             "keys_seen": len(self.seen),
             "distinct_draws": len({k[:2] for k in self.seen}),
-            "distinct_shape_sigs": len({tuple((n, s) for n, s, _ in k[2]) for k in self.seen}),
-            "distinct_dtype_sigs": len({tuple((n, d) for n, _, d in k[2]) for k in self.seen}),
+            "distinct_shape_sigs": len(
+                {tuple((n, s) for n, s, _ in k[2]) for k in self.seen}
+            ),
+            "distinct_dtype_sigs": len(
+                {tuple((n, d) for n, _, d in k[2]) for k in self.seen}
+            ),
             "distinct_names": len({tuple(n for n, _, _ in k[2]) for k in self.seen}),
-            "varying_dtypes": {k: sorted(v) for k, v in self.dtypes.items() if len(v) > 1},
+            "varying_dtypes": {
+                k: sorted(v) for k, v in self.dtypes.items() if len(v) > 1
+            },
             "top_key_counts": sorted(self.seen.values(), reverse=True)[:8],
-            "varying_shapes": {k: (len(v), sorted(v)[:2]) for k, v in sorted(self.shapes.items(), key=lambda kv: -len(kv[1]))[:8] if len(v) > 1},
+            "varying_shapes": {
+                k: (len(v), sorted(v)[:2])
+                for k, v in sorted(self.shapes.items(), key=lambda kv: -len(kv[1]))[:8]
+                if len(v) > 1
+            },
             "shared_pool": self.shared_pool,
             "off": self.off[:300],
         }
@@ -418,8 +528,8 @@ class MicroBatchGraph:
 
 @contextlib.contextmanager
 def graph_microbatch(
-    model: Any,  # noqa: ANN401
-    owned: Any,  # noqa: ANN401
+    model: Any,
+    owned: Any,
     *,
     accumulate: int = 1,
     shared_pool: bool = True,
@@ -430,12 +540,18 @@ def graph_microbatch(
     canon_dtypes: bool = False,
 ) -> Iterator[MicroBatchGraph]:
     """Replay ``model.training_step`` (forward, loss, backward) from a CUDA graph per shape for the duration."""
-    split = split and all(hasattr(model, a) for a in ("s_norm", "z_norm", "masker", "input_embedder"))
+    split = split and all(
+        hasattr(model, a) for a in ("s_norm", "z_norm", "masker", "input_embedder")
+    )
     runner = SplitMicroBatchGraph(
         model,
         owned,
         split=split,
-        canon_dtypes=({n: d[-1] for n, d in varying_dtypes(model).items()} if canon_dtypes else None),
+        canon_dtypes=(
+            {n: d[-1] for n, d in varying_dtypes(model).items()}
+            if canon_dtypes
+            else None
+        ),
         accumulate=accumulate,
         shared_pool=shared_pool,
         ready=ready,
@@ -446,7 +562,7 @@ def graph_microbatch(
         prewarm_dtypes=({} if canon_dtypes else varying_dtypes(model)),
     )
 
-    def training_step(batch: dict, batch_idx: int, *rest: Any) -> Any:  # noqa: ANN401
+    def training_step(batch: dict, batch_idx: int, *rest: Any) -> Any:
         # a plain function: Lightning's ``is_overridden`` reads ``__code__`` of ``training_step``
         return runner(batch, batch_idx, *rest)
 
@@ -461,7 +577,7 @@ def graph_microbatch(
         )
 
 
-def unsupported(module: Any) -> str | None:  # noqa: ANN401
+def unsupported(module: Any) -> str | None:
     """Why this model's training step is not captured (None: it is): the confidence / affinity / inverse-folding steps read back the data."""
     for name in ("confidence_prediction", "affinity_prediction", "inverse_fold"):
         if getattr(module, name, False):
@@ -469,17 +585,19 @@ def unsupported(module: Any) -> str | None:  # noqa: ANN401
     return None
 
 
-def ignored(module: Any) -> tuple[str, ...]:  # noqa: ANN401
+def ignored(module: Any) -> tuple[str, ...]:
     """Batch tensors this model's step never reads; their shapes follow the data (``r_set_to_rep_atom`` is ``[1, residues, atoms]``, read only by the
-    confidence loss), so they must not name a graph."""
+    confidence loss), so they must not name a graph.
+    """
     del module
     return ("r_set_to_rep_atom",)
 
 
-def varying_dtypes(module: Any) -> dict[str, tuple[torch.dtype, ...]]:  # noqa: ANN401
+def varying_dtypes(module: Any) -> dict[str, tuple[torch.dtype, ...]]:
     """Batch tensors whose dtype follows the data, with every dtype they take. ``fake_atom_mask``: the featuriser concatenates per-token 0/1
     lists with ``np.concatenate``, which gives int64, or float64 when one of the lists is empty; the loss computes with the mask as it comes (a
-    float64 mask makes that part of the loss float64), so both are captured, from one batch cast to the other (0/1: exact)."""
+    float64 mask makes that part of the loss float64), so both are captured, from one batch cast to the other (0/1: exact).
+    """
     del module
     return {"fake_atom_mask": (torch.int64, torch.float64)}
 
@@ -498,7 +616,7 @@ def resize_atoms(value: torch.Tensor, n: int, target: int) -> torch.Tensor:
     return out.contiguous()
 
 
-def boltz_draw_space(module: Any) -> list[tuple[int, int]]:  # noqa: ANN401
+def boltz_draw_space(module: Any) -> list[tuple[int, int]]:
     """Every ``(recycling_steps, sampling_steps)`` the step can draw."""
     args = module.training_args
     sampling = int(args.sampling_steps)
@@ -508,7 +626,7 @@ def boltz_draw_space(module: Any) -> list[tuple[int, int]]:  # noqa: ANN401
 
 
 @contextlib.contextmanager
-def forced_boltz_draws(module: Any, draws: tuple) -> Iterator[None]:  # noqa: ANN401
+def forced_boltz_draws(module: Any, draws: tuple) -> Iterator[None]:
     """Make ``training_step`` draw exactly ``draws`` (recycling steps) for the duration."""
     args = module.training_args
     held = module.no_random_recycling_training, args.recycling_steps
@@ -520,7 +638,7 @@ def forced_boltz_draws(module: Any, draws: tuple) -> Iterator[None]:  # noqa: AN
 
 
 # -- the recycling passes as graphs of their own --------------------------------------------------------------------------------------------
-def _tree_tensors(tree: Any) -> list[torch.Tensor]:  # noqa: ANN401
+def _tree_tensors(tree: Any) -> list[torch.Tensor]:
     """The tensors of a nested dict / tuple / list, in a fixed order."""
     if torch.is_tensor(tree):
         return [tree]
@@ -531,7 +649,7 @@ def _tree_tensors(tree: Any) -> list[torch.Tensor]:  # noqa: ANN401
     return []
 
 
-def _tree_map(tree: Any, fn: Callable[[torch.Tensor], Any]) -> Any:  # noqa: ANN401
+def _tree_map(tree: Any, fn: Callable[[torch.Tensor], Any]) -> Any:
     """``tree`` with ``fn`` applied to each tensor (anything else is kept)."""
     if torch.is_tensor(tree):
         return fn(tree)
@@ -542,7 +660,7 @@ def _tree_map(tree: Any, fn: Callable[[torch.Tensor], Any]) -> Any:  # noqa: ANN
     return tree
 
 
-def _tree_sig(tree: Any) -> Any:  # noqa: ANN401
+def _tree_sig(tree: Any) -> Any:
     if torch.is_tensor(tree):
         return (tuple(tree.shape), tree.dtype)
     if isinstance(tree, dict):
@@ -555,8 +673,13 @@ def _tree_sig(tree: Any) -> Any:  # noqa: ANN401
 class _SplitEntry:
     """The embedder graph of one batch shape: the batch goes in, the recycling inputs land in a recycle graph's buffers."""
 
-    def __init__(self, graph, names, static, recycle) -> None:  # noqa: ANN001
-        self.graph, self.names, self.static, self.recycle = graph, names, static, recycle
+    def __init__(self, graph, names, static, recycle) -> None:
+        self.graph, self.names, self.static, self.recycle = (
+            graph,
+            names,
+            static,
+            recycle,
+        )
         self.static_list = [static[n] for n in names]
 
 
@@ -580,7 +703,15 @@ class SplitMicroBatchGraph(MicroBatchGraph):
     batch, as it does for the batches that arrive as float64) before they name a graph, which halves the graph count again.
     """
 
-    def __init__(self, module: Any, owned: Any, *, split: bool = True, canon_dtypes: dict[str, torch.dtype] | None = None, **kw: Any) -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        module: Any,
+        owned: Any,
+        *,
+        split: bool = True,
+        canon_dtypes: dict[str, torch.dtype] | None = None,
+        **kw: Any,
+    ) -> None:
         super().__init__(module, owned, **kw)
         self.split = bool(split)
         self.canon = dict(canon_dtypes or {})
@@ -592,12 +723,12 @@ class SplitMicroBatchGraph(MicroBatchGraph):
         self.split_s = 0.0
         self.e_replays = self.r_replays = 0
 
-    def _split_draws(self, module: Any) -> tuple[int, int]:  # noqa: ANN401
+    def _split_draws(self, module: Any) -> tuple[int, int]:
         r, s = boltz_draws(module)
         self.draw_r = r
         return (0, s) if self.split else (r, s)
 
-    def __call__(self, batch: dict, batch_idx: int, *rest: Any) -> Any:  # noqa: ANN401
+    def __call__(self, batch: dict, batch_idx: int, *rest: Any) -> Any:
         if isinstance(batch, dict):
             for n, d in self.canon.items():
                 v = batch.get(n)
@@ -612,7 +743,9 @@ class SplitMicroBatchGraph(MicroBatchGraph):
         r = self.draw_r
         if r > 0:
             e = self.e_entries[tuple((k, s) for k, s, _ in entry.key[-1])]
-            torch._foreach_copy_(e.static_list, [tensors[n] for n in e.names], non_blocking=True)  # noqa: SLF001
+            torch._foreach_copy_(
+                e.static_list, [tensors[n] for n in e.names], non_blocking=True
+            )
             e.graph.replay()
             self.e_replays += 1
             rgraph = e.recycle[0]
@@ -625,10 +758,15 @@ class SplitMicroBatchGraph(MicroBatchGraph):
         return super()._replay(entry, tensors)
 
     # -- the capture ------------------------------------------------------------------------------------------------------------------------
-    def _capture(self, key: tuple, batch: dict, tensors: dict, batch_idx: int) -> _Entry | None:
+    def _capture(
+        self, key: tuple, batch: dict, tensors: dict, batch_idx: int
+    ) -> _Entry | None:
         if not self.split:
             return super()._capture(key, batch, tensors, batch_idx)
-        if self.prev is None or tuple((k, s) for k, s, _ in key[-1]) not in self.e_entries:
+        if (
+            self.prev is None
+            or tuple((k, s) for k, s, _ in key[-1]) not in self.e_entries
+        ):
             t0 = time.perf_counter()
             try:
                 self._capture_embedder(batch, tensors)
@@ -636,14 +774,18 @@ class SplitMicroBatchGraph(MicroBatchGraph):
                 import traceback
 
                 self.off = f"split: {type(exc).__name__}: {exc} | " + " <- ".join(
-                    f"{f.name}:{f.lineno}" for f in traceback.extract_tb(exc.__traceback__)[-6:]
+                    f"{f.name}:{f.lineno}"
+                    for f in traceback.extract_tb(exc.__traceback__)[-6:]
                 )
                 traceback.print_exc()
                 with contextlib.suppress(Exception):
                     torch.cuda.synchronize()
                 return None
             self.split_s += time.perf_counter() - t0
-        with self._static_prev(), forced_boltz_draws(self.module, (0, 0)):  # the micro-batch graph has no recycling passes of its own
+        with (
+            self._static_prev(),
+            forced_boltz_draws(self.module, (0, 0)),
+        ):  # the micro-batch graph has no recycling passes of its own
             return super()._capture(key, batch, tensors, batch_idx)
 
     @contextlib.contextmanager
@@ -651,10 +793,15 @@ class SplitMicroBatchGraph(MicroBatchGraph):
         """``s_norm`` / ``z_norm`` of the pass read the recycle graph's ``s`` / ``z`` buffers (the ``zeros_like`` of the first pass is ignored)."""
         module = self.module
         with contextlib.ExitStack() as stack:
-            for norm, buf in ((module.s_norm, self.prev[0]), (module.z_norm, self.prev[1])):
+            for norm, buf in (
+                (module.s_norm, self.prev[0]),
+                (module.z_norm, self.prev[1]),
+            ):
                 original = norm.forward
 
-                def forward(_x: Any, *a: Any, _o: Any = original, _b: Any = buf, **k: Any) -> Any:  # noqa: ANN401
+                def forward(
+                    _x: Any, *a: Any, _o: Any = original, _b: Any = buf, **k: Any
+                ) -> Any:
                     return _o(_b, *a, **k)
 
                 stack.enter_context(_instance_attrs(norm, forward=forward))
@@ -681,22 +828,45 @@ class SplitMicroBatchGraph(MicroBatchGraph):
             "s_inputs": s_inputs,
             "mask": mask,
             "pair_mask": pair_mask,
-            "td": m.token_distance_module.precompute_distance_features(feats, rel) if m.use_token_distances else None,
-            "tm": m.template_module.precompute_template_features(feats, pair_mask) if m.use_templates else None,
+            "td": m.token_distance_module.precompute_distance_features(feats, rel)
+            if m.use_token_distances
+            else None,
+            "tm": m.template_module.precompute_template_features(feats, pair_mask)
+            if m.use_templates
+            else None,
             "msa": m.msa_module.precompute_msa_features(s_inputs, feats),
         }
 
-    def _pass(self, st: dict, s: torch.Tensor, z: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def _pass(
+        self, st: dict, s: torch.Tensor, z: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """One no-gradient recycling pass, as the loop body of ``Boltz.forward``."""
         m = self.module
         s = st["s_init"] + m.s_recycle(m.s_norm(s))
         z = st["z_init"] + m.z_recycle(m.z_norm(z))
         if m.use_token_distances:
-            z = z + m.token_distance_module(z, None, st["pair_mask"], None, use_kernels=m.use_kernels, precomputed_a_ij=st["td"])
+            z = z + m.token_distance_module(
+                z,
+                None,
+                st["pair_mask"],
+                None,
+                use_kernels=m.use_kernels,
+                precomputed_a_ij=st["td"],
+            )
         if m.use_templates and not st["tm"]["empty"]:
-            z = z + m.template_module(z, None, st["pair_mask"], use_kernels=m.use_kernels, precomputed=st["tm"])
-        z = z + m.msa_module(z, st["s_inputs"], None, use_kernels=m.use_kernels, precomputed=st["msa"])
-        return m.pairformer_module(s, z, mask=st["mask"], pair_mask=st["pair_mask"], use_kernels=m.use_kernels)
+            z = z + m.template_module(
+                z,
+                None,
+                st["pair_mask"],
+                use_kernels=m.use_kernels,
+                precomputed=st["tm"],
+            )
+        z = z + m.msa_module(
+            z, st["s_inputs"], None, use_kernels=m.use_kernels, precomputed=st["msa"]
+        )
+        return m.pairformer_module(
+            s, z, mask=st["mask"], pair_mask=st["pair_mask"], use_kernels=m.use_kernels
+        )
 
     def _capture_embedder(self, batch: dict, tensors: dict) -> None:
         from foldjet_engine.kernels import _capture
@@ -709,42 +879,72 @@ class SplitMicroBatchGraph(MicroBatchGraph):
         ac_on = torch.is_autocast_enabled()
         ac_dtype = torch.get_autocast_dtype("cuda") if ac_on else torch.bfloat16
 
-        def ac() -> Any:  # noqa: ANN401
-            return torch.autocast("cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False)
+        def ac() -> Any:
+            return torch.autocast(
+                "cuda", enabled=ac_on, dtype=ac_dtype, cache_enabled=False
+            )
 
         if self.probe_stream is None:
             self.probe_stream = torch.cuda.Stream()
         torch.cuda.synchronize()
-        with torch.cuda.stream(self.probe_stream), _capture.mutable_weights(), torch.enable_grad(), ac():
-            probe = self._inputs(dict(graph_batch))  # the lazy state of the embedder / feature builders is made here, not inside the capture
+        with (
+            torch.cuda.stream(self.probe_stream),
+            _capture.mutable_weights(),
+            torch.enable_grad(),
+            ac(),
+        ):
+            probe = self._inputs(
+                dict(graph_batch)
+            )  # the lazy state of the embedder / feature builders is made here, not inside the capture
             sig = _tree_sig(probe)
             if sig not in self.r_entries:
                 buffers = _tree_map(probe, lambda t: t.detach().clone())
-                zeros = (torch.zeros_like(buffers["s_init"]), torch.zeros_like(buffers["z_init"]))
+                zeros = (
+                    torch.zeros_like(buffers["s_init"]),
+                    torch.zeros_like(buffers["z_init"]),
+                )
                 with torch.no_grad():
-                    s_out, z_out = self._pass(buffers, *zeros)  # warm-up of the pass; its output dtypes are those of the loop's carried state
+                    s_out, z_out = self._pass(
+                        buffers, *zeros
+                    )  # warm-up of the pass; its output dtypes are those of the loop's carried state
                 if self.prev is None:
                     self.prev = (torch.zeros_like(s_out), torch.zeros_like(z_out))
                 torch.cuda.synchronize()
         torch.cuda.current_stream().wait_stream(self.probe_stream)
         torch.cuda.synchronize()
         if sig not in self.r_entries:
-            with _capture.mutable_weights(), capture_graph(pool=self.pool, release_cache=False) as rgraph, torch.no_grad(), ac():
+            with (
+                _capture.mutable_weights(),
+                capture_graph(pool=self.pool, release_cache=False) as rgraph,
+                torch.no_grad(),
+                ac(),
+            ):
                 s, z = self._pass(buffers, self.prev[0], self.prev[1])
                 self.prev[0].copy_(s)
                 self.prev[1].copy_(z)
             self.r_entries[sig] = (rgraph, buffers)
         recycle = self.r_entries[sig]
         del probe
-        with _capture.mutable_weights(), capture_graph(pool=self.pool, release_cache=False) as egraph, torch.enable_grad(), ac():
-            out = self._inputs(dict(graph_batch))  # with gradients enabled, as Boltz.forward computes them: the kernels chosen follow the grad mode
-            for dst, src in zip(_tree_tensors(recycle[1]), _tree_tensors(out), strict=True):
+        with (
+            _capture.mutable_weights(),
+            capture_graph(pool=self.pool, release_cache=False) as egraph,
+            torch.enable_grad(),
+            ac(),
+        ):
+            out = self._inputs(
+                dict(graph_batch)
+            )  # with gradients enabled, as Boltz.forward computes them: the kernels chosen follow the grad mode
+            for dst, src in zip(
+                _tree_tensors(recycle[1]), _tree_tensors(out), strict=True
+            ):
                 dst.copy_(src.detach())
             self.prev[0].zero_()
             self.prev[1].zero_()
         del out
         torch.cuda.synchronize()
-        self.e_entries[tuple((n, tuple(static[n].shape)) for n in names)] = _SplitEntry(egraph, names, static, recycle)
+        self.e_entries[tuple((n, tuple(static[n].shape)) for n in names)] = _SplitEntry(
+            egraph, names, static, recycle
+        )
 
     def stats(self) -> dict[str, Any]:
         out = super().stats()
@@ -759,6 +959,6 @@ class SplitMicroBatchGraph(MicroBatchGraph):
         return out
 
 
-def split_draw_space(module: Any) -> list[tuple[int, int]]:  # noqa: ANN401
+def split_draw_space(module: Any) -> list[tuple[int, int]]:
     """The one micro-batch graph of a split run: ``recycling_steps = 0`` (the recycling passes are the recycle graph's)."""
     return [(0, int(module.training_args.sampling_steps))]

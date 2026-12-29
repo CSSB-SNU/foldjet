@@ -19,27 +19,34 @@ import torch
 
 __all__ = ["find_checkpoint", "read_state_dict", "variant_of"]
 
-_TORCH_NAMES = re.compile(r"^(_rebuild_[A-Za-z0-9_]+|[A-Za-z]*Storage|Size|device|(float|bfloat|int|uint|complex)[0-9]*|half|double|bool|long)$")
+_TORCH_NAMES = re.compile(
+    r"^(_rebuild_[A-Za-z0-9_]+|[A-Za-z]*Storage|Size|device|(float|bfloat|int|uint|complex)[0-9]*|half|double|bool|long)$"
+)
 
 
 class _Inert:
     """Stands in for any class the checkpoint names that is not tensor plumbing: absorbs construction and state, does nothing."""
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: ANN401
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         pass
 
-    def __setstate__(self, state: Any) -> None:  # noqa: ANN401
+    def __setstate__(self, state: Any) -> None:
         pass
 
-    def __call__(self, *args: Any, **kwargs: Any) -> _Inert:  # noqa: ANN401
+    def __call__(self, *args: Any, **kwargs: Any) -> _Inert:
         return _Inert()
 
 
 class _Unpickler(pickle.Unpickler):
-    def find_class(self, module: str, name: str) -> Any:  # noqa: ANN401
+    def find_class(self, module: str, name: str) -> Any:
         if module == "collections" and name == "OrderedDict":
             return collections.OrderedDict
-        if module in {"torch", "torch._utils", "torch.storage", "torch._tensor"} and _TORCH_NAMES.match(name):
+        if module in {
+            "torch",
+            "torch._utils",
+            "torch.storage",
+            "torch._tensor",
+        } and _TORCH_NAMES.match(name):
             return super().find_class(module, name)
         return _Inert
 
@@ -54,12 +61,20 @@ _SAFE = types.SimpleNamespace(
 
 def find_checkpoint(path: str | Path) -> tuple[Path, Path | None]:
     """``(ckpt, config.yaml or None)`` of ``path``: a ``.ckpt`` file, a directory of them (``step=N.ckpt``, the highest N; also under
-    ``checkpoints/``), as the release's ``pretrained/<name>/`` lays them out."""
+    ``checkpoints/``), as the release's ``pretrained/<name>/`` lays them out.
+    """
     root = Path(path)
     if root.is_file():
-        config = root.parent.parent / "config.yaml" if root.parent.name == "checkpoints" else root.parent / "config.yaml"
+        config = (
+            root.parent.parent / "config.yaml"
+            if root.parent.name == "checkpoints"
+            else root.parent / "config.yaml"
+        )
         return root, config if config.is_file() else None
-    found = sorted((p for d in (root, root / "checkpoints") for p in d.glob("step=*.ckpt")), key=lambda p: int(p.stem.split("=")[1]))
+    found = sorted(
+        (p for d in (root, root / "checkpoints") for p in d.glob("step=*.ckpt")),
+        key=lambda p: int(p.stem.split("=")[1]),
+    )
     if not found:
         msg = f"no step=*.ckpt under {root} (the release lays it out as pretrained/<name>/checkpoints/step=N.ckpt)"
         raise FileNotFoundError(msg)
@@ -69,7 +84,7 @@ def find_checkpoint(path: str | Path) -> tuple[Path, Path | None]:
 
 def read_state_dict(path: str | Path) -> dict[str, torch.Tensor]:
     """The model's tensors of a checkpoint (``model.`` and Lightning's ``_orig_mod.`` prefixes removed), as stored (fp32)."""
-    raw = torch.load(path, map_location="cpu", weights_only=False, pickle_module=_SAFE)  # noqa: S614 -- the unpickler above resolves tensors only
+    raw = torch.load(path, map_location="cpu", weights_only=False, pickle_module=_SAFE)
     state = raw["state_dict"] if isinstance(raw, dict) else raw.state_dict
     out: dict[str, torch.Tensor] = {}
     for key, value in state.items():

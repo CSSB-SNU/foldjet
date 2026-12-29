@@ -25,10 +25,16 @@ __all__ = [
     "spread_token_wise",
 ]
 
-_REDUCE = {np.any: np.logical_or, np.all: np.logical_and, np.max: np.maximum, np.min: np.minimum, np.sum: np.add}
+_REDUCE = {
+    np.any: np.logical_or,
+    np.all: np.logical_and,
+    np.max: np.maximum,
+    np.min: np.minimum,
+    np.sum: np.add,
+}
 
 
-def get_token_starts(array, *, add_exclusive_stop: bool = False) -> np.ndarray:  # noqa: ANN001
+def get_token_starts(array, *, add_exclusive_stop: bool = False) -> np.ndarray:
     """Indices where a token starts (``[0, ...]``, plus the array length when asked)."""
     n = array.array_length()
     if n == 0:
@@ -47,10 +53,14 @@ def get_token_starts(array, *, add_exclusive_stop: bool = False) -> np.ndarray: 
             | atomize
         )
     starts = np.flatnonzero(change) + 1
-    return np.concatenate(([0], starts, [n])) if add_exclusive_stop else np.concatenate(([0], starts))
+    return (
+        np.concatenate(([0], starts, [n]))
+        if add_exclusive_stop
+        else np.concatenate(([0], starts))
+    )
 
 
-def get_token_count(array) -> int:  # noqa: ANN001
+def get_token_count(array) -> int:
     """Number of tokens."""
     return len(get_token_starts(array))
 
@@ -76,7 +86,9 @@ def apply_segment_wise(
         and starts[0] == 0
         and starts[-1] == len(data)
         and not (function in (np.any, np.all) and data.dtype != bool)
-        and not (function is np.sum and data.dtype.kind != "i")  # float sums differ in rounding order
+        and not (
+            function is np.sum and data.dtype.kind != "i"
+        )  # float sums differ in rounding order
         and data.ndim == 1
     ):
         return reduce.reduceat(data, starts[:-1])
@@ -93,7 +105,9 @@ def apply_segment_wise(
     return processed if processed is not None else np.zeros(0)
 
 
-def spread_token_wise(array, input_data: np.ndarray, token_starts: np.ndarray | None = None) -> np.ndarray:  # noqa: ANN001
+def spread_token_wise(
+    array, input_data: np.ndarray, token_starts: np.ndarray | None = None
+) -> np.ndarray:
     """Per-token values onto the atoms of each token."""
     if token_starts is None:
         token_starts = get_token_starts(array, add_exclusive_stop=True)
@@ -101,7 +115,11 @@ def spread_token_wise(array, input_data: np.ndarray, token_starts: np.ndarray | 
 
 
 def apply_token_wise(
-    array, data: np.ndarray, function: Callable, axis: int | None = None, token_starts: np.ndarray | None = None  # noqa: ANN001
+    array,
+    data: np.ndarray,
+    function: Callable,
+    axis: int | None = None,
+    token_starts: np.ndarray | None = None,
 ) -> np.ndarray:
     """``function`` over the atoms of each token."""
     if token_starts is None:
@@ -110,19 +128,31 @@ def apply_token_wise(
 
 
 def apply_and_spread_token_wise(
-    array, data: np.ndarray, function: Callable, axis: int | None = None, token_starts: np.ndarray | None = None  # noqa: ANN001
+    array,
+    data: np.ndarray,
+    function: Callable,
+    axis: int | None = None,
+    token_starts: np.ndarray | None = None,
 ) -> np.ndarray:
     """:func:`apply_token_wise` and spread the result back to the atoms."""
     if token_starts is None:
         token_starts = get_token_starts(array, add_exclusive_stop=True)
-    return spread_token_wise(array, apply_token_wise(array, data, function, axis, token_starts), token_starts)
+    return spread_token_wise(
+        array, apply_token_wise(array, data, function, axis, token_starts), token_starts
+    )
 
 
-def apply_residue_wise(array, data: np.ndarray, function: Callable, axis: int | None = None) -> np.ndarray:  # noqa: ANN001
+def apply_residue_wise(
+    array, data: np.ndarray, function: Callable, axis: int | None = None
+) -> np.ndarray:
     """``function`` over the atoms of each residue."""
-    return apply_segment_wise(array.get_residue_starts(add_exclusive_stop=True), data, function, axis)
+    return apply_segment_wise(
+        array.get_residue_starts(add_exclusive_stop=True), data, function, axis
+    )
 
 
-def spread_residue_wise(array, input_data: np.ndarray) -> np.ndarray:  # noqa: ANN001
+def spread_residue_wise(array, input_data: np.ndarray) -> np.ndarray:
     """Per-residue values onto the atoms of each residue."""
-    return spread_segment_wise(array.get_residue_starts(add_exclusive_stop=True), input_data)
+    return spread_segment_wise(
+        array.get_residue_starts(add_exclusive_stop=True), input_data
+    )

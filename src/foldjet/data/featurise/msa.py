@@ -287,9 +287,7 @@ def _align_species(
     return np.concatenate(blocks, axis=0)
 
 
-def _pair(  # noqa: C901 - species bookkeeping, then the row selection
-    chains: list[dict], max_paired: int, max_per_species: int
-) -> list[dict]:
+def _pair(chains: list[dict], max_paired: int, max_per_species: int) -> list[dict]:
     """Line up the paired rows of all chains by species (row 0: the queries)."""
     species_chains: dict[str, int] = {}
     chains_species_rows: list[dict[str, np.ndarray]] = []

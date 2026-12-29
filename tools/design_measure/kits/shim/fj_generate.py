@@ -22,7 +22,9 @@ def main() -> None:
     from foldjet.design import generation
 
     row = generation.spec_for(model)
-    moved = generation.generate(row, tuple(rest), backend="auto", seed=seed, deterministic=deterministic)
+    moved = generation.generate(
+        row, tuple(rest), backend="auto", seed=seed, deterministic=deterministic
+    )
     for one in moved:
         print("engine:", one, file=sys.stderr)
     sys.exit(generation.leave(0))

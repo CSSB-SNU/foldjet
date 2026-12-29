@@ -128,7 +128,7 @@ def _index_map(source: dict, target: dict) -> dict:
     entries all share one id, so a padded target slot points at the source's
     last padding slot, unmasked, as the checkpoints' featuriser does.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     where = {atom: flat for flat, atom in enumerate(_atom_ids(source))}
     found = [where.get(atom) for atom in _atom_ids(target)]
@@ -146,7 +146,7 @@ def _index_map(source: dict, target: dict) -> dict:
 
 def _carry(gather: dict, values: Any, extent: int) -> dict:
     """Move a per-token-atom array along a token-atom gather, masked."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     picked = values.reshape(-1)[gather["gather_idxs"]]
     return {
@@ -165,7 +165,7 @@ def _cross_attention_gathers(token_atoms: Any, num_tokens: int, num_atoms: int) 
     keys the 128 flat atoms centred on each query block, shifted inside the real
     atoms at either end.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     def pad(values: Any, shape: tuple, fill: Any) -> Any:
         return np.pad(
@@ -235,7 +235,7 @@ def bucket_af3(example: dict) -> tuple[dict, BucketShape]:
     flat cross-attention gathers are rebuilt for the bucket's atom count, and the
     MSA is cut or padded to its rung (every dropped row is empty).
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     layout = example["token_atoms_layout"]
     layout = (

@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """Fixed-ligand features: one token per heavy atom, from a chemical-component record (CCD) -- atom order, element token, formal charge, RDKit hybridisation.
 
 The token vocabulary (21 residue types, then 43 ligand elements by descending PDB frequency) is the model's own; the rest is the component record's content.
@@ -14,10 +13,88 @@ import numpy as np
 from foldjet.design.apnovo import mmcif
 
 NUM_PROTEIN_TYPES = 21
-INCLUDED_ELEMENTS = (
-    "C O N P S Mg Zn Ca Fe F Cl Mn K Ni Cu Br Co Cd Hg As B I Pt Mo Be Al Ba Ru V Cs Xe Se W Au Gd Yb Li Ir Rb Y Pb Os Ag Tl U Sm Pr Tb Rh Si Kr Pd Re Eu Ta Te Ar La Lu Cr Ga Ho Sb Sn "
-    "Zr Ce Er Ti Na Th Bi Hf In Am Cf Cm Dy Pu Sc Sr"
-).split()
+INCLUDED_ELEMENTS = [
+    "C",
+    "O",
+    "N",
+    "P",
+    "S",
+    "Mg",
+    "Zn",
+    "Ca",
+    "Fe",
+    "F",
+    "Cl",
+    "Mn",
+    "K",
+    "Ni",
+    "Cu",
+    "Br",
+    "Co",
+    "Cd",
+    "Hg",
+    "As",
+    "B",
+    "I",
+    "Pt",
+    "Mo",
+    "Be",
+    "Al",
+    "Ba",
+    "Ru",
+    "V",
+    "Cs",
+    "Xe",
+    "Se",
+    "W",
+    "Au",
+    "Gd",
+    "Yb",
+    "Li",
+    "Ir",
+    "Rb",
+    "Y",
+    "Pb",
+    "Os",
+    "Ag",
+    "Tl",
+    "U",
+    "Sm",
+    "Pr",
+    "Tb",
+    "Rh",
+    "Si",
+    "Kr",
+    "Pd",
+    "Re",
+    "Eu",
+    "Ta",
+    "Te",
+    "Ar",
+    "La",
+    "Lu",
+    "Cr",
+    "Ga",
+    "Ho",
+    "Sb",
+    "Sn",
+    "Zr",
+    "Ce",
+    "Er",
+    "Ti",
+    "Na",
+    "Th",
+    "Bi",
+    "Hf",
+    "In",
+    "Am",
+    "Cf",
+    "Cm",
+    "Dy",
+    "Pu",
+    "Sc",
+    "Sr",
+]
 ATOMIC_NUMBER = {
     "H": 1, "He": 2, "Li": 3, "Be": 4, "B": 5, "C": 6, "N": 7, "O": 8, "F": 9, "Ne": 10, "Na": 11, "Mg": 12, "Al": 13, "Si": 14, "P": 15, "S": 16, "Cl": 17, "Ar": 18, "K": 19, "Ca": 20,
     "Sc": 21, "Ti": 22, "V": 23, "Cr": 24, "Mn": 25, "Fe": 26, "Co": 27, "Ni": 28, "Cu": 29, "Zn": 30, "Ga": 31, "As": 33, "Se": 34, "Br": 35, "Kr": 36, "Rb": 37, "Sr": 38, "Y": 39,
@@ -25,7 +102,9 @@ ATOMIC_NUMBER = {
     "Sm": 62, "Eu": 63, "Gd": 64, "Tb": 65, "Dy": 66, "Ho": 67, "Er": 68, "Yb": 70, "Lu": 71, "Hf": 72, "Ta": 73, "W": 74, "Re": 75, "Os": 76, "Ir": 77, "Pt": 78, "Au": 79, "Hg": 80,
     "Tl": 81, "Pb": 82, "Bi": 83, "Th": 90, "U": 92, "Pu": 94, "Am": 95, "Cm": 96, "Cf": 98,
 }  # fmt: skip
-ELEMENT_TOKEN = {ATOMIC_NUMBER[e]: NUM_PROTEIN_TYPES + i for i, e in enumerate(INCLUDED_ELEMENTS)}  # atomic number -> aatype token (unknown elements: token 0)
+ELEMENT_TOKEN = {
+    ATOMIC_NUMBER[e]: NUM_PROTEIN_TYPES + i for i, e in enumerate(INCLUDED_ELEMENTS)
+}  # atomic number -> aatype token (unknown elements: token 0)
 
 
 @dataclass
@@ -41,7 +120,11 @@ class LigandAtoms:
 class ComponentSource:
     """Chemical-component records: the input file's own ``chem_comp_atom`` tables first, else a ``components.cif(.gz)`` (the wwPDB file), else FoldJet's CCD database."""
 
-    def __init__(self, own: dict[str, dict[str, list[str]]] | None = None, components: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        own: dict[str, dict[str, list[str]]] | None = None,
+        components: str | Path | None = None,
+    ) -> None:
         self.own = own or {}
         self.components = Path(components) if components else None
         self._cache: dict[str, dict[str, list[str]]] = {}
@@ -56,7 +139,11 @@ class ComponentSource:
         if block is None:
             block = self._database_record(code)
         own = self.own.get(code, {})
-        if block is None and own.get("_chem_comp.pdbx_smiles", ["?"])[0] not in ("?", ".", ""):
+        if block is None and own.get("_chem_comp.pdbx_smiles", ["?"])[0] not in (
+            "?",
+            ".",
+            "",
+        ):
             block = record_from_smiles(own["_chem_comp.pdbx_smiles"][0])
         if block is None and "_chem_comp_atom.atom_id" in own:
             block = own
@@ -69,8 +156,8 @@ class ComponentSource:
     @staticmethod
     def _database_record(code: str):  # noqa: ANN205
         try:
-            from foldjet import paths  # noqa: PLC0415
-            from foldjet.data.ccd.database import CCDDatabase  # noqa: PLC0415
+            from foldjet import paths
+            from foldjet.data.ccd.database import CCDDatabase
 
             root = paths.ccd_db()
             if not (root / "manifest.json").exists():
@@ -82,8 +169,9 @@ class ComponentSource:
 
 def record_from_smiles(smiles: str) -> dict[str, list[str]] | None:
     """A component record from a SMILES string (components outside the wwPDB dictionary): atoms named ``{ELEMENT}{n}`` in the order of RDKit's atom list (``C1, C2, ... O1``),
-    formal charges, and the hybridisation RDKit assigns while sanitising; the heavy atoms are then ordered by name."""
-    from rdkit import Chem  # noqa: PLC0415
+    formal charges, and the hybridisation RDKit assigns while sanitising; the heavy atoms are then ordered by name.
+    """
+    from rdkit import Chem
 
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -92,7 +180,15 @@ def record_from_smiles(smiles: str) -> dict[str, list[str]] | None:
     counts: dict[str, int] = {}
     ids, symbols, charges, hyb = [], [], [], []
     kinds = Chem.HybridizationType
-    table = {kinds.S: 1, kinds.SP: 2, kinds.SP2: 3, kinds.SP3: 4, kinds.SP3D: 5, kinds.SP3D2: 6, kinds.OTHER: 7}
+    table = {
+        kinds.S: 1,
+        kinds.SP: 2,
+        kinds.SP2: 3,
+        kinds.SP3: 4,
+        kinds.SP3D: 5,
+        kinds.SP3D2: 6,
+        kinds.OTHER: 7,
+    }
     for atom in mol.GetAtoms():
         sym = atom.GetSymbol()
         counts[sym] = counts.get(sym, 0) + 1
@@ -100,13 +196,22 @@ def record_from_smiles(smiles: str) -> dict[str, list[str]] | None:
         symbols.append(sym)
         charges.append(str(atom.GetFormalCharge()))
         hyb.append(str(table.get(atom.GetHybridization(), 0)))
-    return {"_chem_comp_atom.atom_id": ids, "_chem_comp_atom.type_symbol": symbols, "_chem_comp_atom.charge": charges, "_apn.hybridization": hyb}
+    return {
+        "_chem_comp_atom.atom_id": ids,
+        "_chem_comp_atom.type_symbol": symbols,
+        "_chem_comp_atom.charge": charges,
+        "_apn.hybridization": hyb,
+    }
 
 
 def split_components(block: dict[str, list[str]]) -> dict[str, dict[str, list[str]]]:
     """Per-component records of one data block of an input file: its ``_chem_comp`` rows (SMILES) and ``_chem_comp_atom`` / ``_chem_comp_bond`` loops."""
     out: dict[str, dict[str, list[str]]] = {}
-    for comp, smiles in zip(block.get("_chem_comp.id", []), block.get("_chem_comp.pdbx_smiles", []), strict=False):
+    for comp, smiles in zip(
+        block.get("_chem_comp.id", []),
+        block.get("_chem_comp.pdbx_smiles", []),
+        strict=False,
+    ):
         out.setdefault(comp, {})["_chem_comp.pdbx_smiles"] = [smiles]
     for category in ("_chem_comp_atom", "_chem_comp_bond"):
         ids = block.get(f"{category}.comp_id")
@@ -120,19 +225,36 @@ def split_components(block: dict[str, list[str]]) -> dict[str, dict[str, list[st
 
 
 def heavy_atom_names(block: dict[str, list[str]]) -> list[str]:
-    return sorted(n for n, t in zip(block["_chem_comp_atom.atom_id"], block["_chem_comp_atom.type_symbol"], strict=True) if t.upper() not in ("H", "D"))
+    return sorted(
+        n
+        for n, t in zip(
+            block["_chem_comp_atom.atom_id"],
+            block["_chem_comp_atom.type_symbol"],
+            strict=True,
+        )
+        if t.upper() not in ("H", "D")
+    )
 
 
 def hybridizations(block: dict[str, list[str]], names: list[str]) -> np.ndarray:
     """RDKit hybridisation of each heavy atom (``names`` order) of the component; zeros where RDKit cannot build the molecule."""
-    from rdkit import Chem  # noqa: PLC0415
+    from rdkit import Chem
 
     if "_apn.hybridization" in block:
-        given = dict(zip(block["_chem_comp_atom.atom_id"], (int(v) for v in block["_apn.hybridization"]), strict=True))
+        given = dict(
+            zip(
+                block["_chem_comp_atom.atom_id"],
+                (int(v) for v in block["_apn.hybridization"]),
+                strict=True,
+            )
+        )
         return np.array([given[n] for n in names], np.int32)
     atoms = block["_chem_comp_atom.atom_id"]
     symbols = [t.capitalize() for t in block["_chem_comp_atom.type_symbol"]]
-    charges = [int(c) if c not in ("?", ".") else 0 for c in block.get("_chem_comp_atom.charge", ["0"] * len(atoms))]
+    charges = [
+        int(c) if c not in ("?", ".") else 0
+        for c in block.get("_chem_comp_atom.charge", ["0"] * len(atoms))
+    ]
     symbols = ["H" if s == "D" else s for s in symbols]
     mol = Chem.RWMol()
     for name, sym, chg in zip(atoms, symbols, charges, strict=True):
@@ -142,8 +264,15 @@ def hybridizations(block: dict[str, list[str]], names: list[str]) -> np.ndarray:
         atom.SetFormalCharge(chg)
         mol.AddAtom(atom)
     index = {n: i for i, n in enumerate(atoms)}
-    order = {"SING": Chem.BondType.SINGLE, "DOUB": Chem.BondType.DOUBLE, "TRIP": Chem.BondType.TRIPLE}
-    a1, a2 = block.get("_chem_comp_bond.atom_id_1", []), block.get("_chem_comp_bond.atom_id_2", [])
+    order = {
+        "SING": Chem.BondType.SINGLE,
+        "DOUB": Chem.BondType.DOUBLE,
+        "TRIP": Chem.BondType.TRIPLE,
+    }
+    a1, a2 = (
+        block.get("_chem_comp_bond.atom_id_1", []),
+        block.get("_chem_comp_bond.atom_id_2", []),
+    )
     value = block.get("_chem_comp_bond.value_order", [])
     aromatic = block.get("_chem_comp_bond.pdbx_aromatic_flag", ["N"] * len(a1))
     try:
@@ -152,23 +281,58 @@ def hybridizations(block: dict[str, list[str]], names: list[str]) -> np.ndarray:
             mol.GetBondWithIdx(mol.GetNumBonds() - 1).SetIsAromatic(ar == "Y")
         mol.UpdatePropertyCache(strict=False)
         Chem.SanitizeMol(mol)
-        sort = sorted(range(mol.GetNumAtoms()), key=lambda i: mol.GetAtomWithIdx(i).GetProp("atom_name"))
+        sort = sorted(
+            range(mol.GetNumAtoms()),
+            key=lambda i: mol.GetAtomWithIdx(i).GetProp("atom_name"),
+        )
         mol = Chem.RenumberAtoms(mol, sort)
         mol = Chem.RemoveHs(mol)
         mol = Chem.RemoveAllHs(mol)
-    except (ValueError, KeyError, RuntimeError, Chem.KekulizeException, Chem.AtomValenceException):
+    except (
+        ValueError,
+        KeyError,
+        RuntimeError,
+        Chem.KekulizeException,
+        Chem.AtomValenceException,
+    ):
         return np.zeros(len(names), np.int32)
     kinds = Chem.HybridizationType
-    table = {kinds.S: 1, kinds.SP: 2, kinds.SP2: 3, kinds.SP3: 4, kinds.SP3D: 5, kinds.SP3D2: 6, kinds.OTHER: 7}
-    got = {a.GetProp("atom_name"): table.get(a.GetHybridization(), 0) for a in mol.GetAtoms()}
+    table = {
+        kinds.S: 1,
+        kinds.SP: 2,
+        kinds.SP2: 3,
+        kinds.SP3: 4,
+        kinds.SP3D: 5,
+        kinds.SP3D2: 6,
+        kinds.OTHER: 7,
+    }
+    got = {
+        a.GetProp("atom_name"): table.get(a.GetHybridization(), 0)
+        for a in mol.GetAtoms()
+    }
     return np.array([got.get(n, 0) for n in names], np.int32)
 
 
-def ligand_atoms(code: str, observed: dict[str, np.ndarray], block: dict[str, list[str]]) -> LigandAtoms:
+def ligand_atoms(
+    code: str, observed: dict[str, np.ndarray], block: dict[str, list[str]]
+) -> LigandAtoms:
     """``observed`` maps atom name -> xyz of the chain in the input structure; atoms are matched by exact name, then by an unambiguous upper-cased name."""
     names = heavy_atom_names(block)
-    elements = {n: t.capitalize() for n, t in zip(block["_chem_comp_atom.atom_id"], block["_chem_comp_atom.type_symbol"], strict=True)}
-    charges = dict(zip(block["_chem_comp_atom.atom_id"], block.get("_chem_comp_atom.charge", ["0"] * len(elements)), strict=True))
+    elements = {
+        n: t.capitalize()
+        for n, t in zip(
+            block["_chem_comp_atom.atom_id"],
+            block["_chem_comp_atom.type_symbol"],
+            strict=True,
+        )
+    }
+    charges = dict(
+        zip(
+            block["_chem_comp_atom.atom_id"],
+            block.get("_chem_comp_atom.charge", ["0"] * len(elements)),
+            strict=True,
+        )
+    )
     upper: dict[str, list[str]] = {}
     for n in names:
         upper.setdefault(n.upper(), []).append(n)
@@ -185,5 +349,8 @@ def ligand_atoms(code: str, observed: dict[str, np.ndarray], block: dict[str, li
         xyz[i], mask[i] = pos, 1
     z = [ATOMIC_NUMBER.get(elements[n], -1) for n in names]
     aatype = np.array([ELEMENT_TOKEN.get(v, 0) for v in z], np.int32)
-    charge = np.array([int(float(charges[n])) if charges[n] not in ("?", ".") else 0 for n in names], np.int32)
+    charge = np.array(
+        [int(float(charges[n])) if charges[n] not in ("?", ".") else 0 for n in names],
+        np.int32,
+    )
     return LigandAtoms(names, xyz, mask, charge, hybridizations(block, names), aatype)

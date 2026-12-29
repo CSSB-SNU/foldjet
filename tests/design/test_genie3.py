@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import math
 import os
 import pickle
-import sys
 
 import pytest
 import torch
 
 genie3 = pytest.importorskip("foldjet.design.genie3")
-from foldjet.design.genie3 import checkpoint, model as gm, sampler as gs  # noqa: E402
+from foldjet.design.genie3 import checkpoint
+from foldjet.design.genie3 import model as gm
+from foldjet.design.genie3 import sampler as gs
 
 
 class _Evil:
@@ -22,7 +22,14 @@ class _Evil:
 def test_checkpoint_reader_does_not_execute_pickled_code(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     w = torch.arange(6.0).reshape(2, 3)
-    torch.save({"state_dict": {"model._orig_mod.pair_feature_net.linear_zi.weight": w}, "evil": _Evil()}, tmp_path / "step=7.ckpt", pickle_protocol=pickle.HIGHEST_PROTOCOL)
+    torch.save(
+        {
+            "state_dict": {"model._orig_mod.pair_feature_net.linear_zi.weight": w},
+            "evil": _Evil(),
+        },
+        tmp_path / "step=7.ckpt",
+        pickle_protocol=pickle.HIGHEST_PROTOCOL,
+    )
     ckpt, config = checkpoint.find_checkpoint(tmp_path)
     assert ckpt.name == "step=7.ckpt"
     assert config is None
@@ -31,7 +38,9 @@ def test_checkpoint_reader_does_not_execute_pickled_code(tmp_path, monkeypatch):
     assert list(state) == ["pair_feature_net.linear_zi.weight"]
     torch.testing.assert_close(state["pair_feature_net.linear_zi.weight"], w)
     assert checkpoint.variant_of(state) == "v1"
-    assert checkpoint.variant_of({"pair_feature_net.linear_s_p_i.weight": w}) == "legacy"
+    assert (
+        checkpoint.variant_of({"pair_feature_net.linear_s_p_i.weight": w}) == "legacy"
+    )
 
 
 def test_find_checkpoint_takes_the_highest_step(tmp_path):
@@ -42,7 +51,9 @@ def test_find_checkpoint_takes_the_highest_step(tmp_path):
 
 def _random_rotations(n: int) -> torch.Tensor:
     g = torch.Generator().manual_seed(0)
-    q = torch.nn.functional.normalize(torch.randn(n, 4, generator=g, dtype=torch.float64), dim=-1)
+    q = torch.nn.functional.normalize(
+        torch.randn(n, 4, generator=g, dtype=torch.float64), dim=-1
+    )
     return gm.quat_to_rot(q)
 
 
@@ -60,8 +71,14 @@ def test_pair_quaternion_modes_agree_up_to_sign(legacy):
     ref = gm.pair_quaternion(r, legacy=legacy, sign="eigh")
     assert bool((canon[..., 0] >= 0).all())
     # the same rotation: the quadratic form does not see the overall sign
-    torch.testing.assert_close(gm.quat_to_rot(canon), gm.quat_to_rot(ref), atol=1e-9, rtol=0)
-    assert bool(((canon - ref).abs().amax(-1) < 1e-9).logical_or((canon + ref).abs().amax(-1) < 1e-9).all())
+    torch.testing.assert_close(
+        gm.quat_to_rot(canon), gm.quat_to_rot(ref), atol=1e-9, rtol=0
+    )
+    assert bool(
+        ((canon - ref).abs().amax(-1) < 1e-9)
+        .logical_or((canon + ref).abs().amax(-1) < 1e-9)
+        .all()
+    )
 
 
 def test_distance_bins_is_the_nearest_bin_centre():
@@ -81,9 +98,17 @@ def test_cosine_schedule_and_ddim_tables():
     cfg = gs.DDIMConfig()
     assert (cfg.step_size, cfg.steps) == (10, 100)
     t = gs.make_tables(cfg, "cpu")
-    assert t.timestep_index[0] == 991 and t.timestep_index[-1] == 1 and t.timestep_index.shape == (100,)
+    assert (
+        t.timestep_index[0] == 991
+        and t.timestep_index[-1] == 1
+        and t.timestep_index.shape == (100,)
+    )
     # the last step returns x0: no direction, no noise, a unit next-alpha
-    assert float(t.direction[-1]) == 0 and float(t.noise[-1]) == 0 and float(t.next_sqrt_abar[-1]) == 1
+    assert (
+        float(t.direction[-1]) == 0
+        and float(t.noise[-1]) == 0
+        and float(t.next_sqrt_abar[-1]) == 1
+    )
     assert bool((t.noise[:-1] > 0).all())
     assert bool((t.direction[:-1] > 0).all())
     # eta = 0 is deterministic DDIM
@@ -98,7 +123,9 @@ def test_unconditional_frame_indices_borrow_the_neighbour_at_the_ends():
     assert right.tolist() == [2, 2, 3, 4, 5, 5, 0, 0]
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="the engine's fused IPA is a CUDA kernel")
+@pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="the engine's fused IPA is a CUDA kernel"
+)
 @pytest.mark.parametrize("variant", ["v1", "legacy"])
 def test_padding_does_not_change_a_design(variant):
     from foldjet.utils import seed as seeding
@@ -140,7 +167,11 @@ def _random_denoiser(precision: str, dev: torch.device):
     from foldjet.utils import seed as seeding
 
     seeding.seed_all(0)
-    m = gm.Genie3Denoiser(gm.Genie3Config.named("v1"), dev, precision, "canonical").to(dev).eval()
+    m = (
+        gm.Genie3Denoiser(gm.Genie3Config.named("v1"), dev, precision, "canonical")
+        .to(dev)
+        .eval()
+    )
     g = torch.Generator(device=dev).manual_seed(5)
     with torch.no_grad():
         for p in m.parameters():
@@ -151,10 +182,13 @@ def _random_denoiser(precision: str, dev: torch.device):
 
 def test_precision_is_validated():
     with pytest.raises(ValueError, match="precision"):
-        gm._Engine("cpu", "fp8")  # noqa: SLF001
+        gm._Engine("cpu", "fp8")
 
 
-@pytest.mark.skipif(not _h100(), reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)")
+@pytest.mark.skipif(
+    not _h100(),
+    reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)",
+)
 def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
     """bf16 operands + fp32 stream: close to the fp32 reference statements; the fused stream add and the lean glue (no pair-mask multiply, one contiguous
     latent pair) change nothing on the valid tokens; a masked tail (the batched TriMul kernel needs L % 8 == 0: 10 global + 64 = 74 -> 80) neither."""
@@ -169,17 +203,28 @@ def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
     t = torch.tensor(300, device=dev)
     outs = {}
     with torch.no_grad():
-        outs["fp32"] = ref(gm.build_static(ref, [length, length], n, dev), x, t)[:, :length]
-        for name, fused, reference_glue in (("lean", True, False), ("glue", True, True), ("unfused", False, True)):
+        outs["fp32"] = ref(gm.build_static(ref, [length, length], n, dev), x, t)[
+            :, :length
+        ]
+        for name, fused, reference_glue in (
+            ("lean", True, False),
+            ("glue", True, True),
+            ("unfused", False, True),
+        ):
             fast.engine.fused_stream, fast.engine.reference_glue = fused, reference_glue
-            outs[name] = fast(gm.build_static(fast, [length, length], n, dev), x, t)[:, :length]
+            outs[name] = fast(gm.build_static(fast, [length, length], n, dev), x, t)[
+                :, :length
+            ]
     assert torch.equal(outs["lean"], outs["glue"])
     assert torch.equal(outs["lean"], outs["unfused"])
     scale = outs["fp32"].square().mean().sqrt()
     assert (outs["lean"] - outs["fp32"]).square().mean().sqrt() < 0.03 * scale
 
 
-@pytest.mark.skipif(not _h100(), reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)")
+@pytest.mark.skipif(
+    not _h100(),
+    reason="the engine's AlphaFold 2 TriMul / transition kernels are H100 (sm_90a)",
+)
 def test_tight_extent_matches_bucket_extent_and_fp32():
     """The tight extent (``n_global + n`` a multiple of 8, no tail; L = 100 in the 128 bucket runs at 102 tokens, 112 pair rows instead of 144; L = 103 at 110 tokens, 120 rows, not 128) gives the valid
     tokens of the bucket extent to bf16 rounding, and is as close to the fp32 model as the bucket extent is."""
@@ -202,9 +247,17 @@ def test_tight_extent_matches_bucket_extent_and_fp32():
     x[:, length:] = 0
     t = torch.tensor(300, device=dev)
     with torch.no_grad():
-        o_ref = ref(gm.build_static(ref, [length, length], bucket, dev), x, t)[:, :length]
-        o_bucket = fast(gm.build_static(fast, [length, length], bucket, dev), x, t)[:, :length]
-        o_tight = fast(gm.build_static(fast, [length, length], tight, dev), x[:, :tight].contiguous(), t)[:, :length]
+        o_ref = ref(gm.build_static(ref, [length, length], bucket, dev), x, t)[
+            :, :length
+        ]
+        o_bucket = fast(gm.build_static(fast, [length, length], bucket, dev), x, t)[
+            :, :length
+        ]
+        o_tight = fast(
+            gm.build_static(fast, [length, length], tight, dev),
+            x[:, :tight].contiguous(),
+            t,
+        )[:, :length]
     scale = o_ref.square().mean().sqrt()
     assert (o_tight - o_bucket).square().mean().sqrt() < 0.01 * scale
     assert (o_tight - o_ref).square().mean().sqrt() < 0.03 * scale

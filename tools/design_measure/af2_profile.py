@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """Audit profile of the AF2 design step (BindCraft / BindCraft2): run the real CLI, then
 at the first
 ``Hallucination.capture``:
@@ -586,6 +585,7 @@ def capture(self, stage, values, **kw):
             grad_vec(self, stage, values, models)
         sync()
         import traceback
+
         from torch.utils._python_dispatch import TorchDispatchMode
 
         tally = collections.Counter()
@@ -597,31 +597,66 @@ def capture(self, stage, values, **kw):
                 out = func(*args, **kwargs)
                 n = str(func)
                 if os.environ.get("AF2_COPY") == "gemm":
-                    if n.startswith(("aten.mm.", "aten.addmm.", "aten.bmm.", "aten.baddbmm.")):
+                    if n.startswith(
+                        ("aten.mm.", "aten.addmm.", "aten.bmm.", "aten.baddbmm.")
+                    ):
                         ts = [a for a in args if isinstance(a, torch.Tensor)]
                         if ts and all(t.dtype == torch.float32 for t in ts):
                             a, b = (ts[-2], ts[-1]) if len(ts) >= 2 else (ts[0], ts[0])
-                            fl = 2 * a.numel() * (b.shape[-1] if b.dim() > 1 else 1) * (a.shape[0] if a.dim() == 3 else 1) // (a.shape[0] if a.dim() == 3 else 1)
+                            fl = (
+                                2
+                                * a.numel()
+                                * (b.shape[-1] if b.dim() > 1 else 1)
+                                * (a.shape[0] if a.dim() == 3 else 1)
+                                // (a.shape[0] if a.dim() == 3 else 1)
+                            )
                             fr = [
                                 f"{f.filename.split('/src/')[-1].split('site-packages/')[-1]}:{f.lineno}"
                                 for f in traceback.extract_stack(limit=12)
-                                if "foldjet" in f.filename and "af2_profile" not in f.filename
+                                if "foldjet" in f.filename
+                                and "af2_profile" not in f.filename
                             ][-2:]
-                            key = (n.split(".")[1], tuple(a.shape), tuple(b.shape), " < ".join(reversed(fr)) or "autograd/backward")
+                            key = (
+                                n.split(".")[1],
+                                tuple(a.shape),
+                                tuple(b.shape),
+                                " < ".join(reversed(fr)) or "autograd/backward",
+                            )
                             tally[key] += fl / 1e9
                             cnt[key] += 1
                     return out
-                if n.startswith(("aten.copy_", "aten._to_copy", "aten.clone", "aten.contiguous")):
-                    src = args[1] if n.startswith("aten.copy_") and len(args) > 1 else args[0]
+                if n.startswith(
+                    ("aten.copy_", "aten._to_copy", "aten.clone", "aten.contiguous")
+                ):
+                    src = (
+                        args[1]
+                        if n.startswith("aten.copy_") and len(args) > 1
+                        else args[0]
+                    )
                     dst = out
                     if isinstance(src, torch.Tensor) and isinstance(dst, torch.Tensor):
                         fr = [
                             f"{f.filename.split('/src/')[-1].split('site-packages/')[-1]}:{f.lineno}"
                             for f in traceback.extract_stack(limit=12)
-                            if "foldjet" in f.filename and "af2_profile" not in f.filename
+                            if "foldjet" in f.filename
+                            and "af2_profile" not in f.filename
                         ][-3:]
-                        key = (n.split(".")[1], tuple(dst.shape), str(src.dtype).replace("torch.", ""), str(dst.dtype).replace("torch.", ""), " < ".join(reversed(fr)) or "autograd/backward")
-                        tally[key] += max(2.5e-6, dst.numel() * (src.element_size() + dst.element_size()) / 2.5e12) * 1e6
+                        key = (
+                            n.split(".")[1],
+                            tuple(dst.shape),
+                            str(src.dtype).replace("torch.", ""),
+                            str(dst.dtype).replace("torch.", ""),
+                            " < ".join(reversed(fr)) or "autograd/backward",
+                        )
+                        tally[key] += (
+                            max(
+                                2.5e-6,
+                                dst.numel()
+                                * (src.element_size() + dst.element_size())
+                                / 2.5e12,
+                            )
+                            * 1e6
+                        )
                         cnt[key] += 1
                 return out
 
@@ -629,7 +664,9 @@ def capture(self, stage, values, **kw):
             grad_vec(self, stage, values, models)
         sync()
         tot = sum(tally.values())
-        print(f"COPY(gemm: GFLOP) est total {tot / 1e3:.2f} ms (max(2.5us, bytes/2.5TB/s)), {sum(cnt.values())} calls")
+        print(
+            f"COPY(gemm: GFLOP) est total {tot / 1e3:.2f} ms (max(2.5us, bytes/2.5TB/s)), {sum(cnt.values())} calls"
+        )
         for key, b in tally.most_common(45):
             print(f"COPY {100 * b / tot:5.1f}% {b / 1e3:7.3f} ms n={cnt[key]:4d} {key}")
         sys.stdout.flush()
@@ -686,7 +723,12 @@ elif (
         AF2_REPS reps (default 9), the first two dropped.
         """
         conn = importlib.import_module("foldjet.design.af2.connect")
-        every = {"OFF": (False, False), "COL": (True, False), "TR": (False, True), "BOTH": (True, True)}
+        every = {
+            "OFF": (False, False),
+            "COL": (True, False),
+            "TR": (False, True),
+            "BOTH": (True, True),
+        }
         arms = {a: every[a] for a in os.environ.get("AF2_ARMS", "OFF:BOTH").split(":")}
         key = (tuple(self.params.shape), bool(self.dropout))
         graphs = {}
@@ -703,7 +745,10 @@ elif (
                 for _ in range(5):
                     self.gradient_step(stage, values)
                 torch.cuda.synchronize()
-                a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                a, b = (
+                    torch.cuda.Event(enable_timing=True),
+                    torch.cuda.Event(enable_timing=True),
+                )
                 a.record()
                 for _ in range(20):
                     self.gradient_step(stage, values)
@@ -714,7 +759,10 @@ elif (
         for name, runs in res.items():
             t = sorted(runs[2:])
             med[name] = t[len(t) // 2]
-            print(f"INPROC {name} median {med[name]:.2f} ms/step spread {t[0]:.2f}-{t[-1]:.2f} all {[round(x, 2) for x in runs]}", flush=True)
+            print(
+                f"INPROC {name} median {med[name]:.2f} ms/step spread {t[0]:.2f}-{t[-1]:.2f} all {[round(x, 2) for x in runs]}",
+                flush=True,
+            )
         for name in names[1:]:
             print(f"INPROC ratio OFF/{name} {med['OFF'] / med[name]:.4f}", flush=True)
         os._exit(0)

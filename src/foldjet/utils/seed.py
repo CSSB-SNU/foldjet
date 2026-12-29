@@ -64,8 +64,8 @@ class RNGState:
     @classmethod
     def capture(cls) -> RNGState:
         """Read random streams without advancing them."""
-        import numpy as np  # noqa: PLC0415
-        import torch  # noqa: PLC0415
+        import numpy as np
+        import torch
 
         return cls(
             random.getstate(),
@@ -76,8 +76,8 @@ class RNGState:
 
     def restore(self) -> None:
         """Restore the captured streams after setup or repeated measurement."""
-        import numpy as np  # noqa: PLC0415
-        import torch  # noqa: PLC0415
+        import numpy as np
+        import torch
 
         random.setstate(self.python)
         np.random.set_state(self.numpy)
@@ -93,10 +93,10 @@ def seed_all(seed: int) -> None:
     captured CUDA graph reads on replay: seeding AFTER a capture restarts the graph's
     random stream.
     """
-    import numpy as np  # noqa: PLC0415
-    import torch  # noqa: PLC0415
+    import numpy as np
+    import torch
 
-    from foldjet.data.inputs.validation import validate_inference_seed  # noqa: PLC0415
+    from foldjet.data.inputs.validation import validate_inference_seed
 
     seed = validate_inference_seed(seed)
     random.seed(seed)
@@ -105,12 +105,12 @@ def seed_all(seed: int) -> None:
 
 
 @contextmanager
-def _deterministic_mode(enabled: bool) -> Iterator[None]:  # noqa: FBT001
-    """torch's deterministic algorithms (warn only) and the cuBLAS workspace, restored after."""
+def _deterministic_mode(enabled: bool) -> Iterator[None]:
+    """Torch's deterministic algorithms (warn only) and the cuBLAS workspace, restored after."""
     if not enabled:
         yield
         return
-    import torch  # noqa: PLC0415
+    import torch
 
     before = torch.are_deterministic_algorithms_enabled()
     warn_before = torch.is_deterministic_algorithms_warn_only_enabled()
@@ -132,10 +132,14 @@ def cpu_seed_context(seed: int) -> Iterator[None]:
     For a data-loader worker (a forked process whose CUDA state must not be touched):
     :func:`seed_context` reads and writes every CUDA stream as well.
     """
-    import numpy as np  # noqa: PLC0415
-    import torch  # noqa: PLC0415
+    import numpy as np
+    import torch
 
-    saved = (random.getstate(), np.random.get_state(), torch.default_generator.get_state())
+    saved = (
+        random.getstate(),
+        np.random.get_state(),
+        torch.default_generator.get_state(),
+    )
     random.seed(seed)
     np.random.seed(seed % (1 << 32))
     torch.default_generator.manual_seed(seed % (1 << 63))
@@ -182,9 +186,9 @@ def conformer_seed(seed: int | None = None) -> int:
     Explicit 32-bit input seeds are folded into RDKit's signed 31-bit range.
     Without an explicit seed, draw once in the parent thread, before workers run.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
-    from foldjet.data.inputs.validation import validate_inference_seed  # noqa: PLC0415
+    from foldjet.data.inputs.validation import validate_inference_seed
 
     if seed is None:
         return int(np.random.randint(0, 2**31))
@@ -193,7 +197,7 @@ def conformer_seed(seed: int | None = None) -> int:
 
 def seed_everything(seed: int, *, deterministic: bool) -> None:
     """Seed everything."""
-    import torch  # noqa: PLC0415
+    import torch
 
     seed_all(seed)
     # These are process-wide switches. Set both branches explicitly so a
@@ -265,10 +269,18 @@ def sample_generator(
     (ESM3: ``("esm3", track)``); ``None``: the sample's own seed. A CUDA generator draws on
     the card with no host read, one launch per draw.
     """
-    import torch  # noqa: PLC0415
+    import torch
 
-    keys = () if stream is None else ((stream,) if isinstance(stream, str) else tuple(stream))
-    child = sample_seed(seed, index) if not keys else derive(seed, "sample", int(index), *keys)
+    keys = (
+        ()
+        if stream is None
+        else ((stream,) if isinstance(stream, str) else tuple(stream))
+    )
+    child = (
+        sample_seed(seed, index)
+        if not keys
+        else derive(seed, "sample", int(index), *keys)
+    )
     return torch.Generator(device=device).manual_seed(child)
 
 
@@ -287,7 +299,7 @@ def sample_noise(
     a run of ``N_sample = 1`` and one of ``N_sample = 16`` hold the same first row.
     Drawn on the CPU and moved, so a row is also the same on every device.
     """
-    import torch  # noqa: PLC0415
+    import torch
 
     rows = []
     for index in indices:
@@ -314,7 +326,7 @@ def sample_gumbel(
     the generator's moving Philox offset, and a sample's draws do not depend on the batch
     it was decoded in. Rows are drawn on the CPU from ``derive(seed, "sample", index, stream)``.
     """
-    import torch  # noqa: PLC0415
+    import torch
 
     rows = []
     for index in indices:
@@ -326,32 +338,32 @@ def sample_gumbel(
     return torch.stack(rows).to(device=device, dtype=torch.float32)
 
 
-def numpy_rng(seed: int, *keys: object) -> Any:  # noqa: ANN401
+def numpy_rng(seed: int, *keys: object) -> Any:
     """A private ``numpy.random.Generator`` for ``derive(seed, *keys)`` (data loaders)."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.random.default_rng(derive(seed, *keys))
 
 
-def default_rng(seed: int) -> Any:  # noqa: ANN401
+def default_rng(seed: int) -> Any:
     """A ``numpy.random.Generator`` of ``seed`` ITSELF, not of a child of it.
 
     For a draw whose value has to stay a release's own (AlphaProtein Novo resamples a design's linker lengths from
     ``default_rng(the manifest's seed of that design)``, which is what its featuriser parity is measured against).
     Everything that is free to choose its own stream uses :func:`numpy_rng` instead.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.random.default_rng(seed)
 
 
-def legacy_random_state(seed: int | None) -> Any:  # noqa: ANN401
+def legacy_random_state(seed: int | None) -> Any:
     """A private ``numpy.random.RandomState(seed)`` (the Mersenne-Twister stream a release's
     ``np.random.seed`` produces, without moving NumPy's global one); ``None``: the global one.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
-    return np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand  # noqa: SLF001
+    return np.random.RandomState(seed) if seed is not None else np.random.mtrand._rand
 
 
 _RNG_SCOPE = threading.local()
@@ -365,7 +377,7 @@ def rng_scope(*keys: object) -> Iterator[None]:
     instead of its ordinal in the process, so what an item (a dataset index) draws does not depend
     on how many calls other items, or the size of the run, made before it. Per thread.
     """
-    import itertools  # noqa: PLC0415
+    import itertools
 
     previous = getattr(_RNG_SCOPE, "state", None)
     _RNG_SCOPE.state = (keys, itertools.count())
@@ -385,20 +397,22 @@ def seeded_default_rng(seed: int) -> Iterator[None]:
     "default_rng", k))`` for ``k`` the call's ordinal in the process. A call that passes
     its own seed is untouched. NumPy is restored on exit.
     """
-    import itertools  # noqa: PLC0415
-    import threading  # noqa: PLC0415
+    import itertools
+    import threading
 
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     original = np.random.default_rng
     counter = itertools.count()
     lock = threading.Lock()
 
-    def default_rng(seed_arg: Any = None) -> np.random.Generator:  # noqa: ANN401
+    def default_rng(seed_arg: Any = None) -> np.random.Generator:
         if seed_arg is not None:
             return original(seed_arg)
         scope = getattr(_RNG_SCOPE, "state", None)
-        if scope is not None:  # inside rng_scope: a function of the scope key and the call within it
+        if (
+            scope is not None
+        ):  # inside rng_scope: a function of the scope key and the call within it
             keys, calls = scope
             ordinal = next(calls)
             return original(derive(seed, "default_rng", *keys, ordinal))
@@ -420,28 +434,28 @@ def seeded_default_rng(seed: int) -> Iterator[None]:
 
 def make_generator(seed: int, device: str | torch.device = "cpu") -> torch.Generator:
     """A private ``torch.Generator`` seeded with ``seed`` as given (no derivation)."""
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.Generator(device=device).manual_seed(int(seed))
 
 
-def numpy_generator(seed: int) -> Any:  # noqa: ANN401
+def numpy_generator(seed: int) -> Any:
     """A private ``numpy.random.Generator`` seeded with ``seed`` as given."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.random.default_rng(int(seed))
 
 
 def seed_cuda(seed: int) -> None:
     """Seed the current CUDA device's default generator (the stream a bare ``torch.randn(device="cuda")`` draws from)."""
-    import torch  # noqa: PLC0415
+    import torch
 
-    torch.cuda.manual_seed(seed)  # noqa: S311
+    torch.cuda.manual_seed(seed)
 
 
 def cuda_rng_state(device: int | str | torch.device | None = None) -> torch.Tensor:
     """One CUDA device's generator state (seed and Philox offset), read without advancing it."""
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.cuda.get_rng_state(device if device is not None else "cuda")
 
@@ -450,26 +464,29 @@ def restore_cuda_rng_state(
     state: torch.Tensor, device: int | str | torch.device | None = None
 ) -> None:
     """Put back a state from :func:`cuda_rng_state` (a warm-up's draws are not the caller's)."""
-    import torch  # noqa: PLC0415
+    import torch
 
     torch.cuda.set_rng_state(state, device if device is not None else "cuda")
 
 
 def cuda_rng_offset(device: int | str | torch.device | None = None) -> int:
     """The Philox offset of one CUDA device's default generator (how far its stream has been drawn), read without advancing it."""
-    import torch  # noqa: PLC0415
+    import torch
 
     state = cuda_rng_state(device)
     return int(state.view(torch.int64)[1])
 
 
-def advance_cuda_offset(increment: int, device: int | str | torch.device | None = None) -> None:
+def advance_cuda_offset(
+    increment: int, device: int | str | torch.device | None = None
+) -> None:
     """Move one CUDA device's default generator ``increment`` further along its stream (the seed is kept): the state it would be in
-    after draws of that size, without making them. Captured graphs registered with the generator read the new offset at their next replay."""
-    import torch  # noqa: PLC0415
+    after draws of that size, without making them. Captured graphs registered with the generator read the new offset at their next replay.
+    """
+    import torch
 
     state = cuda_rng_state(device).clone()
-    if state.numel() != 16:  # noqa: PLR2004 - seed (8 bytes) and offset (8 bytes)
+    if state.numel() != 16:
         msg = f"unexpected CUDA generator state of {state.numel()} bytes"
         raise RuntimeError(msg)
     state.view(torch.int64)[1] += int(increment)
@@ -478,41 +495,41 @@ def advance_cuda_offset(increment: int, device: int | str | torch.device | None 
 
 def fork_torch_rng(devices: Sequence[int] = ()) -> Any:
     """``torch.random.fork_rng(devices=...)``: the block's torch draws (CPU and the listed CUDA devices) are undone on exit."""
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.random.fork_rng(devices=list(devices))
 
 
 def numpy_global_state() -> Any:
     """NumPy's global generator state, read without advancing it (pair of :func:`restore_numpy_global_state`)."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.random.get_state()
 
 
 def restore_numpy_global_state(state: Any) -> None:
     """Put back a state from :func:`numpy_global_state`."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     np.random.set_state(state)
 
 
 def torch_cpu_state() -> torch.Tensor:
     """Torch's CPU generator state, read without advancing it."""
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.get_rng_state()
 
 
 def torch_cpu_state_unchanged(state: torch.Tensor) -> bool:
     """Whether torch's CPU generator is still at ``state`` (from :func:`torch_cpu_state`)."""
-    import torch  # noqa: PLC0415
+    import torch
 
     return bool(torch.equal(state, torch.get_rng_state()))
 
 
 def entropy_numpy_rng() -> Any:
     """Return a private ``numpy.random.Generator`` seeded from OS entropy (for a caller that deliberately has no seed)."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.random.default_rng()

@@ -85,8 +85,14 @@ class Structure:
 
 def is_trace(structure: Structure) -> bool:
     """Whether the structure is a Calpha trace: no residue holds an N, C or O (a Calpha-only model's input, e.g. Genie 3's designs)."""
-    backbone = structure.backbone  # a card-resident structure (the generators' own hand-off) is never a trace
-    return backbone is not None and bool(len(backbone)) and not np.asarray(backbone)[:, [0, 2, 3]].any()
+    backbone = (
+        structure.backbone
+    )  # a card-resident structure (the generators' own hand-off) is never a trace
+    return (
+        backbone is not None
+        and bool(len(backbone))
+        and not np.asarray(backbone)[:, [0, 2, 3]].any()
+    )
 
 
 def bucketed(structure: Structure, multiple: int = BUCKET) -> Structure:
@@ -137,7 +143,7 @@ def read_atoms(path: str | Path) -> AtomTable:
     and numbering: the values ``biotite``'s ``get_structure(model=1)`` gave, read by the
     native parser (no biotite).
     """
-    from foldjet.structure import read_structure_file  # noqa: PLC0415
+    from foldjet.structure import read_structure_file
 
     return read_structure_file(path)
 
@@ -278,7 +284,9 @@ def structure_from_atoms(
     keep = types > 1  # no hydrogen, no unknown element
     return Structure(
         backbone=backbone,
-        residue_mask=present[:, 1] if not present[:, [0, 2, 3]].any() else present.all(1),  # a file with Calphas only: the Calpha is the residue
+        residue_mask=present[:, 1]
+        if not present[:, [0, 2, 3]].any()
+        else present.all(1),  # a file with Calphas only: the Calpha is the residue
         residue_index=residue_index,
         chain_index=chain_index.astype(np.int64),
         chain_id=chain_id,
@@ -303,9 +311,13 @@ def ligand_neighbours(structure: Structure, count: int) -> np.ndarray:
     n, ca, c = (host_backbone(structure)[:, i] for i in range(3))
     b, d = ca - n, c - ca
     cb = -0.58273431 * np.cross(b, d) + 0.56802827 * b - 0.54067466 * d + ca
-    distance = ((cb[:, None, :] - structure.ligand_coordinates[None]) ** 2).sum(-1)  # [L, A]
+    distance = ((cb[:, None, :] - structure.ligand_coordinates[None]) ** 2).sum(
+        -1
+    )  # [L, A]
     nearest = np.argsort(distance, axis=1, kind="stable")[:, :taken]
-    nearest = np.where(structure.residue_mask[:, None].astype(bool), nearest, np.arange(taken)[None])
+    nearest = np.where(
+        structure.residue_mask[:, None].astype(bool), nearest, np.arange(taken)[None]
+    )
     return nearest.astype(np.int16)
 
 
@@ -324,7 +336,9 @@ def nearest_ligand_atoms(
     mask = np.zeros((length, count), np.float32)
     if len(structure.ligand_types) == 0:
         return coordinates, types, mask
-    nearest = (ligand_neighbours(structure, count) if neighbours is None else neighbours).astype(np.intp)
+    nearest = (
+        ligand_neighbours(structure, count) if neighbours is None else neighbours
+    ).astype(np.intp)
     taken = nearest.shape[1]
     mask[:, :taken] = structure.residue_mask[:, None].astype(np.float32)
     coordinates[:, :taken] = structure.ligand_coordinates[nearest]
@@ -341,7 +355,7 @@ def host_backbone(structure: Structure) -> np.ndarray:
 
 def _pad_device(coordinates: Any, rows: int) -> Any:
     """Pad ``coordinates`` with ``rows`` zero rows (the device twin of ``bucketed``)."""
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.cat(
         [coordinates, coordinates.new_zeros((rows, *coordinates.shape[1:]))]

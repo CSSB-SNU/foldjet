@@ -68,7 +68,10 @@ def sample_streams(
     seed: int, indices: Iterable[int], device: torch.device | str, stream: object
 ) -> list[torch.Generator]:
     """One generator per sample: sample ``i`` is a function of ``(seed, i, stream)`` only, never of its batch."""
-    return [seeding.sample_generator(seed, index, device, stream=stream) for index in indices]
+    return [
+        seeding.sample_generator(seed, index, device, stream=stream)
+        for index in indices
+    ]
 
 
 # --------------------------------------------------------------------------------------------------------- step graph
@@ -86,7 +89,13 @@ class StepGraph:
     """
 
     def __init__(
-        self, body: Callable[[], Any], *, device: torch.device, graph: bool = True, model: str = "", static: str | None = None
+        self,
+        body: Callable[[], Any],
+        *,
+        device: torch.device,
+        graph: bool = True,
+        model: str = "",
+        static: str | None = None,
     ) -> None:
         self.body = body
         self.model, self.static = model, static
@@ -99,14 +108,18 @@ class StepGraph:
 
     def prepare(self) -> None:
         """Warm the step up eagerly (cuBLAS handles, lazy kernels) and capture it; the caller restores its buffers after."""
-        from foldjet.design.graphs import capture_step  # noqa: PLC0415 -- the models.execution import waits for the first capture
+        from foldjet.design.graphs import (
+            capture_step,
+        )
 
         with torch.no_grad():
-            self.graph, _ = capture_step(self.body, static=self.static, model=self.model)
+            self.graph, _ = capture_step(
+                self.body, static=self.static, model=self.model
+            )
 
     def refresh(self) -> int:
         """After the buffers the step reads (its conditioning / pair inputs) were refilled in place for a new batch: re-make the engine tables hoisted from them."""
-        from foldjet.design.graphs import refresh_static  # noqa: PLC0415
+        from foldjet.design.graphs import refresh_static
 
         return 0 if self.graph is None else refresh_static(self.graph)
 
@@ -166,13 +179,18 @@ def plan_designs(
     return plan
 
 
-def group_by_bucket(plan: Sequence[tuple[int, int, int]], *, across_lengths: bool = False) -> dict[tuple[int, int], list[int]]:
+def group_by_bucket(
+    plan: Sequence[tuple[int, int, int]], *, across_lengths: bool = False
+) -> dict[tuple[int, int], list[int]]:
     """``{(bucket_len, binder_len): [design_idx, ...]}`` in plan order, for a backend that samples a group as one batch.
 
-    ``across_lengths``: a backend that pads its designs to the bucket and masks them (Genie 3) batches every design of a bucket together; the key is ``(bucket_len, 0)``."""
+    ``across_lengths``: a backend that pads its designs to the bucket and masks them (Genie 3) batches every design of a bucket together; the key is ``(bucket_len, 0)``.
+    """
     groups: dict[tuple[int, int], list[int]] = {}
     for bucket_len, design_idx, binder_len in plan:
-        groups.setdefault((bucket_len, 0 if across_lengths else binder_len), []).append(design_idx)
+        groups.setdefault((bucket_len, 0 if across_lengths else binder_len), []).append(
+            design_idx
+        )
     return groups
 
 
@@ -182,38 +200,52 @@ def group_by_bucket(plan: Sequence[tuple[int, int, int]], *, across_lengths: boo
 _BACKBONE = tuple((slot, ATOM37[slot], ATOM37[slot][0]) for slot in ATOM37_BACKBONE)
 
 
-def write_design_cif(design: Any, path: Path) -> Path:  # noqa: ANN401 - a ``GeneratedDesign``
+def write_design_cif(design: Any, path: Path) -> Path:
     """Write the design as mmCIF through FoldJet's own writer (:func:`foldjet.structure.write_cif`): the backbone atoms N, CA, C, O of every residue
     (those its ``atom37_mask`` holds) when the design carries atom37 coordinates, else its C-alpha trace.
 
     The backbone is what ``foldjet design sample`` reads back, so a design handed to the sequence stage in process (``structure_from_design``) and the
-    file it writes give the stage the same input."""
-    from foldjet.structure import build_atom_table, write_cif  # noqa: PLC0415
+    file it writes give the stage the same input.
+    """
+    from foldjet.structure import build_atom_table, write_cif
 
     path.parent.mkdir(parents=True, exist_ok=True)
     full = design.coords_atom37 is not None and design.atom37_mask is not None
     n_res = design.coords_atom37.shape[0] if full else design.coords_ca.shape[0]
     seq = design.sequence if len(design.sequence) == n_res else ("G" * n_res)
-    chains = np.asarray(design.chain_ids if design.chain_ids and len(design.chain_ids) == n_res else ["A"] * n_res)
+    chains = np.asarray(
+        design.chain_ids
+        if design.chain_ids and len(design.chain_ids) == n_res
+        else ["A"] * n_res
+    )
     res_ids = np.asarray(
         design.residue_indices
         if design.residue_indices is not None and len(design.residue_indices) == n_res
         else np.arange(1, n_res + 1, dtype=np.int32),
         np.int32,
     )
-    bfactors = np.asarray(design.plddt if design.plddt is not None and len(design.plddt) == n_res else np.full(n_res, 100.0, dtype=np.float32), np.float64)
+    bfactors = np.asarray(
+        design.plddt
+        if design.plddt is not None and len(design.plddt) == n_res
+        else np.full(n_res, 100.0, dtype=np.float32),
+        np.float64,
+    )
     names = np.array([ONE_TO_THREE.get(letter, "GLY") for letter in seq])
     if full:
         slots = [slot for slot, _, _ in _BACKBONE]
         held = np.asarray(design.atom37_mask, bool)[:, slots]  # [L, 4]
         residue = np.nonzero(held)[0]  # row-major: residue by residue, N, CA, C, O
         table = build_atom_table(
-            coord=np.asarray(design.coords_atom37, np.float32)[:, slots][held].reshape(-1, 3),
+            coord=np.asarray(design.coords_atom37, np.float32)[:, slots][held].reshape(
+                -1, 3
+            ),
             chain_id=chains[residue],
             res_id=res_ids[residue],
             res_name=names[residue],
             atom_name=np.array([name for _, name, _ in _BACKBONE])[np.nonzero(held)[1]],
-            element=np.array([element for _, _, element in _BACKBONE])[np.nonzero(held)[1]],
+            element=np.array([element for _, _, element in _BACKBONE])[
+                np.nonzero(held)[1]
+            ],
             b_factor=bfactors[residue],
         )
     else:
@@ -236,9 +268,11 @@ class DesignWriter:
         self._write = write
         # imported here, before the card has work: left to the first writer thread the import (native libraries, ~0.2 s) holds the GIL while the next
         # batch is being prepared, and the card idles for as long
-        from foldjet.structure import build_atom_table, write_cif  # noqa: F401, PLC0415
+        from foldjet.structure import build_atom_table, write_cif  # noqa: F401
 
-        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="foldjet-cif")
+        self._pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="foldjet-cif"
+        )
         self._futures: list[concurrent.futures.Future[Path]] = []
 
     def __enter__(self) -> DesignWriter:
@@ -247,7 +281,7 @@ class DesignWriter:
     def __exit__(self, *exc: object) -> None:
         self._pool.shutdown(wait=True)
 
-    def submit(self, design: Any, path: Path) -> None:  # noqa: ANN401
+    def submit(self, design: Any, path: Path) -> None:
         self._futures.append(self._pool.submit(self._write, design, path))
 
     def paths(self) -> list[Path]:
@@ -277,8 +311,16 @@ def announce_backends(
     ``parts``: the engine parts that connected, ``{part: backend}`` or names that all connected to ``backend``. A ``triton`` backend (the RTX 5090's) says so in the ``Triton:`` field
     (``triton_detail``) instead of ``none``: a Triton kernel in a run is never silent.
     """
-    modules = dict(parts) if isinstance(parts, Mapping) else dict.fromkeys(parts, backend or "none")
-    triton = (triton_detail or "engine blocks of this card's measured backend") if "triton" in modules.values() else "none"
+    modules = (
+        dict(parts)
+        if isinstance(parts, Mapping)
+        else dict.fromkeys(parts, backend or "none")
+    )
+    triton = (
+        (triton_detail or "engine blocks of this card's measured backend")
+        if "triton" in modules.values()
+        else "none"
+    )
     line = report.backends_line(model, modules, detail=detail, triton=triton)
     if line not in _SAID:
         _SAID.add(line)

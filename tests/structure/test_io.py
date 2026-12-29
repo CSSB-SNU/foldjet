@@ -58,7 +58,11 @@ def test_atom_site_columns(tmp_path):
     assert t.atom_name.tolist() == ["N", "C1'", "O"]
     assert t.ins_code.tolist() == ["", "A", ""]
     assert t.hetero.tolist() == [False, False, True]
-    assert t.coord[1].tolist() == [4.0, 5.0, 6.0]  # the (2) standard uncertainty is dropped
+    assert t.coord[1].tolist() == [
+        4.0,
+        5.0,
+        6.0,
+    ]  # the (2) standard uncertainty is dropped
     assert np.isnan(t.b_factor[1]) or t.b_factor[1] == 0.0
     assert t.occupancy.tolist() == pytest.approx([1.0, 0.5, 1.0])
 

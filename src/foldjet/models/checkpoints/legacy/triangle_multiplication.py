@@ -21,9 +21,9 @@ class TriangleMultiplication(nn.Module):
     def __init__(
         self,
         c_pair: int = 128,
-        _outgoing: bool = True,  # noqa: FBT001, FBT002 - positional flag is public API
+        _outgoing: bool = True,
         hidden_dim: int | None = None,
-        divide_by_length: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        divide_by_length: bool = False,
     ) -> None:
         super().__init__()
         self.c_pair = c_pair

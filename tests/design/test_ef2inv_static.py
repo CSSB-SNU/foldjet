@@ -16,7 +16,10 @@ import torch
 
 pytest.importorskip("esm.models.esmfold2")
 
-from foldjet.design.hallucination.ef2inv_static import deterministic_scatter, mean_by_token  # noqa: E402
+from foldjet.design.hallucination.ef2inv_static import (
+    deterministic_scatter,
+    mean_by_token,
+)
 
 _ENV = ("EF2INV_WEIGHTS", "EF2INV_ESMC", "EF2INV_CCD", "EF2INV_TARGET")
 needs_release = pytest.mark.skipif(
@@ -27,13 +30,17 @@ BINDER = 40
 
 
 def test_scatter_mean_equals_upstream_and_restores_it():
-    layers = pytest.importorskip("esm.models.esmfold2.layers")  # the Biohub fork of esm; the stock package has no layers module
+    layers = pytest.importorskip(
+        "esm.models.esmfold2.layers"
+    )  # the Biohub fork of esm; the stock package has no layers module
 
     upstream = layers.scatter_atom_to_token
     generator = torch.Generator().manual_seed(0)
     atoms, tokens = 300, 40
     x = torch.randn(1, atoms, 16, generator=generator)
-    index = torch.sort(torch.randint(0, tokens, (1, atoms), generator=generator), 1).values
+    index = torch.sort(
+        torch.randint(0, tokens, (1, atoms), generator=generator), 1
+    ).values
     mask = torch.rand(1, atoms, generator=generator) > 0.1
     got = mean_by_token(x, index, tokens, mask)
     want = upstream(x, index, tokens, atom_mask=mask)
@@ -63,7 +70,11 @@ def setup():
 
 
 def _raw(target: str, binder: str):
-    from esm.models.esmfold2 import ProteinInput, StructurePredictionInput, prepare_esmfold2_input
+    from esm.models.esmfold2 import (
+        ProteinInput,
+        StructurePredictionInput,
+        prepare_esmfold2_input,
+    )
 
     request = StructurePredictionInput(
         sequences=[
@@ -88,11 +99,21 @@ def test_device_features_equal_upstream_featuriser(setup):
         built = complex_.atoms(index)
         n = int(raw["atom_attention_mask"].sum())
         assert int(built["n_valid"]) == n
-        for name in ("ref_pos", "ref_element", "ref_charge", "ref_atom_name_chars",
-                     "ref_space_uid", "atom_to_token"):
-            assert torch.equal(built[name][0][:n].cpu().to(raw[name].dtype), raw[name][:n]), name
+        for name in (
+            "ref_pos",
+            "ref_element",
+            "ref_charge",
+            "ref_atom_name_chars",
+            "ref_space_uid",
+            "atom_to_token",
+        ):
+            assert torch.equal(
+                built[name][0][:n].cpu().to(raw[name].dtype), raw[name][:n]
+            ), name
             assert not built[name][0][n:].any(), f"{name}: padding is not zero"
-        assert torch.equal(complex_.tab_vocab[index].cpu(), raw["input_ids"][complex_.target_len :])
+        assert torch.equal(
+            complex_.tab_vocab[index].cpu(), raw["input_ids"][complex_.target_len :]
+        )
 
 
 @needs_release
@@ -103,9 +124,16 @@ def test_step_and_gradient_repeat_exactly_and_capture_works(setup):
     net.config.lm_mask_pct = 0.0
     length = complex_.n_tokens
     generator = torch.Generator(device="cuda").manual_seed(0)
-    soft = torch.softmax(torch.randn(length, 20, device="cuda", generator=generator) * 3, -1)
-    weight = torch.randn(length, length, net.distogram_head.out_features,
-                         device="cuda", generator=generator)
+    soft = torch.softmax(
+        torch.randn(length, 20, device="cuda", generator=generator) * 3, -1
+    )
+    weight = torch.randn(
+        length,
+        length,
+        net.distogram_head.out_features,
+        device="cuda",
+        generator=generator,
+    )
 
     def run():
         s = soft.clone().requires_grad_(True)
@@ -118,7 +146,9 @@ def test_step_and_gradient_repeat_exactly_and_capture_works(setup):
     assert torch.equal(d1, d2)
     assert torch.equal(g1, g2)
     stage = setup.stages[0]
-    captured = setup.loop.capture(stage, stage.values(0), connect=setup.connect, warmup=1)
+    captured = setup.loop.capture(
+        stage, stage.values(0), connect=setup.connect, warmup=1
+    )
     try:
         setup.loop.restart(0)
         for i in range(3):

@@ -93,7 +93,7 @@ def _real(tensor: torch.Tensor) -> torch.Tensor:
 _PAIR_DIMS = 4
 
 
-def _step(forward, single, pair, mask, pair_mask):  # noqa: ANN202
+def _step(forward, single, pair, mask, pair_mask):
     """One hallucination step's shape: the stack, a scalar loss, and its backward.
 
     The loss is masked, as every loss BoltzDesign1 descends is: a masked row is the
@@ -109,7 +109,7 @@ def _step(forward, single, pair, mask, pair_mask):  # noqa: ANN202
     return out_single.detach(), out_pair.detach(), single.grad, pair.grad
 
 
-def _engine(module: torch.nn.Module, backend: str):  # noqa: ANN202
+def _engine(module: torch.nn.Module, backend: str):
     stack = boltzdesign.engine_pairformer(module, backend=backend)
     chosen = boltzdesign.backend_for_this_gpu() if backend == "auto" else backend
     return stack, boltzdesign._engine_forward(
@@ -172,7 +172,7 @@ def test_the_cuda_blocks_cost_no_more_than_upstreams_own_bf16():
     got = _inputs()
     theirs = _step(module.forward, *got)
 
-    def cast(*args):  # noqa: ANN002, ANN202
+    def cast(*args):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             return module.forward(*args)
 

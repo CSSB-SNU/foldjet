@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """A small mmCIF reader for the design featuriser: the ``atom_site`` table of one input file and the blocks of a chemical-components file.
 
 Own code (no gemmi, biotite, alphafold3): a tokenizer for the CIF subset these files use (``loop_`` tables and ``key value`` pairs, quoted strings, ``;`` text fields).
@@ -16,7 +15,7 @@ import numpy as np
 _TOKEN = re.compile(r"""'(?:[^']|'(?=\S))*'(?=\s|$)|"(?:[^"]|"(?=\S))*"(?=\s|$)|\S+""")
 
 
-def _open(path: Path):  # noqa: ANN202
+def _open(path: Path):
     return gzip.open(path, "rt") if path.suffix == ".gz" else path.open("rt")
 
 
@@ -91,7 +90,9 @@ def parse_block(lines: list[str]) -> dict[str, list[str]]:
     return data
 
 
-def read_blocks(path: str | Path, names: set[str] | None = None) -> dict[str, dict[str, list[str]]]:
+def read_blocks(
+    path: str | Path, names: set[str] | None = None
+) -> dict[str, dict[str, list[str]]]:
     """``{block name: table}`` of an mmCIF file; with ``names`` only those blocks (and the scan stops when all are found)."""
     path = Path(path)
     out: dict[str, dict[str, list[str]]] = {}
@@ -135,11 +136,13 @@ class AtomSite:
 
 def read_atom_site(path: str | Path) -> AtomSite:
     path = Path(path)
-    (block,) = read_blocks(path).values() if path.stat().st_size < 50_000_000 else (None,)
+    (block,) = (
+        read_blocks(path).values() if path.stat().st_size < 50_000_000 else (None,)
+    )
     if block is None:
         message = f"{path}: too large for the design featuriser's reader"
         raise ValueError(message)
-    g = lambda k, default=None: block.get("_atom_site." + k, default)  # noqa: E731
+    g = lambda k, default=None: block.get("_atom_site." + k, default)
     atom = g("label_atom_id") or g("auth_atom_id")
     if atom is None:
         message = f"{path}: no atom_site table"
@@ -168,11 +171,37 @@ def read_atom_site(path: str | Path) -> AtomSite:
 
     chain = col("label_asym_id", "auth_asym_id")
     seq_label = g("label_seq_id")
-    seq = to_int(np.asarray(seq_label, dtype=object)[idx]) if seq_label else np.zeros(len(idx), np.int64)
-    auth_chain = col("auth_asym_id", "label_asym_id") if g("auth_asym_id") or g("label_asym_id") else chain
+    seq = (
+        to_int(np.asarray(seq_label, dtype=object)[idx])
+        if seq_label
+        else np.zeros(len(idx), np.int64)
+    )
+    auth_chain = (
+        col("auth_asym_id", "label_asym_id")
+        if g("auth_asym_id") or g("label_asym_id")
+        else chain
+    )
     auth_seq = to_int(col("auth_seq_id", "label_seq_id")) if g("auth_seq_id") else seq
-    xyz = np.stack([np.asarray(g(c), dtype=np.float32)[idx] for c in ("Cartn_x", "Cartn_y", "Cartn_z")], axis=1)
+    xyz = np.stack(
+        [
+            np.asarray(g(c), dtype=np.float32)[idx]
+            for c in ("Cartn_x", "Cartn_y", "Cartn_z")
+        ],
+        axis=1,
+    )
     occ = np.asarray(g("occupancy", ["1"] * n), dtype=np.float32)[idx]
     bfac = np.asarray(g("B_iso_or_equiv", ["0"] * n), dtype=np.float32)[idx]
     group = np.asarray(g("group_PDB", ["ATOM"] * n), dtype=object)[idx]
-    return AtomSite(group, np.asarray(elem, dtype=object)[idx], col("label_atom_id", "auth_atom_id"), np.asarray(comp, dtype=object)[idx], chain, seq, auth_chain, auth_seq, xyz, occ, bfac)
+    return AtomSite(
+        group,
+        np.asarray(elem, dtype=object)[idx],
+        col("label_atom_id", "auth_atom_id"),
+        np.asarray(comp, dtype=object)[idx],
+        chain,
+        seq,
+        auth_chain,
+        auth_seq,
+        xyz,
+        occ,
+        bfac,
+    )

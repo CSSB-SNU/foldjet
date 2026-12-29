@@ -13,7 +13,11 @@ from foldjet_engine.modules import LayerNorm, SwiGLUGate
 from torch import nn
 
 from foldjet.design.esm3 import constants as C
-from foldjet.design.esm3.frames import backbone_from_frames, frames_from_backbone, graham_schmidt
+from foldjet.design.esm3.frames import (
+    backbone_from_frames,
+    frames_from_backbone,
+    graham_schmidt,
+)
 from foldjet.design.esm3.model import GeometricReasoning, Transformer, swiglu_hidden
 from foldjet.design.loading import read_state as mmap_read
 
@@ -27,7 +31,12 @@ class _GeometricBlock(nn.Module):
         super().__init__()
         self.geom_attn = GeometricReasoning(d_model, v_heads, bias=True)
         hidden = swiglu_hidden(4, d_model)
-        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, hidden * 2, bias=True), SwiGLUGate(hidden), nn.Linear(hidden, d_model, bias=True))
+        self.ffn = nn.Sequential(
+            LayerNorm(d_model),
+            nn.Linear(d_model, hidden * 2, bias=True),
+            SwiGLUGate(hidden),
+            nn.Linear(hidden, d_model, bias=True),
+        )
 
     def forward(self, x: torch.Tensor, frames) -> torch.Tensor:
         x = x + self.geom_attn(x, *frames)
@@ -37,7 +46,9 @@ class _GeometricBlock(nn.Module):
 class _GeometricStack(nn.Module):
     def __init__(self, d_model: int, v_heads: int, n_layers: int) -> None:
         super().__init__()
-        self.blocks = nn.ModuleList(_GeometricBlock(d_model, v_heads) for _ in range(n_layers))
+        self.blocks = nn.ModuleList(
+            _GeometricBlock(d_model, v_heads) for _ in range(n_layers)
+        )
 
     def forward(self, x: torch.Tensor, frames) -> torch.Tensor:
         for block in self.blocks:
@@ -67,7 +78,11 @@ class _EMACodebook(nn.Module):
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         flat = z.reshape(-1, z.shape[-1])
-        distances = (flat**2).sum(1, keepdim=True) - 2 * flat @ self.embeddings.t() + (self.embeddings.t() ** 2).sum(0, keepdim=True)
+        distances = (
+            (flat**2).sum(1, keepdim=True)
+            - 2 * flat @ self.embeddings.t()
+            + (self.embeddings.t() ** 2).sum(0, keepdim=True)
+        )
         return distances.argmin(1).reshape(z.shape[:-1])
 
 
@@ -80,13 +95,23 @@ def _neighbours(ca: torch.Tensor, valid: torch.Tensor, knn: int) -> torch.Tensor
     arange = torch.arange(length, device=ca.device)
     seq_dists = (arange.unsqueeze(-1) - arange.unsqueeze(-2)).abs().to(dists.dtype)
     ordered = (seq_dists * 1e2 + 1e6).where(pair_missing, dists)
-    return ordered.sort(dim=-1, descending=False, stable=True).indices[..., : min(knn, length)]
+    return ordered.sort(dim=-1, descending=False, stable=True).indices[
+        ..., : min(knn, length)
+    ]
 
 
 class StructureEncoder(nn.Module):
     """Backbone (N, CA, C) -> structure tokens: local neighbourhoods through two geometric blocks, then the nearest code."""
 
-    def __init__(self, d_model: int, n_heads: int, v_heads: int, n_layers: int, d_out: int, n_codes: int) -> None:
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        v_heads: int,
+        n_layers: int,
+        d_out: int,
+        n_codes: int,
+    ) -> None:
         super().__init__()
         del n_heads  # one, and unused: the blocks are geometric only
         self.transformer = _GeometricStack(d_model, v_heads, n_layers)
@@ -100,12 +125,16 @@ class StructureEncoder(nn.Module):
         coords = coords[..., :3, :].float()
         rot, trans, valid = frames_from_backbone(coords)
         batch, length = valid.shape
-        edges = _neighbours(coords[..., 1, :].masked_fill(~valid[..., None], 0.0), valid, _KNN)  # [B, L, E]
+        edges = _neighbours(
+            coords[..., 1, :].masked_fill(~valid[..., None], 0.0), valid, _KNN
+        )  # [B, L, E]
         count = edges.shape[-1]
 
         def gather(t: torch.Tensor) -> torch.Tensor:
             """``t [B, L, ...]`` at ``edges`` -> ``[B * L, E, ...]``."""
-            index = edges.reshape(batch, length * count, *([1] * (t.dim() - 2))).expand(-1, -1, *t.shape[2:])
+            index = edges.reshape(batch, length * count, *([1] * (t.dim() - 2))).expand(
+                -1, -1, *t.shape[2:]
+            )
             return t.gather(1, index).reshape(batch * length, count, *t.shape[2:])
 
         frames = (gather(rot), gather(trans), gather(valid))
@@ -119,7 +148,9 @@ class StructureEncoder(nn.Module):
 class _PairwisePae(nn.Module):
     """``PairwisePredictionHead``; only the predicted-aligned-error slice of its output is read."""
 
-    def __init__(self, input_dim: int, downproject_dim: int, hidden_dim: int, n_bins: int) -> None:
+    def __init__(
+        self, input_dim: int, downproject_dim: int, hidden_dim: int, n_bins: int
+    ) -> None:
         super().__init__()
         self.downproject = nn.Linear(input_dim, downproject_dim, bias=False)
         self.linear1 = nn.Linear(downproject_dim, hidden_dim, bias=False)
@@ -167,7 +198,9 @@ class _Dim6RotHead(nn.Module):
         return graham_schmidt(a + trans, trans, b + trans)  # (rot, trans)
 
 
-def _pae_bin_centers(max_bin: float, num_bins: int, device: torch.device) -> torch.Tensor:
+def _pae_bin_centers(
+    max_bin: float, num_bins: int, device: torch.device
+) -> torch.Tensor:
     bins = torch.linspace(0, max_bin, steps=num_bins - 1, device=device)
     step = max_bin / (num_bins - 2)
     centers = bins + step / 2
@@ -180,7 +213,9 @@ class StructureDecoder(nn.Module):
     def __init__(self, d_model: int, n_heads: int, n_layers: int) -> None:
         super().__init__()
         self.embed = nn.Embedding(C.CODEBOOK + 5, d_model)
-        self.decoder_stack = Transformer(d_model, n_heads, 1, n_layers, n_layers_geom=0, scale_residue=False)
+        self.decoder_stack = Transformer(
+            d_model, n_heads, 1, n_layers, n_layers_geom=0, scale_residue=False
+        )
         self.affine_output_projection = _Dim6RotHead(d_model, 10)
         bins = [64, C.VQVAE_DIRECTION_LOSS_BINS * 6, C.VQVAE_PAE_BINS]
         self.pairwise_classification_head = _PairwisePae(d_model, 128, 128, sum(bins))
@@ -199,7 +234,9 @@ class StructureDecoder(nn.Module):
         aa_mask = ~special
         pae_logits = self.pairwise_classification_head.pae_logits(x, C.VQVAE_PAE_BINS)
         square = aa_mask[:, :, None] & aa_mask[:, None, :]
-        probs = pae_logits.masked_fill(~square.unsqueeze(-1), torch.finfo(pae_logits.dtype).min).softmax(dim=-1)
+        probs = pae_logits.masked_fill(
+            ~square.unsqueeze(-1), torch.finfo(pae_logits.dtype).min
+        ).softmax(dim=-1)
         centers = _pae_bin_centers(C.VQVAE_MAX_PAE_BIN, C.VQVAE_PAE_BINS, x.device)
         pae = (probs * centers).sum(-1)
         seqlens = aa_mask.sum(-1, keepdim=True)
@@ -209,12 +246,19 @@ class StructureDecoder(nn.Module):
         weight = square.expand_as(per_pair).to(per_pair.dtype)
         ptm = ((weight * per_pair).sum(-1) / (1e-10 + weight.sum(-1))).max(-1).values
 
-        edges = torch.linspace(0, 1, C.VQVAE_PLDDT_BINS + 1, device=x.device, dtype=x.dtype)
+        edges = torch.linspace(
+            0, 1, C.VQVAE_PLDDT_BINS + 1, device=x.device, dtype=x.dtype
+        )
         plddt = self.plddt_head(x).softmax(-1) @ ((edges[:-1] + edges[1:]) / 2)
-        return {"bb_pred": bb_pred, "plddt": plddt, "ptm": ptm, "predicted_aligned_error": pae}
+        return {
+            "bb_pred": bb_pred,
+            "plddt": plddt,
+            "ptm": ptm,
+            "predicted_aligned_error": pae,
+        }
 
     def _rope(self, length: int, device: torch.device):
-        from foldjet.design.esm3.model import rotary_tables  # noqa: PLC0415
+        from foldjet.design.esm3.model import rotary_tables
 
         head_dim = self.embed.embedding_dim // self.decoder_stack.blocks[0].attn.n_heads
         return rotary_tables(length, head_dim, device)
@@ -230,7 +274,7 @@ def read_state(path: str) -> dict[str, torch.Tensor]:
 
 
 def _load(
-    make,  # noqa: ANN001
+    make,
     path: str,
     device: torch.device | str,
     state: dict | None = None,

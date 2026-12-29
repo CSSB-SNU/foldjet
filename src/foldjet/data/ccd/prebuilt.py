@@ -1,5 +1,4 @@
 # Heavy dependencies load only when an archive is read or written.
-# ruff: noqa: PLC0415
 """The prebuilt CCD database download.
 
 The LMDB stores each record zstd-compressed on its own, which hardly compresses

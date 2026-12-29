@@ -20,7 +20,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import torch
-from torch.utils.data import ConcatDataset, Dataset, DistributedSampler, Sampler, WeightedRandomSampler
+from torch.utils.data import (
+    ConcatDataset,
+    Dataset,
+    DistributedSampler,
+    Sampler,
+    WeightedRandomSampler,
+)
 
 from foldjet.structure import aw_parse, aw_prep
 from foldjet.utils import seed as seeding
@@ -49,10 +55,12 @@ class MolecularDataset(Dataset):
         self.loader = loader
         self.save_failed_examples_to_dir = save_failed_examples_to_dir
 
-    def _apply_loader(self, raw_data: Any) -> Any:  # noqa: ANN401
+    def _apply_loader(self, raw_data: Any) -> Any:
         return self.loader(raw_data) if self.loader is not None else raw_data
 
-    def _apply_transform(self, data: Any, *, example_id: Any = None, idx: int = 0) -> Any:  # noqa: ANN401
+    def _apply_transform(
+        self, data: Any, *, example_id: Any = None, idx: int = 0
+    ) -> Any:
         if self.transform is None:
             return data
         return self.transform(data)
@@ -110,7 +118,7 @@ class _MetadataIndex:
             row.attrs.update(self.data.attrs)
         return row
 
-    def get_example_id(self, idx: int) -> Any:  # noqa: ANN401
+    def get_example_id(self, idx: int) -> Any:
         return self._ids[idx]
 
     def id_to_idx(self, example_id: str | list[str]) -> int | list[int]:
@@ -118,7 +126,7 @@ class _MetadataIndex:
             return [self._id_to_idx[str(e)] for e in example_id]
         return self._id_to_idx[str(example_id)]
 
-    def idx_to_id(self, idx: int | list[int]) -> Any:  # noqa: ANN401
+    def idx_to_id(self, idx: int | list[int]) -> Any:
         if isinstance(idx, list):
             return self._ids[idx]
         return self._ids[idx]
@@ -140,7 +148,7 @@ class PandasDataset(MolecularDataset):
         save_failed_examples_to_dir: str | Path | None = None,
         load_kwargs: dict | tuple | None = None,
         memory_map: bool = False,
-        metadata: Any = None,  # noqa: ANN401
+        metadata: Any = None,
     ) -> None:
         super().__init__(
             name=name,
@@ -163,14 +171,14 @@ class PandasDataset(MolecularDataset):
             )
 
     @property
-    def metadata(self) -> Any:  # noqa: ANN401
+    def metadata(self) -> Any:
         return self._metadata
 
     @property
     def data(self) -> pd.DataFrame:
         return self._metadata.data
 
-    def __getitem__(self, idx: int) -> Any:  # noqa: ANN401
+    def __getitem__(self, idx: int) -> Any:
         raw_data = self._metadata.get_row(idx)
         example_id = self._metadata.get_example_id(idx)
         data = self._apply_loader(raw_data)
@@ -185,7 +193,7 @@ class PandasDataset(MolecularDataset):
     def id_to_idx(self, example_id: str | list[str]) -> int | list[int]:
         return self._metadata.id_to_idx(example_id)
 
-    def idx_to_id(self, idx: int | list[int]) -> Any:  # noqa: ANN401
+    def idx_to_id(self, idx: int | list[int]) -> Any:
         return self._metadata.idx_to_id(idx)
 
 
@@ -198,7 +206,7 @@ class FileDataset(MolecularDataset):
         file_paths: Sequence[str | Path],
         name: str = "file_dataset",
         filter_fn: Callable[[Path], bool] | None = None,
-        **kwargs: Any,  # noqa: ANN401
+        **kwargs: Any,
     ) -> None:
         super().__init__(name=name, **kwargs)
         self.filter_fn = filter_fn or (lambda _p: True)
@@ -207,11 +215,18 @@ class FileDataset(MolecularDataset):
             msg = "No files found after applying filters"
             raise ValueError(msg)
         self.file_paths = paths
-        self.id_to_idx_map = {self._get_example_id(i): i for i in range(len(self.file_paths))}
+        self.id_to_idx_map = {
+            self._get_example_id(i): i for i in range(len(self.file_paths))
+        }
 
     @classmethod
     def from_directory(
-        cls, *, directory: str | Path, name: str = "file_dataset", max_depth: int = 3, **kwargs: Any  # noqa: ANN401
+        cls,
+        *,
+        directory: str | Path,
+        name: str = "file_dataset",
+        max_depth: int = 3,
+        **kwargs: Any,
     ) -> FileDataset:
         root = Path(directory)
         found: list[Path] = []
@@ -235,10 +250,12 @@ class FileDataset(MolecularDataset):
     def idx_to_id(self, idx: int) -> str:
         return self._get_example_id(idx)
 
-    def __getitem__(self, idx: int) -> Any:  # noqa: ANN401
+    def __getitem__(self, idx: int) -> Any:
         path = self.file_paths[idx]
         data = self._apply_loader(path)
-        return self._apply_transform(data, example_id=self._get_example_id(idx), idx=idx)
+        return self._apply_transform(
+            data, example_id=self._get_example_id(idx), idx=idx
+        )
 
 
 class ConcatDatasetWithID(ConcatDataset):
@@ -291,7 +308,7 @@ class ConcatDatasetWithID(ConcatDataset):
         return self.get_dataset_by_idx(self.id_to_idx(example_id))
 
 
-def get_row_and_index_by_example_id(dataset: Any, example_id: str) -> dict[str, Any]:  # noqa: ANN401
+def get_row_and_index_by_example_id(dataset: Any, example_id: str) -> dict[str, Any]:
     idx = dataset.id_to_idx(example_id)
     local_idx = copy.deepcopy(idx)
     cur = dataset
@@ -309,7 +326,7 @@ class FallbackDatasetWrapper(Dataset):
         self.dataset = dataset
         self.fallback_dataset = fallback_dataset
 
-    def __getitem__(self, idxs: tuple[int, ...]) -> Any:  # noqa: ANN401
+    def __getitem__(self, idxs: tuple[int, ...]) -> Any:
         errors: list[Exception] = []
         for i, idx in enumerate(idxs):
             ds = self.dataset if i == 0 else self.fallback_dataset
@@ -319,9 +336,16 @@ class FallbackDatasetWrapper(Dataset):
                 raise
             except Exception as err:  # noqa: BLE001
                 errors.append(err)
-                logger.warning("FallbackDatasetWrapper error at idx %s (attempt %d): %s", idx, i, err)
+                logger.warning(
+                    "FallbackDatasetWrapper error at idx %s (attempt %d): %s",
+                    idx,
+                    i,
+                    err,
+                )
         msg = f"All fallback attempts failed for indices {idxs}"
-        raise RuntimeError(msg) from ExceptionGroup("All fallback attempts failed", errors)
+        raise RuntimeError(msg) from ExceptionGroup(
+            "All fallback attempts failed", errors
+        )
 
     def __len__(self) -> int:
         return len(self.dataset)
@@ -345,7 +369,10 @@ def _apply_sharding(path: str, sharding_pattern: str | None) -> Path:
 
 
 def _construct_structure_path(
-    path: str, base_path: str | None, extension: str | None, sharding_pattern: str | None = None
+    path: str,
+    base_path: str | None,
+    extension: str | None,
+    sharding_pattern: str | None = None,
 ) -> Path:
     p = _apply_sharding(str(path), sharding_pattern)
     if base_path:
@@ -355,7 +382,7 @@ def _construct_structure_path(
     return p
 
 
-def _normalize_altloc_seed(value: Any) -> int | None:  # noqa: ANN401
+def _normalize_altloc_seed(value: Any) -> int | None:
     return None if pd.isna(value) else int(value)
 
 
@@ -374,16 +401,18 @@ def _apply_column_mapping(
             result[out_name] = None
             continue
         cols = [src] if isinstance(src, str) else list(src)
-        result[out_name] = row[cols[0]] if isinstance(src, str) else [row[c] for c in cols]
+        result[out_name] = (
+            row[cols[0]] if isinstance(src, str) else [row[c] for c in cols]
+        )
         for c in cols:
             result["extra_info"].pop(c, None)
     return result
 
 
 def _resolve_parse_config(
-    parser_args: Any,  # noqa: ANN401
+    parser_args: Any,
     assembly_id: str,
-    source: Any,  # noqa: ANN401
+    source: Any,
     file_type: str | None = None,
     altloc_seed: int | None = None,
 ) -> aw_parse.ParseConfig:
@@ -394,11 +423,15 @@ def _resolve_parse_config(
     ft = parser_args.file_type
     if ft is None and isinstance(source, (str, Path)):
         s = str(source).lower()
-        ft = "cif" if (s.endswith((".cif", ".cif.gz", ".mmcif", ".mmcif.gz"))) else "pdb"
+        ft = (
+            "cif" if (s.endswith((".cif", ".cif.gz", ".mmcif", ".mmcif.gz"))) else "pdb"
+        )
     if ft in ("cif", "bcif", "mmjson"):
         parser_args = parser_args.replace(build_assembly=(assembly_id,))
         if altloc_seed is not None:
-            parser_args = parser_args.replace(altloc="random_clash_aware", altloc_seed=altloc_seed)
+            parser_args = parser_args.replace(
+                altloc="random_clash_aware", altloc_seed=altloc_seed
+            )
     return parser_args
 
 
@@ -412,7 +445,7 @@ def _base_loader_function(
     base_path: str = "",
     extension: str = "",
     sharding_pattern: str | None = None,
-    parser_args: Any = None,  # noqa: ANN401
+    parser_args: Any = None,
     column_mapping: Mapping[str, str | Sequence[str] | None] | None = None,
 ) -> dict[str, Any]:
     loader_attrs = dict(attrs or {})
@@ -435,15 +468,20 @@ def _base_loader_function(
         else None
     )
     path = _construct_structure_path(
-        row[path_colname], extra_info.get("base_path"), extra_info.get("extension"), sharding_pattern
+        row[path_colname],
+        extra_info.get("base_path"),
+        extra_info.get("extension"),
+        sharding_pattern,
     )
     cfg = _resolve_parse_config(parser_args, assembly_id, path, altloc_seed=altloc_seed)
-    from foldjet.design.dataloader import get_structure_cache  # noqa: PLC0415
+    from foldjet.design.dataloader import get_structure_cache
 
     def _copy_parsed(p: dict[str, Any]) -> dict[str, Any]:
         return {
             "assemblies": {
-                k: aw_prep.AtomArrayStack([v[0].copy()]) if isinstance(v, aw_prep.AtomArrayStack) else v.copy()
+                k: aw_prep.AtomArrayStack([v[0].copy()])
+                if isinstance(v, aw_prep.AtomArrayStack)
+                else v.copy()
                 for k, v in p["assemblies"].items()
             },
             "chain_info": copy.deepcopy(p["chain_info"]),
@@ -493,9 +531,9 @@ def create_structure_loader(
     base_path: str = "",
     extension: str = "",
     sharding_pattern: str | None = None,
-    parser_args: Any = None,  # noqa: ANN401
+    parser_args: Any = None,
     column_mapping: Mapping[str, str | Sequence[str] | None] | None = None,
-    **_extra: Any,  # noqa: ANN401
+    **_extra: Any,
 ) -> Callable[[pd.Series], dict[str, Any]]:
     if storage != "filesystem":
         msg = f"aw_compat: create_structure_loader storage={storage!r} is not implemented natively yet"
@@ -524,7 +562,7 @@ def create_base_loader(
     base_path: str = "",
     extension: str = "",
     sharding_pattern: str | None = None,
-    parser_args: Any = None,  # noqa: ANN401
+    parser_args: Any = None,
 ) -> Callable[[pd.Series], dict[str, Any]]:
     return create_structure_loader(
         storage="filesystem",
@@ -545,21 +583,27 @@ def create_base_loader(
 # ---------------------------------------------------------------------------
 
 
-def _col_to_series(table: Any, column: str) -> pd.Series:  # noqa: ANN401
+def _col_to_series(table: Any, column: str) -> pd.Series:
     col = table[column]
     return col.to_pandas() if hasattr(col, "to_pandas") else col
 
 
-def _get_altloc_weights(dataset_df: Any, altloc_seed_column: str, pdb_id_column: str) -> pd.Series:  # noqa: ANN401
+def _get_altloc_weights(
+    dataset_df: Any, altloc_seed_column: str, pdb_id_column: str
+) -> pd.Series:
     pdb_id_col = _col_to_series(dataset_df, pdb_id_column)
     altloc_col = _col_to_series(dataset_df, altloc_seed_column)
     tmp = pd.DataFrame({pdb_id_column: pdb_id_col, altloc_seed_column: altloc_col})
-    n_alt = tmp.groupby(pdb_id_column)[altloc_seed_column].nunique(dropna=False).to_dict()
+    n_alt = (
+        tmp.groupby(pdb_id_column)[altloc_seed_column].nunique(dropna=False).to_dict()
+    )
     return 1.0 / pdb_id_col.map(n_alt)
 
 
 def _get_effective_cluster_sizes(
-    dataset_df: Any, cluster_column: str, altloc_weights: pd.Series | None = None  # noqa: ANN401
+    dataset_df: Any,
+    cluster_column: str,
+    altloc_weights: pd.Series | None = None,
 ) -> pd.Series:
     cluster_col = _col_to_series(dataset_df, cluster_column)
     if altloc_weights is None:
@@ -571,18 +615,26 @@ def _get_effective_cluster_sizes(
 
 
 def calculate_weights_for_pdb_dataset_df(
-    dataset_df: Any,  # noqa: ANN401
+    dataset_df: Any,
     alphas: dict[str, float],
     beta: float,
     cluster_column: str = "cluster",
     altloc_seed_column: str | None = None,
     pdb_id_column: str = "pdb_id",
 ) -> torch.Tensor:
-    col_names = dataset_df.schema.names if hasattr(dataset_df, "schema") else list(dataset_df.columns)
+    col_names = (
+        dataset_df.schema.names
+        if hasattr(dataset_df, "schema")
+        else list(dataset_df.columns)
+    )
     loi_col = "involves_loi" if "involves_loi" in col_names else "q_pn_unit_is_loi"
     needed = [cluster_column, "n_prot", "n_nuc", "n_ligand", "n_peptide", loi_col]
     df = pd.DataFrame({c: _col_to_series(dataset_df, c) for c in needed})
-    alt_w = _get_altloc_weights(dataset_df, altloc_seed_column, pdb_id_column) if altloc_seed_column else None
+    alt_w = (
+        _get_altloc_weights(dataset_df, altloc_seed_column, pdb_id_column)
+        if altloc_seed_column
+        else None
+    )
     csize = _get_effective_cluster_sizes(dataset_df, cluster_column, alt_w)
     is_loi = df[loi_col].astype(int)
     w = (beta / csize) * (
@@ -599,12 +651,16 @@ def calculate_weights_for_pdb_dataset_df(
 
 
 def calculate_weights_by_inverse_cluster_size(
-    dataset_df: Any,  # noqa: ANN401
+    dataset_df: Any,
     cluster_column: str = "cluster",
     altloc_seed_column: str | None = None,
     pdb_id_column: str = "pdb_id",
 ) -> torch.Tensor:
-    alt_w = _get_altloc_weights(dataset_df, altloc_seed_column, pdb_id_column) if altloc_seed_column else None
+    alt_w = (
+        _get_altloc_weights(dataset_df, altloc_seed_column, pdb_id_column)
+        if altloc_seed_column
+        else None
+    )
     csize = _get_effective_cluster_sizes(dataset_df, cluster_column, alt_w)
     w = 1.0 / csize
     if alt_w is not None:
@@ -612,7 +668,9 @@ def calculate_weights_by_inverse_cluster_size(
     return torch.tensor(w.to_numpy(), dtype=torch.float64)
 
 
-def set_sampler_epoch(sampler: Sampler, epoch: int, add_random_offset: bool = False) -> None:
+def set_sampler_epoch(
+    sampler: Sampler, epoch: int, add_random_offset: bool = False
+) -> None:
     if add_random_offset:
         epoch += int(torch.randint(-int(1e12), int(1e12), (1,)).item())
     if hasattr(sampler, "set_epoch"):
@@ -649,21 +707,30 @@ class DistributedMixedSampler(Sampler):
     def _set_num_examples_per_epoch(self, n_examples_per_epoch: int) -> None:
         self.n_examples_per_epoch = n_examples_per_epoch
         if self.drop_last and n_examples_per_epoch % self.num_replicas != 0:
-            self.n_samples = math.ceil((n_examples_per_epoch - self.num_replicas) / self.num_replicas)
+            self.n_samples = math.ceil(
+                (n_examples_per_epoch - self.num_replicas) / self.num_replicas
+            )
         else:
             self.n_samples = math.ceil(n_examples_per_epoch / self.num_replicas)
         self.epoch = 0
         self.total_size = self.n_samples * self.num_replicas
-        self.n_examples_per_dataset = [math.ceil(p * self.total_size) for p in self.probabilities]
-        for sampler, n_ex in zip(self.samplers, self.n_examples_per_dataset, strict=False):
+        self.n_examples_per_dataset = [
+            math.ceil(p * self.total_size) for p in self.probabilities
+        ]
+        for sampler, n_ex in zip(
+            self.samplers, self.n_examples_per_dataset, strict=False
+        ):
             if hasattr(sampler, "_set_num_examples_per_epoch"):
-                sampler._set_num_examples_per_epoch(n_ex)  # noqa: SLF001
+                sampler._set_num_examples_per_epoch(n_ex)
             if hasattr(sampler, "num_samples"):
                 sampler.num_samples = n_ex
 
     def __iter__(self) -> Iterator[int]:
         iters = [iter(s) for s in self.samplers]
-        nested = [list(itertools.islice(it, n)) for it, n in zip(iters, self.n_examples_per_dataset, strict=False)]
+        nested = [
+            list(itertools.islice(it, n))
+            for it, n in zip(iters, self.n_examples_per_dataset, strict=False)
+        ]
         for i in range(1, len(nested)):
             off = self.cumulative_lengths[i]
             nested[i] = [idx + off for idx in nested[i]]
@@ -709,13 +776,18 @@ class MixedSampler(DistributedMixedSampler):
 class FallbackSamplerWrapper(Sampler):
     """Yields ``(primary_idx, fallback_idx_1, ...)`` tuples for :class:`FallbackDatasetWrapper`."""
 
-    def __init__(self, sampler: Sampler, fallback_sampler: Sampler, n_fallback_retries: int = 2) -> None:
+    def __init__(
+        self, sampler: Sampler, fallback_sampler: Sampler, n_fallback_retries: int = 2
+    ) -> None:
         self.sampler = sampler
         self.fallback_sampler = fallback_sampler
         self.n_fallback_retries = n_fallback_retries
 
     def __iter__(self) -> Iterator[tuple[int, ...]]:
-        fallbacks = [itertools.cycle(iter(self.fallback_sampler)) for _ in range(self.n_fallback_retries)]
+        fallbacks = [
+            itertools.cycle(iter(self.fallback_sampler))
+            for _ in range(self.n_fallback_retries)
+        ]
         return zip(iter(self.sampler), *fallbacks, strict=False)
 
     def __len__(self) -> int:
@@ -739,7 +811,9 @@ class LazyWeightedRandomSampler(WeightedRandomSampler):
     ) -> None:
         super().__init__(weights, num_samples, replacement, generator)
         self.prefetch_buffer_size = prefetch_buffer_size
-        w_np = self.weights.cpu().numpy() if self.weights.is_cuda else self.weights.numpy()
+        w_np = (
+            self.weights.cpu().numpy() if self.weights.is_cuda else self.weights.numpy()
+        )
         csum = np.cumsum(w_np, dtype=np.float64)
         self.cumsum = csum / csum[-1]
 
@@ -747,7 +821,11 @@ class LazyWeightedRandomSampler(WeightedRandomSampler):
         buf: list[int] = []
         for _ in range(self.num_samples):
             if not buf:
-                rv = torch.rand(self.prefetch_buffer_size, generator=self.generator).cpu().numpy()
+                rv = (
+                    torch.rand(self.prefetch_buffer_size, generator=self.generator)
+                    .cpu()
+                    .numpy()
+                )
                 buf = np.searchsorted(self.cumsum, rv).tolist()
             yield buf.pop(0)
 
@@ -763,7 +841,13 @@ class LoadBalancedDistributedSampler(DistributedSampler):
         rank: int | None = None,
         drop_last: bool = False,
     ) -> None:
-        super().__init__(dataset=dataset, num_replicas=num_replicas, rank=rank, shuffle=False, drop_last=drop_last)
+        super().__init__(
+            dataset=dataset,
+            num_replicas=num_replicas,
+            rank=rank,
+            shuffle=False,
+            drop_last=drop_last,
+        )
         self.length_key = key_to_balance
 
     def __iter__(self) -> Iterator[int]:

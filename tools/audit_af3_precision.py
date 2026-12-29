@@ -105,7 +105,7 @@ class PrecisionAudit(TorchFunctionMode):
         for name, module in model.named_modules():
             # The reference conditioning adapters shallow-copy their modules;
             # registering twice on their shared hook registry duplicates callbacks.
-            registry = id(module._forward_hooks)  # noqa: SLF001 - diagnostic deduplication
+            registry = id(module._forward_hooks)
             if registry in seen_hooks:
                 continue
             seen_hooks.add(registry)

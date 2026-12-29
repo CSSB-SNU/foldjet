@@ -114,9 +114,9 @@ def _rigid_glue(
     accepts it; a batched sigma or a non-CUDA mask keeps the torch ops.
     """
     config = sampler.config
-    if rigid_mask is None or config.batched_sigma or coordinate_dims != 2:  # noqa: PLR2004 - dense token and atom axes
+    if rigid_mask is None or config.batched_sigma or coordinate_dims != 2:
         return None
-    from foldjet.modules.engine.sampler_ops import (  # noqa: PLC0415 - engine glue loads only when a sampler call needs it
+    from foldjet.modules.engine.sampler_ops import (
         augment_align,
     )
 
@@ -430,7 +430,7 @@ class _Entry:
     def load(
         self,
         leaves: list[torch.Tensor],
-        model: torch.nn.Module,  # noqa: ARG002 - part of the call signature
+        model: torch.nn.Module,
     ) -> int:
         """Write another fold of the same shape into the static buffers.
 
@@ -470,7 +470,7 @@ class _Entry:
         self.keepalive = self.engine_held = None
 
 
-class _LayoutMismatch(RuntimeError):  # noqa: N818 - private name kept as it is
+class _LayoutMismatch(RuntimeError):
     """A fold does not fit the static buffers of the graph chosen for it.
 
     Never raised for a key that matched: the caller recaptures.
@@ -506,7 +506,7 @@ def weights_token(model: torch.nn.Module) -> tuple[int, int]:
     items = []
     for tensor in itertools.chain(model.parameters(), model.buffers()):
         try:
-            version = tensor._version  # noqa: SLF001 - the in-place version counter
+            version = tensor._version
         except RuntimeError:  # inference tensors carry none
             version = -1
         items.append((tensor.data_ptr(), version))
@@ -690,7 +690,7 @@ def _fold_key(
     coords: torch.Tensor,
     row: torch.Tensor | None,
     generator: torch.Generator | None,
-    glue_on: bool,  # noqa: FBT001 - private helper, called positionally
+    glue_on: bool,
 ) -> tuple:
     """Build the per-shape key.
 
@@ -725,7 +725,7 @@ def _cache_of(scopes: object, fold: Fold | None) -> SamplerGraphCache | None:
 
 
 def _capture_entry(
-    cache: SamplerGraphCache,  # noqa: ARG001 - part of the call signature
+    cache: SamplerGraphCache,
     fold: Fold,
     sampler: EulerSampler,
     tree: Any,

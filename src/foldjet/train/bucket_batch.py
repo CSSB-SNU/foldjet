@@ -91,7 +91,7 @@ _LIGAND_BONDS = (
 _LIGAND_BONDS_PER_TOKEN = 10  # first dimension of those keys = 10 x tokens
 
 
-class BucketOverflow(ValueError):  # noqa: N818 - public exception name
+class BucketOverflow(ValueError):
     """The example holds more real tokens / atoms than the bucket."""
 
 
@@ -292,9 +292,7 @@ def _sample_pool(msa_mask: torch.Tensor, rows: int, seed: int) -> torch.Tensor:
 
 
 # ------------------------------------------------------------------------ the bucketing
-def bucket_example(  # noqa: C901, PLR0912 - one linear pass over the feature groups
-    example: TrainBatch, spec: BucketSpec
-) -> TrainBatch:
+def bucket_example(example: TrainBatch, spec: BucketSpec) -> TrainBatch:
     """Pad ``example`` (or trim its padding) to ``spec``.
 
     Identical shapes and dtypes for every example, masks keep the loss unchanged.

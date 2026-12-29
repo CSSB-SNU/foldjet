@@ -48,7 +48,7 @@ class ReplayCheck:
             for value, ref in zip(actual, expected, strict=True):
                 torch.testing.assert_close(value, ref, atol=1e-4, rtol=1e-4)
                 errors.append((value.float() - ref.float()).abs().max().item())
-            print(  # noqa: T201 - explicit diagnostic result
+            print(
                 f"GRAPH CONSISTENCY {wrapper.label} compile={wrapper.config.compile} "
                 f"max_abs={max(errors, default=0)}",
                 flush=True,

@@ -101,7 +101,7 @@ def broadcast_token_to_atom(
     if len(atom_to_token_idx.shape) == 1:
         # shape = [N_atom], easy index
         return x_token[..., atom_to_token_idx, :]
-    assert atom_to_token_idx.shape[:-1] == x_token.shape[:-2]  # noqa: S101 - released shape contract
+    assert atom_to_token_idx.shape[:-1] == x_token.shape[:-2]
 
     return batched_gather(
         data=x_token,
@@ -165,7 +165,7 @@ def rearrange_qk_to_dense_trunk(
     dim_k: int | list[int],
     n_queries: int = 32,
     n_keys: int = 128,
-    compute_mask: bool = True,  # noqa: FBT001, FBT002 - public signature
+    compute_mask: bool = True,
 ) -> tuple[
     torch.Tensor | list[torch.Tensor],
     torch.Tensor | list[torch.Tensor],
@@ -200,16 +200,16 @@ def rearrange_qk_to_dense_trunk(
                 q_pad: query padded dimension
 
     """
-    assert n_keys >= n_queries  # noqa: S101 - released argument contract
-    assert n_queries & 0x01 == 0  # noqa: S101 - released argument contract
-    assert n_keys & 0x01 == 0  # noqa: S101 - released argument contract
+    assert n_keys >= n_queries
+    assert n_queries & 0x01 == 0
+    assert n_keys & 0x01 == 0
 
     def basic_checks(
         x: Any, dim_x: Any
     ) -> tuple[list[torch.Tensor], list[int], bool, int, int]:
         if isinstance(x, list):
             x_is_list = True
-            assert isinstance(dim_x, list)  # noqa: S101 - released argument contract
+            assert isinstance(dim_x, list)
         else:
             x_is_list = False
             x = [x]
@@ -218,13 +218,13 @@ def rearrange_qk_to_dense_trunk(
         for i in range(len(dim_x)):
             if dim_x[i] < 0:
                 dim_x[i] = len(x[i].shape) + dim_x[i]
-            assert x[i].size(dim_x[i]) == n_x  # noqa: S101 - released shape contract
+            assert x[i].size(dim_x[i]) == n_x
         return x, dim_x, x_is_list, n_x, len(x)
 
     q, dim_q, q_is_list, n, num_q = basic_checks(q, dim_q)
     k, dim_k, k_is_list, n_k, num_k = basic_checks(k, dim_k)
 
-    assert n == n_k  # noqa: S101 - released shape contract
+    assert n == n_k
     # int() kept: under torch.compile it specialises a symbolic size as released
     n_trunks = int(math.ceil(n / n_queries))  # noqa: RUF046 - see above
     q_pad_length = n_trunks * n_queries - n
@@ -302,7 +302,7 @@ def optimized_concat_split(attn_bias: torch.Tensor, n_queries: int) -> torch.Ten
     """
     D = attn_bias.size(-2)
     E = attn_bias.size(-1)
-    assert D % n_queries == 0  # noqa: S101 - released shape contract
+    assert D % n_queries == 0
     num_splits = D // n_queries
     reshaped = attn_bias.reshape(*attn_bias.shape[:-2], num_splits, n_queries, E)
     permuted = reshaped.permute(*range(reshaped.dim() - 3), -2, -3, -1)
@@ -326,7 +326,7 @@ def gather_pair_embedding_in_dense_trunk(
     """
     idx_q = idx_q.long()
     idx_k = idx_k.long()
-    assert len(idx_q.shape) == len(idx_k.shape) == 2  # noqa: S101, PLR2004 - released shape contract
+    assert len(idx_q.shape) == len(idx_k.shape) == 2
 
     # Get the shape parameters
     _, N_q = idx_q.shape

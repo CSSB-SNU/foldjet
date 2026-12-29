@@ -1,4 +1,3 @@
-# ruff: noqa
 """px_fp32_gemm_ops.py ARGS...: foldjet CLI with the PXDesign step graph OFF under torch.profiler (CPU+CUDA, shapes).
 
 Every nn.Module forward is wrapped in a ``record_function`` named by the stack of module class names (a global forward hook), so the
@@ -17,24 +16,26 @@ from torch.profiler import ProfilerActivity, profile, record_function
 
 from foldjet.design.pxdesign import core
 
-core._GraphedStep._usable = lambda self, varying: False  # noqa: ARG005, SLF001  -- eager step: the profiler names the ops
+core._GraphedStep._usable = lambda self, varying: False
 
 pat = os.environ.get("GEMM_PAT", "f32f32_f32f32_f32")
-p = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True)
+p = profile(
+    activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True
+)
 p.__enter__()
 
 _names: list[str] = []
 _open: list = []
 
 
-def _pre(module, args):  # noqa: ANN001, ARG001, ANN202
+def _pre(module, args):
     _names.append(type(module).__name__)
     rf = record_function("MOD:" + ">".join(_names[-6:]))
     rf.__enter__()
     _open.append(rf)
 
 
-def _post(module, args, out):  # noqa: ANN001, ARG001, ANN202
+def _post(module, args, out):
     _open.pop().__exit__(None, None, None)
     _names.pop()
 
@@ -90,19 +91,27 @@ def done() -> None:
         if op is None:
             key = ("?", "", "")
         else:
-            key = (op["name"], str(op["args"].get("Input Dims"))[:150], enclosing(op["tid"], op["ts"]))
+            key = (
+                op["name"],
+                str(op["args"].get("Input Dims"))[:150],
+                enclosing(op["tid"], op["ts"]),
+            )
         groups[key][0] += 1
         groups[key][1] += k["dur"]
     tot = sum(v[1] for v in allk.values())
     print(f"GEMMOPS total kernel us {tot:.0f}")
-    for k, (c, t) in sorted(allk.items(), key=lambda x: -x[1][1])[: int(os.environ.get("GEMM_TOP", "10"))]:
+    for k, (c, t) in sorted(allk.items(), key=lambda x: -x[1][1])[
+        : int(os.environ.get("GEMM_TOP", "10"))
+    ]:
         print(f"GEMMOPS kern {t / 1e3:8.2f} ms n={c:6d} {k}")
-    for (op, shp, st), (c, t) in sorted(groups.items(), key=lambda x: -x[1][1])[: int(os.environ.get("GEMM_TOP", "10")) * 3]:
+    for (op, shp, st), (c, t) in sorted(groups.items(), key=lambda x: -x[1][1])[
+        : int(os.environ.get("GEMM_TOP", "10")) * 3
+    ]:
         print(f"GEMMOPS {t / 1e3:8.2f} ms n={c:5d} {op} {shp} @ {st}")
 
 
 atexit.register(done)
 sys.argv = ["foldjet", *sys.argv[1:]]
-from foldjet.cli import console  # noqa: E402
+from foldjet.cli import console
 
 sys.exit(console())

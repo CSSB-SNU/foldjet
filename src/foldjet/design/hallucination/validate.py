@@ -76,7 +76,9 @@ _EPS = 1e-4  # upstream's pairwise_atom_distances floor
 
 #: metrics that come straight out of the AlphaFold heads; a filter on one can be judged
 #: after a single parameter set (upstream's ``AF2_CONFIDENCE_METRICS``)
-CONFIDENCE_METRICS = frozenset({"pLDDT", "pTM", "i_pTM", "Unbound_Binder_pLDDT", "Target_pLDDT"})
+CONFIDENCE_METRICS = frozenset(
+    {"pLDDT", "pTM", "i_pTM", "Unbound_Binder_pLDDT", "Target_pLDDT"}
+)
 
 #: the order of AlphaFold's restypes in MPNN's alphabet ``ACDEFGHIKLMNPQRSTVWYX``
 _MPNN_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
@@ -85,18 +87,29 @@ _MPNN_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
 # --------------------------------------------------------------------------------
 # the weights
 # --------------------------------------------------------------------------------
-from foldjet.design.mpnn.haiku import haiku_state_dict  # noqa: E402 - the one place BindCraft2's Haiku parameters are renamed (shared with the sequence stage)
+from foldjet.design.mpnn.haiku import (
+    haiku_state_dict,
+)
 
 
-def load_mpnn(path: str | Path, *, backend: str = "pytorch", device: str | torch.device = "cuda") -> torch.nn.Module:
+def load_mpnn(
+    path: str | Path, *, backend: str = "pytorch", device: str | torch.device = "cuda"
+) -> torch.nn.Module:
     """Load one of BindCraft2's MPNN variants (``weights_negative/v_48_020.npz``) as an engine ProteinMPNN."""
-    from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig  # noqa: PLC0415
-    from foldjet_engine.modules.mpnn.dauparas import load_dauparas_state_dict  # noqa: PLC0415
+    from foldjet_engine.modules.mpnn import (
+        ProteinMPNN,
+        ProteinMPNNConfig,
+    )
+    from foldjet_engine.modules.mpnn.dauparas import (
+        load_dauparas_state_dict,
+    )
 
     with np.load(path, allow_pickle=False) as checkpoint:
         arrays = {key: checkpoint[key] for key in checkpoint.files}
     state, neighbours = haiku_state_dict(arrays)
-    model = ProteinMPNN(ProteinMPNNConfig(k_neighbors=neighbours, neighbor_scale=30), backend=backend)
+    model = ProteinMPNN(
+        ProteinMPNNConfig(k_neighbors=neighbours, neighbor_scale=30), backend=backend
+    )
     load_dauparas_state_dict(model, state)
     return model.to(device).eval()
 
@@ -110,7 +123,11 @@ def _distances(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
 
 
 def _contact_rows(
-    positions: torch.Tensor, atom_mask: torch.Tensor, rows: slice, other: slice, cutoff: float
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    rows: slice,
+    other: slice,
+    cutoff: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Which residues of ``rows`` and of ``other`` have an atom within ``cutoff`` of the other's."""
     a = positions[rows].reshape(-1, 3)
@@ -126,21 +143,37 @@ def _contact_rows(
 
 
 def held_residues(
-    positions: torch.Tensor, atom_mask: torch.Tensor, target_len: int, *, cutoff: float = CONTACT_CUTOFF
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    target_len: int,
+    *,
+    cutoff: float = CONTACT_CUTOFF,
 ) -> torch.Tensor:
     """The binder residues ProteinMPNN must keep: those with an atom within ``cutoff`` of the target."""
     total = positions.shape[0]
-    return _contact_rows(positions, atom_mask, slice(target_len, total), slice(0, target_len), cutoff)[0]
+    return _contact_rows(
+        positions, atom_mask, slice(target_len, total), slice(0, target_len), cutoff
+    )[0]
 
 
 def interface_residues(
-    positions: torch.Tensor, atom_mask: torch.Tensor, target_len: int, *, cutoff: float = CONTACT_CUTOFF
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    target_len: int,
+    *,
+    cutoff: float = CONTACT_CUTOFF,
 ) -> float:
     """``Interface_Residues``: binder residues within ``cutoff`` of the target (any atom pair)."""
     return float(held_residues(positions, atom_mask, target_len, cutoff=cutoff).sum())
 
 
-def _clashes(positions: torch.Tensor, atom_mask: torch.Tensor, target_len: int, atoms: Sequence[int], cutoff: float) -> float:
+def _clashes(
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    target_len: int,
+    atoms: Sequence[int],
+    cutoff: float,
+) -> float:
     """Atom pairs of the chosen slots closer than ``cutoff`` between the two chains."""
     a = positions[target_len:][:, list(atoms)].reshape(-1, 3)
     b = positions[:target_len][:, list(atoms)].reshape(-1, 3)
@@ -149,12 +182,24 @@ def _clashes(positions: torch.Tensor, atom_mask: torch.Tensor, target_len: int, 
     return float(((_distances(a, b) <= cutoff) & ma[:, None] & mb[None]).sum())
 
 
-def backbone_clashes(positions: torch.Tensor, atom_mask: torch.Tensor, target_len: int, *, cutoff: float = BACKBONE_CLASH_CUTOFF) -> float:
+def backbone_clashes(
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    target_len: int,
+    *,
+    cutoff: float = BACKBONE_CLASH_CUTOFF,
+) -> float:
     """``Backbone_Clashes``: CA pairs across the chains within 2.5 A."""
     return _clashes(positions, atom_mask, target_len, [CA], cutoff)
 
 
-def all_atom_clashes(positions: torch.Tensor, atom_mask: torch.Tensor, target_len: int, *, cutoff: float = BACKBONE_CLASH_CUTOFF) -> float:
+def all_atom_clashes(
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    target_len: int,
+    *,
+    cutoff: float = BACKBONE_CLASH_CUTOFF,
+) -> float:
     """``All_Atom_Clashes``: any atom pair across the chains within 2.5 A."""
     return _clashes(positions, atom_mask, target_len, range(positions.shape[1]), cutoff)
 
@@ -163,11 +208,18 @@ def _anchored(pae: torch.Tensor, contact: torch.Tensor) -> torch.Tensor:
     partners = contact.sum(-1).float()
     scale = (1.24 * (partners.clamp(min=19.0) - 15.0) ** (1 / 3) - 1.8).clamp(min=1.0)
     score = 1.0 / (1.0 + (pae / scale[:, None]) ** 2)
-    return torch.where(contact, score, torch.zeros_like(score)).sum(-1) / partners.clamp(min=1.0)
+    return torch.where(contact, score, torch.zeros_like(score)).sum(
+        -1
+    ) / partners.clamp(min=1.0)
 
 
 def interface_pdae(
-    positions: torch.Tensor, atom_mask: torch.Tensor, pae: torch.Tensor, target_len: int, *, cutoff: float = PDAE_CUTOFF
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    pae: torch.Tensor,
+    target_len: int,
+    *,
+    cutoff: float = PDAE_CUTOFF,
 ) -> float | None:
     """``i_pDAE``: the best interface TM-like score, anchored on CA contacts within ``cutoff``.
 
@@ -186,7 +238,9 @@ def interface_pdae(
     if not bool(contact.any()):
         return None
     block = pae[binder, :target_len]
-    return float(max(_anchored(block, contact).max(), _anchored(block.T, contact.T).max()))
+    return float(
+        max(_anchored(block, contact).max(), _anchored(block.T, contact.T).max())
+    )
 
 
 # --------------------------------------------------------------------------------
@@ -207,10 +261,21 @@ class Prediction:
 
     def scalars(self) -> dict[str, torch.Tensor | float]:
         """The averaged quantities, by upstream's metric names."""
-        return {"plddt": self.plddt, "pae": self.pae, "ptm": self.ptm, "iptm": self.iptm, "alone": self.binder_plddt_alone}
+        return {
+            "plddt": self.plddt,
+            "pae": self.pae,
+            "ptm": self.ptm,
+            "iptm": self.iptm,
+            "alone": self.binder_plddt_alone,
+        }
 
 
-def ensemble(models: Sequence[Prediction], *, count: int | None = None, higher: bool | None = None) -> Prediction:
+def ensemble(
+    models: Sequence[Prediction],
+    *,
+    count: int | None = None,
+    higher: bool | None = None,
+) -> Prediction:
     """Average the metrics of the sets that ran; the structure is the first set's.
 
     With ``count`` (the number of sets the validation would run) and ``higher`` the
@@ -266,10 +331,22 @@ METRICS: dict[str, tuple[Callable[[Prediction], float | None], bool]] = {
     "pTM": (lambda p: float(p.ptm), True),
     "i_pTM": (lambda p: float(p.iptm), True),
     "i_pAE": (_ipae, False),
-    "i_pDAE": (lambda p: interface_pdae(p.positions, p.atom_mask, p.pae, p.target_len), True),
-    "Interface_Residues": (lambda p: interface_residues(p.positions, p.atom_mask, p.target_len), True),
-    "Backbone_Clashes": (lambda p: backbone_clashes(p.positions, p.atom_mask, p.target_len), False),
-    "All_Atom_Clashes": (lambda p: all_atom_clashes(p.positions, p.atom_mask, p.target_len), False),
+    "i_pDAE": (
+        lambda p: interface_pdae(p.positions, p.atom_mask, p.pae, p.target_len),
+        True,
+    ),
+    "Interface_Residues": (
+        lambda p: interface_residues(p.positions, p.atom_mask, p.target_len),
+        True,
+    ),
+    "Backbone_Clashes": (
+        lambda p: backbone_clashes(p.positions, p.atom_mask, p.target_len),
+        False,
+    ),
+    "All_Atom_Clashes": (
+        lambda p: all_atom_clashes(p.positions, p.atom_mask, p.target_len),
+        False,
+    ),
 }
 
 
@@ -303,10 +380,17 @@ def stage_filters(settings: Mapping[str, Any], stage: str = "final") -> list[Fil
                 f"supported: {', '.join(sorted(METRICS))}"
             )
             raise ValueError(message)
-        if any(f.name == name for f in filters):  # the stage's own threshold stands (upstream's setdefault)
+        if any(
+            f.name == name for f in filters
+        ):  # the stage's own threshold stands (upstream's setdefault)
             continue
         filters.append(
-            Filter(name, float(entry["threshold"]), bool(entry.get("higher", True)), entry.get("mandatory", True) is not False)
+            Filter(
+                name,
+                float(entry["threshold"]),
+                bool(entry.get("higher", True)),
+                entry.get("mandatory", True) is not False,
+            )
         )
     return filters
 
@@ -332,9 +416,15 @@ def evaluate_filters(
 # --------------------------------------------------------------------------------
 # redesign
 # --------------------------------------------------------------------------------
-def structure_of(positions: torch.Tensor, atom_mask: torch.Tensor, aatype: str, target_len: int, residue_index: torch.Tensor) -> Any:
+def structure_of(
+    positions: torch.Tensor,
+    atom_mask: torch.Tensor,
+    aatype: str,
+    target_len: int,
+    residue_index: torch.Tensor,
+) -> Any:
     """The complex as an MPNN backbone: N, CA, C, O of each residue, the target chain ``A`` then the binder ``B``."""
-    from foldjet.design.structure import Structure  # noqa: PLC0415
+    from foldjet.design.structure import Structure
 
     pos = positions.float().cpu().numpy()
     mask = atom_mask.float().cpu().numpy() > 0.5
@@ -374,10 +464,16 @@ def redesign(
     Duplicates (of each other and of ``seen``) are redrawn, up to ``redraws`` empty
     rounds in a row, as upstream's ``distinct_sequence_candidates`` does.
     """
-    from foldjet.design.mpnn.generate import generate  # noqa: PLC0415
+    from foldjet.design.mpnn.generate import generate
 
     target_len = len(target_sequence)
-    structure = structure_of(positions, atom_mask, target_sequence + binder_sequence, target_len, residue_index)
+    structure = structure_of(
+        positions,
+        atom_mask,
+        target_sequence + binder_sequence,
+        target_len,
+        residue_index,
+    )
     fixed = np.zeros(len(structure.sequence), dtype=bool)
     fixed[target_len:] = held.cpu().numpy()
     drawn: dict[str, None] = {}
@@ -385,8 +481,14 @@ def redesign(
     empty, round_ = 0, 0
     while len(drawn) < candidates and empty <= redraws:
         designs = generate(
-            mpnn, structure, sequences=candidates - len(drawn), temperature=temperature,
-            designed_chains=("B",), fixed=fixed, omit=omit, seed=seed + 1000 * round_,
+            mpnn,
+            structure,
+            sequences=candidates - len(drawn),
+            temperature=temperature,
+            designed_chains=("B",),
+            fixed=fixed,
+            omit=omit,
+            seed=seed + 1000 * round_,
         )
         fresh = 0
         for design in designs:
@@ -433,6 +535,7 @@ class Validator:
             ``enough_passing_sequences``, ``validation_recycles``, ``redesign_interface``,
             ``min_*_final``, ``filters``).
         out: directory for ``candidates.csv`` and the accepted structures.
+
     """
 
     def __init__(
@@ -468,7 +571,9 @@ class Validator:
         self.seconds[key] = self.seconds.get(key, 0.0) + (now - since)
         return now
 
-    def _judge(self, sequence: str, target_sequence: str) -> tuple[list[str], Prediction, int]:
+    def _judge(
+        self, sequence: str, target_sequence: str
+    ) -> tuple[list[str], Prediction, int]:
         """Refold on each held-out set until a confidence check fails or none could pass; the ensemble.
 
         A candidate fails at once if a set's own confidence misses a threshold. After a
@@ -532,8 +637,16 @@ class Validator:
         mark = time.perf_counter()
         with phase("validate.redesign"):
             sequences = redesign(
-                self.mpnn, positions, atom_mask, target_sequence, binder_sequence, residue_index,
-                candidates=count, seed=seed, held=held, omit=self.omit,
+                self.mpnn,
+                positions,
+                atom_mask,
+                target_sequence,
+                binder_sequence,
+                residue_index,
+                candidates=count,
+                seed=seed,
+                held=held,
+                omit=self.omit,
             )
         mark = self._took("redesign", mark)
         accepted: list[Candidate] = []
@@ -548,14 +661,23 @@ class Validator:
                 values["i_pDAE"] = METRICS["i_pDAE"][0](prediction) or 0.0
             mark = self._took("filters", mark)
             candidate = Candidate(number, sequence, failed, values, ran, prediction)
-            self.rows.append({"design": f"{name}_candidate{number}", "sequence": sequence,
-                              "outcome": "rejected" if failed else "passed",
-                              "failed_filters": ",".join(failed), "models_run": ran, **values})
+            self.rows.append(
+                {
+                    "design": f"{name}_candidate{number}",
+                    "sequence": sequence,
+                    "outcome": "rejected" if failed else "passed",
+                    "failed_filters": ",".join(failed),
+                    "models_run": ran,
+                    **values,
+                }
+            )
             if not failed:
                 accepted.append(candidate)
                 if len(accepted) >= enough:
                     break
-        kept = sorted(accepted, key=lambda c: -c.metrics.get("i_pDAE", -math.inf))[:keep]
+        kept = sorted(accepted, key=lambda c: -c.metrics.get("i_pDAE", -math.inf))[
+            :keep
+        ]
         mark = time.perf_counter()
         with phase("validate.write"):
             self._write(name, kept, total)
@@ -565,7 +687,7 @@ class Validator:
     def _write(self, name: str, kept: Sequence[Candidate], total: int) -> None:
         if self.out is None:
             return
-        from foldjet.design.hallucination.designs import _pdb_text  # noqa: PLC0415
+        from foldjet.design.hallucination.designs import _pdb_text
 
         self.out.mkdir(parents=True, exist_ok=True)
         columns: list[str] = []
@@ -583,5 +705,6 @@ class Validator:
                 "aatype": self._target + candidate.sequence,
                 "target_len": prediction.target_len,
             }
-            (self.out / f"{name}_candidate{candidate.number}.pdb").write_text(_pdb_text(payload))
-
+            (self.out / f"{name}_candidate{candidate.number}.pdb").write_text(
+                _pdb_text(payload)
+            )

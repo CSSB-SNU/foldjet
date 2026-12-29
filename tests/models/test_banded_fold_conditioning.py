@@ -204,7 +204,7 @@ def test_release_fold_state_tolerates_an_engine_without_release_dead_inputs(
 def test_run_trunk_releases_the_previous_fold_first():
     order = []
 
-    class Stop(Exception):  # noqa: N818 - a control-flow sentinel, not an error
+    class Stop(Exception):
         pass
 
     def prepare(batch) -> None:

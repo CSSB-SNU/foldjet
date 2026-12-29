@@ -35,8 +35,10 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from foldjet.utils import seed as seeding
-from foldjet.design.generation.sequence_base import chain_fasta, require_positive_temperature
+from foldjet.design.generation.sequence_base import (
+    chain_fasta,
+    require_positive_temperature,
+)
 from foldjet.design.sequence.core import (
     counted_positions,
     decoding_orders,
@@ -46,6 +48,7 @@ from foldjet.design.sequence.core import (
     negative_log_likelihood,
 )
 from foldjet.design.structure import ALPHABET, BUCKET, bucketed
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -216,7 +219,7 @@ class _Decode:
         triton: bool,
         argmax: bool = False,
     ) -> None:
-        from foldjet_engine.modules.mpnn import build_decoding_masks  # noqa: PLC0415
+        from foldjet_engine.modules.mpnn import build_decoding_masks
 
         self.model = model
         self.encoded = encoded
@@ -311,9 +314,7 @@ class _Decode:
         for table, step in zip(self.encoder_table, self.projection, strict=True):
             table.copy_(step.encoder_term(nodes))
 
-    def restart(
-        self, order: torch.Tensor, gumbel: torch.Tensor | None = None
-    ) -> None:
+    def restart(self, order: torch.Tensor, gumbel: torch.Tensor | None = None) -> None:
         """Take a new decoding order and put the state back to the first step."""
         self.order.copy_(order)
         if gumbel is not None:
@@ -419,9 +420,15 @@ class _Decode:
         *other* thread of the process, so a pinned-memory loader or a writer thread
         running beside a decode would kill the capture, intermittently.
         """
-        from foldjet.design.graphs import capture_step  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step
 
-        self.graph, _ = capture_step(self.step, warmup=3, reset=self.reset, around=uncached_autocast(), synchronize=False)
+        self.graph, _ = capture_step(
+            self.step,
+            warmup=3,
+            reset=self.reset,
+            around=uncached_autocast(),
+            synchronize=False,
+        )
 
     def run(self, steps: int | None = None) -> None:
         """Decode ``steps`` positions (default every one the tensors hold).

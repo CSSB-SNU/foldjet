@@ -85,7 +85,9 @@ def test_graph_refuses_what_it_does_not_compute():
     assert "state" in rfd4_optim.unsupported([adam])
     adam.step()
     assert rfd4_optim.unsupported([adam]) is None
-    assert "optimizer SGD" in rfd4_optim.unsupported([torch.optim.SGD([parameter], lr=1.0)])
+    assert "optimizer SGD" in rfd4_optim.unsupported(
+        [torch.optim.SGD([parameter], lr=1.0)]
+    )
     decayed = copy.deepcopy(adam)
     decayed.param_groups[0]["weight_decay"] = 0.1
     decayed.param_groups[0]["params"] = [parameter]
@@ -98,14 +100,24 @@ def test_fused_muon_matches_the_torch_op_graph(monkeypatch):
     if torch.cuda.get_device_capability() != (9, 0):
         pytest.skip("the fused passes are H100 kernels")
     torch.manual_seed(0)
-    shapes = [(96, 32), (32, 96), (64, 64), (64, 64), (128, 16), (24,), (8,)]  # wide, tall, square, repeated, vectors
+    shapes = [
+        (96, 32),
+        (32, 96),
+        (64, 64),
+        (64, 64),
+        (128, 16),
+        (24,),
+        (8,),
+    ]  # wide, tall, square, repeated, vectors
     runs = {}
     from foldjet.config import scoped_config
 
     for fused in (False, True):
         with scoped_config({"design.rfd4.fused_opt": fused}):
             torch.manual_seed(1)
-            parameters = [torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes]
+            parameters = [
+                torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes
+            ]
             optimizers = _build(parameters)
             for parameter in parameters:
                 parameter.grad = torch.zeros_like(parameter)
@@ -126,7 +138,12 @@ def test_fused_muon_matches_the_torch_op_graph(monkeypatch):
     for a, b in zip(runs[False][0], runs[True][0], strict=True):
         torch.testing.assert_close(b, a, rtol=1e-4, atol=1e-6)
     for a, b in zip(runs[False][0][:5], runs[True][0][:5], strict=True):
-        torch.testing.assert_close(runs[True][1].state[b]["momentum_buffer"], runs[False][1].state[a]["momentum_buffer"], rtol=0, atol=0)
+        torch.testing.assert_close(
+            runs[True][1].state[b]["momentum_buffer"],
+            runs[False][1].state[a]["momentum_buffer"],
+            rtol=0,
+            atol=0,
+        )
 
 
 def test_fused_average_matches_the_ema_callback():
@@ -140,7 +157,9 @@ def test_fused_average_matches_the_ema_callback():
     update = get_ema_multi_avg_fn(decay)
     shapes = [(96, 32), (32, 96), (64, 64), (64, 64), (128, 16), (24,), (8,)]
     torch.manual_seed(1)
-    parameters = [torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes]
+    parameters = [
+        torch.randn(s, device="cuda").mul(0.1).requires_grad_() for s in shapes
+    ]
     optimizers = _build(parameters)
     for parameter in parameters:
         parameter.grad = torch.zeros_like(parameter)
@@ -151,8 +170,11 @@ def test_fused_average_matches_the_ema_callback():
     fused = [p.detach().clone() for p in parameters]  # averaged by the kernels
     reference = [p.detach().clone() for p in parameters]  # by the callback's function
     graph = rfd4_optim.OptimizerGraph(
-        optimizers, clip=1.0, skip_nan=True,
-        average={id(p): a for p, a in zip(parameters, fused, strict=True)}, average_weight=1 - decay,
+        optimizers,
+        clip=1.0,
+        skip_nan=True,
+        average={id(p): a for p, a in zip(parameters, fused, strict=True)},
+        average_weight=1 - decay,
     )
     assert graph.averaged == {id(p) for p in parameters}
     for step in range(1, 6):
@@ -180,8 +202,12 @@ def test_gemm_beta_matches_baddbmm():
         for b in (bt.transpose(-1, -2), bt.transpose(-1, -2).contiguous()):
             got = ops.gemm_beta(a, b, c, alpha=-4.7750, beta=2.0315)
             ref = torch.baddbmm(c, a, b, beta=2.0315, alpha=-4.7750)
-            exact = torch.baddbmm(c.double(), a.double(), b.double(), beta=2.0315, alpha=-4.7750)
-            err_got, err_ref = ((x.double() - exact).pow(2).mean().sqrt() for x in (got, ref))
+            exact = torch.baddbmm(
+                c.double(), a.double(), b.double(), beta=2.0315, alpha=-4.7750
+            )
+            err_got, err_ref = (
+                (x.double() - exact).pow(2).mean().sqrt() for x in (got, ref)
+            )
             assert got.dtype == torch.bfloat16 and got.shape == ref.shape
             assert err_got <= 1.05 * err_ref + 1e-6
             torch.testing.assert_close(got, ref, rtol=1.6e-2, atol=1e-2)

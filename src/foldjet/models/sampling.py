@@ -1,5 +1,4 @@
 # Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """Checkpoint-facing argument adapters for the engine's common diffusion runtime.
 
 This module owns argument names only. Noise, augmentation, schedules, sample
@@ -53,13 +52,9 @@ def sample_diffusion(
     """Adapt released argument layouts to one clean-coordinate denoiser."""
     device, dtype = (s_inputs.device, s_inputs.dtype)
     generator = (
-        None
-        if rollout_seed is None
-        else seedlib.make_generator(rollout_seed, device)
+        None if rollout_seed is None else seedlib.make_generator(rollout_seed, device)
     )
-    numpy_rng = (
-        None if rollout_seed is None else seedlib.numpy_generator(rollout_seed)
-    )
+    numpy_rng = None if rollout_seed is None else seedlib.numpy_generator(rollout_seed)
     context = {
         "input_feature_dict": input_feature_dict,
         "s_inputs": s_inputs,

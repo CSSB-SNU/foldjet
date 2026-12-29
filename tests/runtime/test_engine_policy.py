@@ -48,7 +48,7 @@ class _Ladder(nn.Module):
 
     backends = ("pytorch", "triton", "cuda")
 
-    def __init__(self, limit: int, triton_refuses: bool = False) -> None:  # noqa: FBT001, FBT002 - test helper
+    def __init__(self, limit: int, triton_refuses: bool = False) -> None:
         super().__init__()
         self.backend, self.limit, self.triton_refuses = "pytorch", limit, triton_refuses
 

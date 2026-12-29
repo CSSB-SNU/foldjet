@@ -102,7 +102,7 @@ def test_runtime_imports_nothing_of_the_legacy_released_graph():
         "assert not bad, bad\n"
         "assert 'foldjet.modules.dense.pairformer' not in sys.modules\n"
     )
-    done = subprocess.run(  # noqa: S603 - fixed argv, literal code
+    done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stderr[-2000:]

@@ -30,7 +30,12 @@ def default_mask(altloc_ids: np.ndarray) -> np.ndarray:
     return np.isin(altloc_ids, tuple(DEFAULT_IDS))
 
 
-def _groups(chain_id: np.ndarray, res_id: np.ndarray, altloc_ids: np.ndarray, non_default: np.ndarray) -> dict:
+def _groups(
+    chain_id: np.ndarray,
+    res_id: np.ndarray,
+    altloc_ids: np.ndarray,
+    non_default: np.ndarray,
+) -> dict:
     groups: dict[tuple[str, int], dict[str, list[int]]] = {}
     for idx in np.flatnonzero(non_default).tolist():
         key = (str(chain_id[idx]), int(res_id[idx]))
@@ -38,26 +43,33 @@ def _groups(chain_id: np.ndarray, res_id: np.ndarray, altloc_ids: np.ndarray, no
         if letters is None:
             letters = groups[key] = defaultdict(list)
         letters[str(altloc_ids[idx])].append(idx)
-    return {k: {lt: np.array(v, dtype=int) for lt, v in letters.items()} for k, letters in groups.items()}
+    return {
+        k: {lt: np.array(v, dtype=int) for lt, v in letters.items()}
+        for k, letters in groups.items()
+    }
 
 
-def _proximity_pairs(groups: dict, coord: np.ndarray) -> list[tuple[tuple[str, int], tuple[str, int]]]:
-    from scipy.spatial import cKDTree  # noqa: PLC0415
+def _proximity_pairs(
+    groups: dict, coord: np.ndarray
+) -> list[tuple[tuple[str, int], tuple[str, int]]]:
+    from scipy.spatial import cKDTree
 
     idx, keys = [], []
     for key, letters in groups.items():
         for arr in letters.values():
             idx.extend(arr.tolist())
             keys.extend([key] * len(arr))
-    if len(idx) < 2:  # noqa: PLR2004
+    if len(idx) < 2:
         return []
     idx_arr = np.array(idx, dtype=int)
     xyz = coord[idx_arr]
     valid = np.flatnonzero(~np.isnan(xyz).any(axis=1))
-    if len(valid) < 2:  # noqa: PLR2004
+    if len(valid) < 2:
         return []
     tree = cKDTree(xyz[valid])
-    pairs = tree.query_pairs(r=max(CLASH_DISTANCE, PROXIMITY_DISTANCE), output_type="ndarray")
+    pairs = tree.query_pairs(
+        r=max(CLASH_DISTANCE, PROXIMITY_DISTANCE), output_type="ndarray"
+    )
     if not len(pairs):
         return []
     d = np.linalg.norm(xyz[valid][pairs[:, 0]] - xyz[valid][pairs[:, 1]], axis=1)
@@ -77,7 +89,7 @@ def _solve(groups: dict, prefs: list, rng: random.Random) -> tuple[dict, set]:
         rng.shuffle(letters)
     parent = {r: r for r in residues}
 
-    def find(x: Any) -> Any:  # noqa: ANN401
+    def find(x: Any) -> Any:
         while parent[x] != x:
             parent[x] = parent[parent[x]]
             x = parent[x]
@@ -96,14 +108,19 @@ def _solve(groups: dict, prefs: list, rng: random.Random) -> tuple[dict, set]:
         rng.shuffle(group)
         if len(group) == 1:
             res = group[0]
-            assignment[res] = options[res][0]  # no clash counts: the first minimum of equal scores
+            assignment[res] = options[res][
+                0
+            ]  # no clash counts: the first minimum of equal scores
         else:
             letters = set()
             for res in group:
                 letters.update(options[res])
             candidates = sorted(letters)
             rng.shuffle(candidates)
-            best = min(candidates, key=lambda lt, g=group: -sum(1 for r in g if lt in options[r]))
+            best = min(
+                candidates,
+                key=lambda lt, g=group: -sum(1 for r in g if lt in options[r]),
+            )
             for res in group:
                 if best in options[res]:
                     assignment[res] = best
@@ -112,17 +129,22 @@ def _solve(groups: dict, prefs: list, rng: random.Random) -> tuple[dict, set]:
     return assignment, omitted
 
 
-def _struct_conn_pairs(block: Any) -> set:  # noqa: ANN401
+def _struct_conn_pairs(block: Any) -> set:
     out: set = set()
     if block is None or "struct_conn" not in block:
         return out
     sc = "struct_conn"
-    c1, a1, c2, a2 = (block.strings(sc, f"ptnr{p}_label_{f}") for p, f in ((1, "asym_id"), (1, "atom_id"), (2, "asym_id"), (2, "atom_id")))
+    c1, a1, c2, a2 = (
+        block.strings(sc, f"ptnr{p}_label_{f}")
+        for p, f in ((1, "asym_id"), (1, "atom_id"), (2, "asym_id"), (2, "atom_id"))
+    )
     s = []
     for p in (1, 2):
         seq = block.strings(sc, f"ptnr{p}_label_seq_id").copy()
         if block.has(sc, f"ptnr{p}_auth_seq_id"):
-            seq[:] = np.where(seq == ".", block.strings(sc, f"ptnr{p}_auth_seq_id"), seq)
+            seq[:] = np.where(
+                seq == ".", block.strings(sc, f"ptnr{p}_auth_seq_id"), seq
+            )
         s.append(seq)
     for x1, y1, z1, x2, y2, z2 in zip(c1, s[0], a1, c2, s[1], a2, strict=False):
         k1, k2 = (str(x1), str(y1), str(z1)), (str(x2), str(y2), str(z2))
@@ -132,20 +154,25 @@ def _struct_conn_pairs(block: Any) -> set:  # noqa: ANN401
 
 
 def _parent_info(res_name: str) -> tuple[str | None, set[str] | None]:
-    from foldjet.structure.aw_prep import _ccd, get_template  # noqa: PLC0415
+    from foldjet.structure.aw_prep import _ccd, get_template
 
     index = _ccd()
     if res_name.upper() not in index:
         return None, None
     block = index.block(res_name.upper())
-    if "chem_comp" not in block or not block.has("chem_comp", "mon_nstd_parent_comp_id"):
+    if "chem_comp" not in block or not block.has(
+        "chem_comp", "mon_nstd_parent_comp_id"
+    ):
         return None, None
     value = block.text("chem_comp", "mon_nstd_parent_comp_id").strip().strip("'\"")
     if value in ("?", ".", ""):
         return None, None
     parent = value.upper()
     try:
-        child_t, parent_t = get_template(res_name, "remove"), get_template(parent, "remove")
+        child_t, parent_t = (
+            get_template(res_name, "remove"),
+            get_template(parent, "remove"),
+        )
     except Exception:  # noqa: BLE001
         return parent, None
     if child_t is None or parent_t is None:
@@ -154,10 +181,12 @@ def _parent_info(res_name: str) -> tuple[str | None, set[str] | None]:
     return parent, (pa if pa < ca else None)
 
 
-def _apply_parent_fallbacks(arr: dict, mask: np.ndarray, groups: dict, omitted: set, block: Any) -> dict:  # noqa: ANN401
-    from scipy.spatial import cKDTree  # noqa: PLC0415
+def _apply_parent_fallbacks(
+    arr: dict, mask: np.ndarray, groups: dict, omitted: set, block: Any
+) -> dict:
+    from scipy.spatial import cKDTree
 
-    from foldjet.structure.aw_funcs import get_polymerization_atoms  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import get_polymerization_atoms
 
     if not omitted:
         return {}
@@ -177,7 +206,9 @@ def _apply_parent_fallbacks(arr: dict, mask: np.ndarray, groups: dict, omitted: 
         parent, parent_atoms = _parent_info(res_name)
         if parent is None or parent_atoms is None:
             continue
-        keep = np.array([arr["atom_name"][i] in parent_atoms for i in indices], dtype=bool)
+        keep = np.array(
+            [arr["atom_name"][i] in parent_atoms for i in indices], dtype=bool
+        )
         fallback = indices[keep]
         if tree is not None and len(fallback):
             fc = coord[fallback]
@@ -190,14 +221,18 @@ def _apply_parent_fallbacks(arr: dict, mask: np.ndarray, groups: dict, omitted: 
                     na, nb_ = str(arr["atom_name"][ci]), str(arr["atom_name"][si])
                     out_a, in_a = get_polymerization_atoms(str(arr["res_name"][ci]))
                     out_b, in_b = get_polymerization_atoms(str(arr["res_name"][si]))
-                    bonded = (na == out_a and nb_ == in_b) or (nb_ == out_b and na == in_a)
+                    bonded = (na == out_a and nb_ == in_b) or (
+                        nb_ == out_b and na == in_a
+                    )
                     if not bonded:
                         ka = (str(arr["chain_id"][ci]), str(arr["res_id"][ci]), na)
                         kb = (str(arr["chain_id"][si]), str(arr["res_id"][si]), nb_)
                         bonded = (ka, kb) in sc_pairs
                     if not bonded:
-                        message = (f"Parent fallback for chain {res_key[0]} res {res_key[1]} ({res_name} -> {parent}) clashes with "
-                                   f"chain {arr['chain_id'][si]} res {arr['res_id'][si]} atom {arr['atom_name'][si]}.")
+                        message = (
+                            f"Parent fallback for chain {res_key[0]} res {res_key[1]} ({res_name} -> {parent}) clashes with "
+                            f"chain {arr['chain_id'][si]} res {arr['res_id'][si]} atom {arr['atom_name'][si]}."
+                        )
                         raise ValueError(message)
         mask[fallback] = True
         out[res_key] = parent
@@ -205,8 +240,16 @@ def _apply_parent_fallbacks(arr: dict, mask: np.ndarray, groups: dict, omitted: 
 
 
 def select_altlocs(
-    altloc_ids: np.ndarray, chain_id: np.ndarray, res_id: np.ndarray, res_name: np.ndarray, atom_name: np.ndarray,
-    coord: np.ndarray, *, mode: str, seed: int | None, block: Any = None,  # noqa: ANN401
+    altloc_ids: np.ndarray,
+    chain_id: np.ndarray,
+    res_id: np.ndarray,
+    res_name: np.ndarray,
+    atom_name: np.ndarray,
+    coord: np.ndarray,
+    *,
+    mode: str,
+    seed: int | None,
+    block: Any = None,
 ) -> tuple[np.ndarray, dict]:
     """``(keep mask, {(chain, res_id): parent code})`` of an altloc choice; the parent codes rename fallback residues."""
     defaults = default_mask(altloc_ids)
@@ -219,7 +262,13 @@ def select_altlocs(
         mask = defaults.copy()
         for key, letter in assignment.items():
             mask[groups[key][letter]] = True
-        arr = {"coord": coord, "chain_id": chain_id, "res_id": res_id, "res_name": res_name, "atom_name": atom_name}
+        arr = {
+            "coord": coord,
+            "chain_id": chain_id,
+            "res_id": res_id,
+            "res_name": res_name,
+            "atom_name": atom_name,
+        }
         return mask, _apply_parent_fallbacks(arr, mask, groups, omitted, block)
     if mode in ("first", "random_per_chain"):
         mask = defaults.copy()
@@ -232,5 +281,7 @@ def select_altlocs(
                 mask |= cm & (altloc_ids == chosen)
         return mask, {}
     if mode not in altloc_ids:
-        raise ValueError(f"Altloc '{mode}' not found. Available: {[a for a in np.unique(altloc_ids) if str(a).isalpha()]}")
+        raise ValueError(
+            f"Altloc '{mode}' not found. Available: {[a for a in np.unique(altloc_ids) if str(a).isalpha()]}"
+        )
     return defaults | (altloc_ids == mode), {}

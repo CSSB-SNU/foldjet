@@ -34,14 +34,16 @@ def select_files(model_dir: str | Path) -> tuple[list[Path], bool]:
     ):
         models: dict[str, list[Path]] = {}
         for p in files:
-            if (m := re.fullmatch(pattern, p.name)):
+            if m := re.fullmatch(pattern, p.name):
                 models.setdefault(m.group("m"), []).append(p)
         if models:
             if len(models) > 1:
                 message = f"several models in {root}: {sorted(models)}"
                 raise RuntimeError(message)
             ((_, found),) = models.items()
-            return sorted(found, key=lambda p: [int(n) for n in re.findall(r"\d+", p.name)] or [0]), compressed
+            return sorted(
+                found, key=lambda p: [int(n) for n in re.findall(r"\d+", p.name)] or [0]
+            ), compressed
     message = f"no .bin / .bin.zst model file in {root}"
     raise FileNotFoundError(message)
 
@@ -63,7 +65,9 @@ def read_records(stream: io.BufferedIOBase) -> Iterator[tuple[str, str, np.ndarr
         shape = struct.unpack_from(f"<{ndim}i", body, ns + nn_ + nd)
         data = body[len(body) - nbytes :]
         if dtype == "bfloat16":  # numpy has no bfloat16: widen to float32 (exact)
-            wide = (np.frombuffer(data, dtype=np.uint16).astype(np.uint32) << 16).view(np.float32)
+            wide = (np.frombuffer(data, dtype=np.uint16).astype(np.uint32) << 16).view(
+                np.float32
+            )
             yield scope, name, wide.reshape(shape)
         else:
             yield scope, name, np.frombuffer(data, dtype=np.dtype(dtype)).reshape(shape)
@@ -82,7 +86,7 @@ def read_checkpoint(model_dir: str | Path) -> dict[str, np.ndarray]:
         def readable(self) -> bool:
             return True
 
-        def readinto(self, b) -> int:  # noqa: ANN001
+        def readinto(self, b) -> int:
             while self.i < len(self.handles):
                 n = self.handles[self.i].readinto(b)
                 if n:
@@ -100,7 +104,7 @@ def read_checkpoint(model_dir: str | Path) -> dict[str, np.ndarray]:
         buffered = io.BufferedReader(raw, buffer_size=1 << 22)
         if compressed:
             try:
-                import zstandard  # noqa: PLC0415
+                import zstandard
             except ImportError as error:
                 message = "reading generator.bin.zst needs the zstandard package (pip install zstandard)"
                 raise ImportError(message) from error
@@ -116,17 +120,24 @@ def read_checkpoint(model_dir: str | Path) -> dict[str, np.ndarray]:
         message = f"no parameters in {model_dir}"
         raise FileNotFoundError(message)
     # Flax saves under an optional ``params`` root
-    return {(k[len("params/") :] if k.startswith("params/") else k): v for k, v in out.items()}
+    return {(k.removeprefix("params/")): v for k, v in out.items()}
 
 
 def write_checkpoint(flat: dict[str, np.ndarray], path: str | Path) -> None:
     """The inverse (zstd stream), for tests and for converting a random-initialised parameter set -- never used on real weights."""
-    import zstandard  # noqa: PLC0415
+    import zstandard
 
     buf = io.BytesIO()
     for key, arr in flat.items():
         scope, name = key.rsplit("/", 1)
         a = np.ascontiguousarray(arr)
         sb, nb, db = scope.encode(), name.encode(), str(a.dtype).encode()
-        buf.write(_HEADER.pack(len(sb), len(nb), len(db), a.ndim, a.nbytes) + sb + nb + db + struct.pack(f"<{a.ndim}i", *a.shape) + a.tobytes())
+        buf.write(
+            _HEADER.pack(len(sb), len(nb), len(db), a.ndim, a.nbytes)
+            + sb
+            + nb
+            + db
+            + struct.pack(f"<{a.ndim}i", *a.shape)
+            + a.tobytes()
+        )
     Path(path).write_bytes(zstandard.ZstdCompressor(level=3).compress(buf.getvalue()))

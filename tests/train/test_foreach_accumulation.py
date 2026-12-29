@@ -124,6 +124,9 @@ def test_switch_off():
     params = trainable(model)
     for p in params:
         p.grad = torch.zeros_like(p)
-    with scoped_config({"runtime.foreach_grad_accum": False}), foreach_accumulation(params):
+    with (
+        scoped_config({"runtime.foreach_grad_accum": False}),
+        foreach_accumulation(params),
+    ):
         # autograd accumulates into them itself
         assert all(p.grad is not None for p in params)

@@ -1,4 +1,4 @@
-# ruff: noqa: E501, D205, D209, D400, D415, D102, TC003, PLC0415, PLR1711
+# ruff: noqa: D209, D400, D415
 """``design sample --model caliby`` and ``design generate ... --mpnn-model caliby``: the files and the summary table of the MPNN route, with the Potts
 energy in place of the NLL.
 
@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from foldjet.design.fused import SequenceStage
-from foldjet.design.generation.sequence_base import SummaryTable, reader_workers, round_up, run_record
+from foldjet.design.generation.sequence_base import (
+    SummaryTable,
+    reader_workers,
+    round_up,
+    run_record,
+)
 from foldjet.design.inputs import Backbone, Options, backbone_seed
 
 if TYPE_CHECKING:
@@ -72,13 +77,24 @@ def held_positions(structure: Structure, options: Options, plan: Plan) -> np.nda
         chains = options.chains if options.chains is not None else plan.chains
         held |= interface_mask(structure, chains, plan.fix_interface)
     return held
+
+
 def start_one(
-    model: Any, structure: Structure, name: str, options: Options, plan: Plan, members: tuple[Structure, ...]
+    model: Any,
+    structure: Structure,
+    name: str,
+    options: Options,
+    plan: Plan,
+    members: tuple[Structure, ...],
 ) -> tuple[Pending, float, int]:
     """Enqueue the design of ``structure`` on the card: ``(the pending designs, the temperature used, the seed used)``."""
     from foldjet.design.caliby import generate
 
-    seed = options.seed if options.seed is not None else (backbone_seed(plan.seed, name) if plan.per_backbone_seed else plan.seed)
+    seed = (
+        options.seed
+        if options.seed is not None
+        else (backbone_seed(plan.seed, name) if plan.per_backbone_seed else plan.seed)
+    )
     heat = options.temperature or plan.temperature
     pending = generate.start(
         model,
@@ -99,7 +115,12 @@ def start_one(
 
 
 def design_one(
-    model: Any, structure: Structure, name: str, options: Options, plan: Plan, members: tuple[Structure, ...]
+    model: Any,
+    structure: Structure,
+    name: str,
+    options: Options,
+    plan: Plan,
+    members: tuple[Structure, ...],
 ) -> tuple[list[Design], float, int]:
     """Design ``structure``: ``(designs, the temperature used, the seed used)``."""
     pending, heat, seed = start_one(model, structure, name, options, plan, members)
@@ -109,32 +130,73 @@ def design_one(
 class Sink:
     """Write what a finished backbone becomes: ``<name>.fa`` (on ``writer``, anything with ``submit``) and a ``summary.tsv`` row."""
 
-    def __init__(self, table: Any, writer: Any, out_dir: Path, plan: Plan, members: int) -> None:
-        self.table, self.writer, self.out_dir, self.plan, self.members = table, writer, out_dir, plan, members
+    def __init__(
+        self, table: Any, writer: Any, out_dir: Path, plan: Plan, members: int
+    ) -> None:
+        self.table, self.writer, self.out_dir, self.plan, self.members = (
+            table,
+            writer,
+            out_dir,
+            plan,
+            members,
+        )
         self.futures: list = []
         self.ok = 0
         self.failures = 0
 
-    def success(self, index: int, name: str, where: object, structure: Structure, designs: list[Design], heat: float, seed: int) -> None:
+    def success(
+        self,
+        index: int,
+        name: str,
+        where: object,
+        structure: Structure,
+        designs: list[Design],
+        heat: float,
+        seed: int,
+    ) -> None:
         from foldjet.design.caliby import generate
 
         target = self.out_dir / f"{name}.fa"
-        self.futures.append(self.writer.submit(target.write_text, generate.fasta(structure, designs, name=name, temperature=heat)))
+        self.futures.append(
+            self.writer.submit(
+                target.write_text,
+                generate.fasta(structure, designs, name=name, temperature=heat),
+            )
+        )
         energies = [d.energy for d in designs]
         self.ok += 1
         self.table.add(
             {
-                "index": index, "name": name, "path": where, "status": "ok", "residues": len(structure.sequence),
-                "bucket": round_up(len(structure.sequence)), "designed_residues": int(designs[0].designed.sum()), "seed": seed,
-                "temperature": heat, "sweeps": self.plan.sweeps, "sequences": len(designs), "energy_min": f"{min(energies):.4f}",
+                "index": index,
+                "name": name,
+                "path": where,
+                "status": "ok",
+                "residues": len(structure.sequence),
+                "bucket": round_up(len(structure.sequence)),
+                "designed_residues": int(designs[0].designed.sum()),
+                "seed": seed,
+                "temperature": heat,
+                "sweeps": self.plan.sweeps,
+                "sequences": len(designs),
+                "energy_min": f"{min(energies):.4f}",
                 "energy_mean": f"{sum(energies) / len(energies):.4f}",
-                "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}", "ensemble": self.members + 1, "fasta": target,
+                "recovery_mean": f"{sum(d.recovery for d in designs) / len(designs):.4f}",
+                "ensemble": self.members + 1,
+                "fasta": target,
             }
         )
 
     def failure(self, index: int, name: str, where: object, reason: object) -> None:
         self.failures += 1
-        self.table.add({"index": index, "name": name, "path": where, "status": "error", "error": str(reason)})
+        self.table.add(
+            {
+                "index": index,
+                "name": name,
+                "path": where,
+                "status": "error",
+                "error": str(reason),
+            }
+        )
 
     def wait(self) -> None:
         for future in self.futures:
@@ -149,13 +211,24 @@ class Overlap:
     submission order; a backbone that fails to start is recorded after the ones before it. :meth:`flush` finishes the last one.
     """
 
-    def __init__(self, model: Any, plan: Plan, members: tuple[Structure, ...], sink: Sink) -> None:
+    def __init__(
+        self, model: Any, plan: Plan, members: tuple[Structure, ...], sink: Sink
+    ) -> None:
         self.model, self.plan, self.members, self.sink = model, plan, members, sink
         self._held: tuple[Any, ...] | None = None
 
-    def submit(self, index: int, name: str, where: object, structure: Structure, options: Options) -> None:
+    def submit(
+        self,
+        index: int,
+        name: str,
+        where: object,
+        structure: Structure,
+        options: Options,
+    ) -> None:
         try:
-            started = start_one(self.model, structure, name, options, self.plan, self.members)
+            started = start_one(
+                self.model, structure, name, options, self.plan, self.members
+            )
         except (ValueError, RuntimeError) as error:
             self.flush()
             self.sink.failure(index, name, where, error)
@@ -205,12 +278,26 @@ def run_sample(
 
     started = time.perf_counter()
     out_dir.mkdir(parents=True, exist_ok=True)
-    pending = [b for b in backbones if not (skip_existing and (out_dir / f"{b.name}.fa").exists())]
-    table = SummaryTable(summary or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=skip_existing)
-    reading = Readahead([b.path for b in pending], workers=reader_workers(read_workers))  # before any thread or CUDA context
+    pending = [
+        b
+        for b in backbones
+        if not (skip_existing and (out_dir / f"{b.name}.fa").exists())
+    ]
+    table = SummaryTable(
+        summary or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=skip_existing
+    )
+    reading = Readahead(
+        [b.path for b in pending], workers=reader_workers(read_workers)
+    )  # before any thread or CUDA context
     warming = warm(device) if callable(warm) else None
     loading = time.perf_counter()
-    model = generate.load_model(checkpoint, backend=backend, device=device, precision=precision, random_seed=random_weights)
+    model = generate.load_model(
+        checkpoint,
+        backend=backend,
+        device=device,
+        precision=precision,
+        random_seed=random_weights,
+    )
     members = tuple(read_structure(path) for path in ensemble)
     if warming is not None:
         warming.join(timeout=60)
@@ -225,7 +312,9 @@ def run_sample(
                 overlap.flush()
                 sink.failure(index, backbone.name, backbone.path, parsed)
                 continue
-            overlap.submit(index, backbone.name, backbone.path, parsed, backbone.options)
+            overlap.submit(
+                index, backbone.name, backbone.path, parsed, backbone.options
+            )
         overlap.flush()
         sink.wait()
     finally:
@@ -245,7 +334,11 @@ def run_sample(
         wall=wall,
         loaded=loaded,
         settings=record,
-        middle={"sequences_per_backbone": plan.num, "temperature": plan.temperature, "sweeps": plan.sweeps},
+        middle={
+            "sequences_per_backbone": plan.num,
+            "temperature": plan.temperature,
+            "sweeps": plan.sweeps,
+        },
     )
 
 
@@ -255,34 +348,69 @@ class CalibyStage(SequenceStage):
     over one Potts model, one CUDA graph per 50 sweeps)."""
 
     def __init__(
-        self, checkpoint: Path | None, out_dir: Path, *, caliby: dict[str, Any], model: Any = None, **keywords: Any
+        self,
+        checkpoint: Path | None,
+        out_dir: Path,
+        *,
+        caliby: dict[str, Any],
+        model: Any = None,
+        **keywords: Any,
     ) -> None:
         from foldjet.design.caliby import generate
 
         started = time.perf_counter()
         device = keywords.get("device", "cuda")
-        loaded = model if model is not None else generate.load_model(
-            checkpoint, backend=keywords.get("backend") or "auto", device=device, precision=keywords.get("precision", "fp32")
+        loaded = (
+            model
+            if model is not None
+            else generate.load_model(
+                checkpoint,
+                backend=keywords.get("backend") or "auto",
+                device=device,
+                precision=keywords.get("precision", "fp32"),
+            )
         )
-        super().__init__(checkpoint, out_dir, model=loaded, **{k: v for k, v in keywords.items() if k != "argmax"})
+        super().__init__(
+            checkpoint,
+            out_dir,
+            model=loaded,
+            **{k: v for k, v in keywords.items() if k != "argmax"},
+        )
         self.load_seconds = time.perf_counter() - started
         self.backend = loaded.backend
         self.plan = Plan(
-            seed=keywords.get("seed", 0), per_backbone_seed=True, num=keywords.get("num", 1), temperature=keywords.get("temperature", 0.01),
-            sweeps=caliby.get("sweeps") or generate.DEFAULT_SWEEPS, regularize=caliby.get("regularize") or "lcp", chains=tuple(keywords.get("chains", ())),
-            fixed=tuple(keywords.get("fixed", ())), redesign=tuple(keywords.get("redesigned", ())), fix_interface=keywords.get("fix_interface", 0.0),
-            omit=keywords.get("omit", "X"), bias=dict(keywords.get("amino_acids") or {}), graph=keywords.get("graph", True),
+            seed=keywords.get("seed", 0),
+            per_backbone_seed=True,
+            num=keywords.get("num", 1),
+            temperature=keywords.get("temperature", 0.01),
+            sweeps=caliby.get("sweeps") or generate.DEFAULT_SWEEPS,
+            regularize=caliby.get("regularize") or "lcp",
+            chains=tuple(keywords.get("chains", ())),
+            fixed=tuple(keywords.get("fixed", ())),
+            redesign=tuple(keywords.get("redesigned", ())),
+            fix_interface=keywords.get("fix_interface", 0.0),
+            omit=keywords.get("omit", "X"),
+            bias=dict(keywords.get("amino_acids") or {}),
+            graph=keywords.get("graph", True),
         )
         self.table.close()
-        self.table = SummaryTable(keywords.get("summary") or out_dir / "summary.tsv", SUMMARY_COLUMNS, append=False)
+        self.table = SummaryTable(
+            keywords.get("summary") or out_dir / "summary.tsv",
+            SUMMARY_COLUMNS,
+            append=False,
+        )
         self.caliby_sink = Sink(self.table, self.writer, out_dir, self.plan, 0)
-        self.sink = self.caliby_sink  # the base class waits on it and reads ok / failures
+        self.sink = (
+            self.caliby_sink
+        )  # the base class waits on it and reads ok / failures
         self.stage_name = "caliby"
 
     def _sample(self, stream: Iterator[tuple[int, str, Any]]) -> None:
         overlap = Overlap(self.model, self.plan, (), self.caliby_sink)
         for index, name, structure in stream:
-            overlap.submit(index, name, self.where.get(index), structure, self.options[name])
+            overlap.submit(
+                index, name, self.where.get(index), structure, self.options[name]
+            )
         overlap.flush()
 
     def report(self) -> dict[str, object]:

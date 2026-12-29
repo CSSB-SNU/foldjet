@@ -22,7 +22,7 @@ class DiffusionScheduler(ABC):
     def sample_noise(
         self,
         batch_size: int,
-        uniform: bool = False,  # noqa: FBT001, FBT002 - public signature
+        uniform: bool = False,
     ) -> (
         Float[torch.Tensor, ...]
         | tuple[

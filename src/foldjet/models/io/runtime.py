@@ -1,5 +1,4 @@
 # Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """Shared model execution, validation and output loop."""
 
 from __future__ import annotations
@@ -423,7 +422,7 @@ def sample_diffusion(
 def run(request: Request) -> int:
     """Compatibility CLI writer around the library execution primitive."""
     for result in predict(request):
-        print(  # noqa: T201 - compatibility CLI output
+        print(
             json.dumps(json_value(result.report), indent=2, allow_nan=False), flush=True
         )
     return 0
@@ -486,9 +485,7 @@ def sample_diffusion_group(
                         "mask": torch.tile(mask[None], (a, 1)),
                     }
                 )
-                outputs.append(
-                    model._predict_heads(tr.batch, tr.embeddings, samples)  # noqa: SLF001 - staged entry reuses the model's head step
-                )
+                outputs.append(model._predict_heads(tr.batch, tr.embeddings, samples))
             if not defer:
                 torch.cuda.synchronize()
         elapsed = time.monotonic() - start

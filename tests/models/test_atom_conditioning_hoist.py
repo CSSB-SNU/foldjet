@@ -1,4 +1,3 @@
-# ruff: noqa: E501, FBT001, FBT003
 """The atom stack's conditioning projections made once per fold (``project_cond`` / ``hoisted``) equal the ones made at every call.
 
 ESMFold2's atom stack is FoldJet-own; its AdaLN scales / shifts and output gates read only the atoms' single conditioning, which is the same

@@ -13,10 +13,13 @@ from typing import Any
 import numpy as np
 
 
-def file_component_differences(block: Any) -> list[str]:  # noqa: ANN401, C901
+def file_component_differences(block: Any) -> list[str]:
     """Codes of file-defined components (the ones the reference would register) that differ from the dictionary."""
-    from foldjet.structure.aw_funcs import _BOND_ORDER, _bonds_in_residue  # noqa: PLC0415
-    from foldjet.structure.aw_prep import _base_template  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import (
+        _BOND_ORDER,
+        _bonds_in_residue,
+    )
+    from foldjet.structure.aw_prep import _base_template
 
     c = "chem_comp_atom"
     if c not in block:
@@ -28,9 +31,17 @@ def file_component_differences(block: Any) -> list[str]:  # noqa: ANN401, C901
     bonds: dict[str, dict] = {}
     if "chem_comp_bond" in block:
         b = "chem_comp_bond"
-        for code, x, y, o, f in zip(block.strings(b, "comp_id"), block.strings(b, "atom_id_1"), block.strings(b, "atom_id_2"),
-                                    block.strings(b, "value_order"), block.strings(b, "pdbx_aromatic_flag"), strict=True):
-            bonds.setdefault(code, {})[tuple(sorted((x, y)))] = _BOND_ORDER.get((o.upper(), f), 0)
+        for code, x, y, o, f in zip(
+            block.strings(b, "comp_id"),
+            block.strings(b, "atom_id_1"),
+            block.strings(b, "atom_id_2"),
+            block.strings(b, "value_order"),
+            block.strings(b, "pdbx_aromatic_flag"),
+            strict=True,
+        ):
+            bonds.setdefault(code, {})[tuple(sorted((x, y)))] = _BOND_ORDER.get(
+                (o.upper(), f), 0
+            )
     order = np.argsort(comp, kind="stable")
     sc = comp[order]
     cuts = np.flatnonzero(np.r_[True, sc[1:] != sc[:-1], True])
@@ -47,10 +58,14 @@ def file_component_differences(block: Any) -> list[str]:  # noqa: ANN401, C901
             out.append(f"{code} (atoms)")
         elif elem is not None and t.element.tolist() != elem[rows].tolist():
             out.append(f"{code} (elements)")
-        elif charge is not None and not np.array_equal(np.nan_to_num(charge[rows]).astype(np.int8), t.charge):
+        elif charge is not None and not np.array_equal(
+            np.nan_to_num(charge[rows]).astype(np.int8), t.charge
+        ):
             out.append(f"{code} (charges)")
         else:
-            ref = {tuple(sorted(k)): v for k, v in _bonds_in_residue(code.upper()).items()}
+            ref = {
+                tuple(sorted(k)): v for k, v in _bonds_in_residue(code.upper()).items()
+            }
             if ref != bonds.get(code, {}):
                 out.append(f"{code} (bonds)")
     return out
@@ -76,7 +91,7 @@ def _category_text(name: str, columns: dict[str, np.ndarray], rows: np.ndarray) 
 class _LazyColumns:
     """The columns of one category of the input file, read when asked for."""
 
-    def __init__(self, block: Any, category: str) -> None:  # noqa: ANN401
+    def __init__(self, block: Any, category: str) -> None:
         self._block, self._category = block, category
         self._names = block.items(category)
         self._read: dict[str, np.ndarray] = {}
@@ -84,7 +99,7 @@ class _LazyColumns:
     def __contains__(self, item: object) -> bool:
         return item in self._names
 
-    def __iter__(self):  # noqa: ANN204
+    def __iter__(self):
         return iter(self._names)
 
     def __getitem__(self, item: str) -> np.ndarray:
@@ -93,13 +108,22 @@ class _LazyColumns:
         return self._read[item]
 
 
-_EXTRA_COLUMNS = ("pdbx_stereo_config", "pdbx_aromatic_flag", "pdbx_leaving_atom_flag", "pdbx_backbone_atom_flag",
-                  "pdbx_n_terminal_atom_flag", "pdbx_c_terminal_atom_flag", "alt_atom_id")
+_EXTRA_COLUMNS = (
+    "pdbx_stereo_config",
+    "pdbx_aromatic_flag",
+    "pdbx_leaving_atom_flag",
+    "pdbx_backbone_atom_flag",
+    "pdbx_n_terminal_atom_flag",
+    "pdbx_c_terminal_atom_flag",
+    "alt_atom_id",
+)
 
 
-def _merged_with_dictionary(code: str, rows: np.ndarray, atom_cols: dict[str, np.ndarray]) -> bytes | None:
+def _merged_with_dictionary(
+    code: str, rows: np.ndarray, atom_cols: dict[str, np.ndarray]
+) -> bytes | None:
     """A dictionary component whose file definition authors other annotation columns: the dictionary entry with those columns replaced."""
-    from foldjet.structure.aw_ccd import ccd_index  # noqa: PLC0415
+    from foldjet.structure.aw_ccd import ccd_index
 
     d = ccd_index().block(code.upper())
     c = "chem_comp_atom"
@@ -117,31 +141,55 @@ def _merged_with_dictionary(code: str, rows: np.ndarray, atom_cols: dict[str, np
     cols = {k: d.strings(c, k) for k in d.items(c)}
     cols.update(replaced)
     text = f"data_{code}\n"
-    cc = {k: d.text("chem_comp", k) for k in d.items("chem_comp")} if "chem_comp" in d else {"id": code}
-    text += "".join(f"_chem_comp.{k} {_quote(v.strip().strip(chr(39)).strip(chr(34)))}\n" for k, v in cc.items())
+    cc = (
+        {k: d.text("chem_comp", k) for k in d.items("chem_comp")}
+        if "chem_comp" in d
+        else {"id": code}
+    )
+    text += "".join(
+        f"_chem_comp.{k} {_quote(v.strip().strip(chr(39)).strip(chr(34)))}\n"
+        for k, v in cc.items()
+    )
     text += _category_text(c, cols, np.arange(len(next(iter(cols.values())))))
     if "chem_comp_bond" in d:
         bc = {k: d.strings("chem_comp_bond", k) for k in d.items("chem_comp_bond")}
-        text += _category_text("chem_comp_bond", bc, np.arange(len(next(iter(bc.values())))))
+        text += _category_text(
+            "chem_comp_bond", bc, np.arange(len(next(iter(bc.values()))))
+        )
     return text.encode()
 
 
-def custom_component_blocks(block: Any) -> dict[str, bytes]:  # noqa: ANN401, C901
+def custom_component_blocks(block: Any) -> dict[str, bytes]:
     """CIF text of each file-defined component the reference registers that has no dictionary entry."""
-    from foldjet.structure import aw_ccd  # noqa: PLC0415
-    from foldjet.structure.aw_prep import _base_template, _custom_missing  # noqa: PLC0415
+    from foldjet.structure import aw_ccd
+    from foldjet.structure.aw_prep import (
+        _base_template,
+        _custom_missing,
+    )
 
     c = "chem_comp_atom"
     aw_ccd.CUSTOM_ONLY.clear()
     if c not in block:
         return {}
     comp = block.strings(c, "comp_id")
-    bonds_present = set(block.strings("chem_comp_bond", "comp_id").tolist()) if "chem_comp_bond" in block else set()
+    bonds_present = (
+        set(block.strings("chem_comp_bond", "comp_id").tolist())
+        if "chem_comp_bond" in block
+        else set()
+    )
     types = {}
     if "chem_comp" in block and block.has("chem_comp", "type"):
-        types = dict(zip(block.strings("chem_comp", "id").tolist(), block.strings("chem_comp", "type").tolist(), strict=True))
+        types = dict(
+            zip(
+                block.strings("chem_comp", "id").tolist(),
+                block.strings("chem_comp", "type").tolist(),
+                strict=True,
+            )
+        )
     atom_cols = _LazyColumns(block, c)
-    bond_cols = _LazyColumns(block, "chem_comp_bond") if "chem_comp_bond" in block else {}
+    bond_cols = (
+        _LazyColumns(block, "chem_comp_bond") if "chem_comp_bond" in block else {}
+    )
     out: dict[str, bytes] = {}
     for code in dict.fromkeys(comp.tolist()):
         rows = np.flatnonzero(comp == code)
@@ -156,29 +204,45 @@ def custom_component_blocks(block: Any) -> dict[str, bytes]:  # noqa: ANN401, C9
         if "type_symbol" not in atom_cols:
             raise _custom_missing(f"file component {code} without type_symbol")
         if code not in types:
-            raise _custom_missing(f"file component {code} without a chem_comp type (the reference infers one from the atom names)")
+            raise _custom_missing(
+                f"file component {code} without a chem_comp type (the reference infers one from the atom names)"
+            )
         text = f"data_{code}\n_chem_comp.id {_quote(code)}\n_chem_comp.type {_quote(types[code])}\n"
         text += _category_text(c, atom_cols, rows)
         if code in bonds_present:
-            text += _category_text("chem_comp_bond", bond_cols, np.flatnonzero(bond_cols["comp_id"] == code))
+            text += _category_text(
+                "chem_comp_bond",
+                bond_cols,
+                np.flatnonzero(bond_cols["comp_id"] == code),
+            )
         out[code] = text.encode()
     return out
 
 
-_CACHED = (("aw_ccd", "get_chem_comp_type"), ("aw_funcs", "_ccd_atom_order"), ("aw_funcs", "_bonds_in_residue"), ("aw_link", "polymerization_atoms"),
-           ("aw_link", "leaving_bond_type"), ("aw_prep", "_base_template"), ("aw_prep", "leaving_groups"), ("aw_prep", "_atom_names"), ("aw_prep", "_comp_info"), ("aw_prep", "_missing_of"))
+_CACHED = (
+    ("aw_ccd", "get_chem_comp_type"),
+    ("aw_funcs", "_ccd_atom_order"),
+    ("aw_funcs", "_bonds_in_residue"),
+    ("aw_link", "polymerization_atoms"),
+    ("aw_link", "leaving_bond_type"),
+    ("aw_prep", "_base_template"),
+    ("aw_prep", "leaving_groups"),
+    ("aw_prep", "_atom_names"),
+    ("aw_prep", "_comp_info"),
+    ("aw_prep", "_missing_of"),
+)
 
 
 def _clear_component_caches() -> None:
-    import importlib  # noqa: PLC0415
+    import importlib
 
     for mod, fn in _CACHED:
         f = getattr(importlib.import_module(f"foldjet.structure.{mod}"), fn, None)
         if hasattr(f, "cache_clear"):
             f.cache_clear()
-    import foldjet.structure.aw_funcs as F  # noqa: PLC0415
+    import foldjet.structure.aw_funcs as F
 
-    F._DEFAULTS_CACHE.clear()  # noqa: SLF001
+    F._DEFAULTS_CACHE.clear()
 
 
 class registered_components:  # noqa: N801
@@ -189,15 +253,17 @@ class registered_components:  # noqa: N801
 
     def __enter__(self) -> None:
         if self.texts:
-            from foldjet.structure import aw_ccd  # noqa: PLC0415
-            from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+            from foldjet.structure import aw_ccd
+            from foldjet.structure.io import read_cif_block
 
-            aw_ccd.CUSTOM.update({code: read_cif_block(t) for code, t in self.texts.items()})
+            aw_ccd.CUSTOM.update(
+                {code: read_cif_block(t) for code, t in self.texts.items()}
+            )
             _clear_component_caches()
 
     def __exit__(self, *exc: object) -> None:
         if self.texts:
-            from foldjet.structure import aw_ccd  # noqa: PLC0415
+            from foldjet.structure import aw_ccd
 
             aw_ccd.CUSTOM.clear()
             aw_ccd.CUSTOM_ONLY.clear()
@@ -208,11 +274,11 @@ class registered_components:  # noqa: N801
 _ANALYSIS: dict[bytes, tuple[list[str], dict[str, bytes], set[str], Any]] = {}
 
 
-def _definitions_key(block: Any) -> bytes:  # noqa: ANN401
+def _definitions_key(block: Any) -> bytes:
     """Digest of the text of the file's chem_comp / chem_comp_atom / chem_comp_bond categories (b'' when it has none)."""
-    from hashlib import blake2b  # noqa: PLC0415
+    from hashlib import blake2b
 
-    buf = block._buf.array  # noqa: SLF001
+    buf = block._buf.array
     h = blake2b(digest_size=16)
     found = False
     for cat in ("chem_comp", "chem_comp_atom", "chem_comp_bond"):
@@ -232,9 +298,9 @@ def _definitions_key(block: Any) -> bytes:  # noqa: ANN401
     return h.digest() if found else b""
 
 
-def analyse_components(block: Any) -> tuple[list[str], dict[str, bytes]]:  # noqa: ANN401
+def analyse_components(block: Any) -> tuple[list[str], dict[str, bytes]]:
     """``(components differing from the dictionary, texts of the components to register)``; cached by the definitions' text."""
-    from foldjet.structure import aw_ccd  # noqa: PLC0415
+    from foldjet.structure import aw_ccd
 
     key = _definitions_key(block)
     if key and key in _ANALYSIS:
@@ -248,7 +314,12 @@ def analyse_components(block: Any) -> tuple[list[str], dict[str, bytes]]:  # noq
         return differ, {}
     texts = custom_component_blocks(block)
     if key:
-        from foldjet.structure.aw_prep import _chem_comp_bond_overrides  # noqa: PLC0415
+        from foldjet.structure.aw_prep import _chem_comp_bond_overrides
 
-        _ANALYSIS[key] = (list(differ), dict(texts), set(aw_ccd.CUSTOM_ONLY), _chem_comp_bond_overrides(block))
+        _ANALYSIS[key] = (
+            list(differ),
+            dict(texts),
+            set(aw_ccd.CUSTOM_ONLY),
+            _chem_comp_bond_overrides(block),
+        )
     return differ, texts

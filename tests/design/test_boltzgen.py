@@ -173,7 +173,9 @@ def test_a_pair_mask_that_is_not_an_outer_product_is_refused():
     pair_mask[0, 0, 1] = 0
     stack = boltzgen.engine_pairformer(module, backend="pytorch")
     call = boltzgen._engine_pair_forward(stack, module)
-    call(pair, pair_mask)  # no host wait here: the disagreement is raised when the connection ends
+    call(
+        pair, pair_mask
+    )  # no host wait here: the disagreement is raised when the connection ends
     with pytest.raises(ValueError, match="outer product"):
         connector.check_masks()
 
@@ -203,17 +205,28 @@ def test_the_connected_model_runs_the_engine_and_gives_the_module_back():
         their_small = small(small_pair, small_mask)
         their_conf = conf(single, pair, mask, pair_mask)
         with boltzgen.connect(
-            model, backend="pytorch", parts=[p for p in boltzgen.PARTS if p not in (boltzgen.DIFFUSION, boltzgen.MSA)]
+            model,
+            backend="pytorch",
+            parts=[
+                p for p in boltzgen.PARTS if p not in (boltzgen.DIFFUSION, boltzgen.MSA)
+            ],
         ) as moved:
             # the diffusion step is only served on the H100 backend, on a model that has one
             assert moved == dict.fromkeys(
-                [part for part in boltzgen.PARTS if part not in (boltzgen.DIFFUSION, boltzgen.MSA)], BLOCKS
+                [
+                    part
+                    for part in boltzgen.PARTS
+                    if part not in (boltzgen.DIFFUSION, boltzgen.MSA)
+                ],
+                BLOCKS,
             )
             ours = trunk(single, pair, mask, pair_mask)
             assert _relative(ours[0], theirs[0]) < 1e-6
             assert _relative(ours[1], theirs[1]) < 1e-6
             assert _relative(small(small_pair, small_mask), their_small) < 1e-6
-            assert _relative(conf(single, pair, mask, pair_mask)[1], their_conf[1]) < 1e-6
+            assert (
+                _relative(conf(single, pair, mask, pair_mask)[1], their_conf[1]) < 1e-6
+            )
         assert _relative(trunk(single, pair, mask, pair_mask)[0], theirs[0]) == 0.0
         assert _relative(small(small_pair, small_mask), their_small) == 0.0
 
@@ -229,8 +242,9 @@ def test_only_the_parts_asked_for_are_moved():
     model = Model()
     with boltzgen.connect(model, backend="pytorch", parts=["trunk"]) as moved:
         assert moved == {"trunk": BLOCKS}
-    with pytest.raises(ValueError, match="no part"), boltzgen.connect(
-        model, backend="pytorch", parts=["sampler"]
+    with (
+        pytest.raises(ValueError, match="no part"),
+        boltzgen.connect(model, backend="pytorch", parts=["sampler"]),
     ):
         pass
 
@@ -339,7 +353,7 @@ def test_the_worker_is_forked_and_its_batches_are_not_pinned():
         predict_set = range(4)
         num_workers = 0
 
-        def predict_dataloader(self):  # noqa: ANN202
+        def predict_dataloader(self):
             return Loader()
 
     saved = upstream.FromYamlDataModule.predict_dataloader
@@ -385,10 +399,16 @@ def test_the_triton_cache_lookup_stats_before_it_makes(monkeypatch, tmp_path):
     (tmp_path / "kept").mkdir()
     made = []
     real = os.makedirs
-    monkeypatch.setattr(os, "makedirs", lambda path, *a, **k: (made.append(path), real(path, *a, **k))[1])
+    monkeypatch.setattr(
+        os,
+        "makedirs",
+        lambda path, *a, **k: (made.append(path), real(path, *a, **k))[1],
+    )
     before = knobs.cache.manager_class
     with boltzgen.stat_first_triton_cache():
-        manager = knobs.cache.manager_class("kept")  # get_cache_manager's own call, its key already encoded
+        manager = knobs.cache.manager_class(
+            "kept"
+        )  # get_cache_manager's own call, its key already encoded
         assert made == []
         assert manager.cache_dir == str(tmp_path / "kept")
         assert manager.lock_path == str(tmp_path / "kept" / "lock")
@@ -403,7 +423,7 @@ def test_the_artifacts_are_asked_of_the_cache_before_the_hub(monkeypatch):
     hub = pytest.importorskip("huggingface_hub")
     asked = []
 
-    def download(repo_id, filename, **options):  # noqa: ANN001, ANN003, ANN202
+    def download(repo_id, filename, **options):
         asked.append(options.get("local_files_only", False))
         if options.get("local_files_only") and filename == "absent.ckpt":
             # what the hub raises for a file the cache has not got
@@ -457,37 +477,46 @@ def test_the_graphs_are_off_on_the_pytorch_backend_by_default():
 def test_the_backend_table_is_the_measured_cards():
     """``auto`` never silently falls back: an unmeasured card raises."""
     assert boltzgen._BACKENDS == {(9, 0): "cuda", (12, 0): "triton"}
-    assert boltzgen.backend_for_this_gpu() == boltzgen._BACKENDS[
-        torch.cuda.get_device_capability()
-    ]
+    assert (
+        boltzgen.backend_for_this_gpu()
+        == boltzgen._BACKENDS[torch.cuda.get_device_capability()]
+    )
 
 
 def _diffusion_modules():
     """BoltzGen's score model and diffusion conditioning at the release's widths, one block each (the leaf maps do not depend on depth)."""
     diffusion = pytest.importorskip("boltzgen.model.modules.diffusion")
     conditioning = pytest.importorskip("boltzgen.model.modules.diffusion_conditioning")
-    score = diffusion.DiffusionModule(
-        token_s=384,
-        atom_s=128,
-        atom_encoder_depth=3,
-        atom_encoder_heads=4,
-        token_transformer_depth=2,
-        token_transformer_heads=16,
-        atom_decoder_depth=3,
-        atom_decoder_heads=4,
-    ).cuda().eval()
-    cond = conditioning.DiffusionConditioning(
-        token_s=384,
-        token_z=128,
-        atom_s=128,
-        atom_z=16,
-        atom_encoder_depth=3,
-        atom_encoder_heads=4,
-        token_transformer_depth=2,
-        token_transformer_heads=16,
-        atom_decoder_depth=3,
-        atom_decoder_heads=4,
-    ).cuda().eval()
+    score = (
+        diffusion.DiffusionModule(
+            token_s=384,
+            atom_s=128,
+            atom_encoder_depth=3,
+            atom_encoder_heads=4,
+            token_transformer_depth=2,
+            token_transformer_heads=16,
+            atom_decoder_depth=3,
+            atom_decoder_heads=4,
+        )
+        .cuda()
+        .eval()
+    )
+    cond = (
+        conditioning.DiffusionConditioning(
+            token_s=384,
+            token_z=128,
+            atom_s=128,
+            atom_z=16,
+            atom_encoder_depth=3,
+            atom_encoder_heads=4,
+            token_transformer_depth=2,
+            token_transformer_heads=16,
+            atom_decoder_depth=3,
+            atom_decoder_heads=4,
+        )
+        .cuda()
+        .eval()
+    )
     return score, cond
 
 
@@ -515,9 +544,7 @@ def test_the_diffusion_blocks_are_upstreams_own_parameters():
     assert block.transition.expand_b.weight.data_ptr() == gate.data_ptr()
     assert block.transition.expand_a.weight.data_ptr() == gate[rows:].data_ptr()
     assert len(atom.blocks) == 3
-    assert (
-        atom.blocks[2].attention.to_bias.weight is cond.atom_enc_proj_z[2][1].weight
-    )
+    assert atom.blocks[2].attention.to_bias.weight is cond.atom_enc_proj_z[2][1].weight
 
 
 def test_the_engine_blocks_compute_the_upstream_layer():
@@ -553,6 +580,7 @@ def test_the_diffusion_part_is_off_unless_asked_for():
     with scoped_config({"design.boltzgen.opt_in": ("diffusion",)}):
         assert boltzgen.DIFFUSION in boltzgen._default_parts()
 
+
 def test_the_fused_optimizer_tells_the_engine_its_weights_changed():
     """torch's fused AdamW writes parameters without bumping ``_version``; the engine's weight packs and the recycle
     graphs' forms are keyed on it, so ``fast_optimizer`` registers ``weights_changed`` as a step hook."""
@@ -570,6 +598,8 @@ def test_the_fused_optimizer_tells_the_engine_its_weights_changed():
 def test_the_mini_triangular_counters_are_live():
     """The dict a connector yields is the one its forwards count into (it was a copy: every counter read 0)."""
     stats = {}
-    with boltzgen.connect_mini_triangular(torch.nn.Linear(2, 2), stats=stats) as yielded:
+    with boltzgen.connect_mini_triangular(
+        torch.nn.Linear(2, 2), stats=stats
+    ) as yielded:
         assert yielded is stats
         assert stats == {"modules": 0, "engine": 0, "upstream": 0}

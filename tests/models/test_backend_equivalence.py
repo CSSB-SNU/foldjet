@@ -165,7 +165,7 @@ def test_a_fold_on_each_backend_agrees_with_the_pytorch_backend(
     assert abs(plddt - reference_plddt) <= PLDDT, (
         f"pLDDT {plddt:.2f} against {reference_plddt:.2f}"
     )
-    print(  # noqa: T201 - diagnostic metrics
+    print(
         f"{backend}: rigid-fit rms {fit:.2f} A, "
         f"pLDDT {plddt:.2f} against {reference_plddt:.2f}"
     )

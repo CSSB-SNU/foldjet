@@ -136,7 +136,7 @@ ADAPTIVE = b.AdaptiveNormNames(norm="s_norm", scale="s_scale", bias="s_bias")
 
 def load(checkpoint: Path) -> dict[str, np.ndarray]:
     """Load the release's Lightning ``state_dict`` as float32 arrays."""
-    import torch  # noqa: PLC0415 - only conversion reads a PyTorch release
+    import torch
 
     # The Lightning checkpoint pickles its hyper-parameters next to the weights.
     loaded = torch.load(
@@ -170,7 +170,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, dims: Mapping[str, int]) -> None:
     """Refuse a checkpoint whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(

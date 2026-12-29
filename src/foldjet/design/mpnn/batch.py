@@ -38,8 +38,8 @@ import numpy as np
 import torch
 
 from foldjet.design.generation.sequence_base import require_positive_temperature
-from foldjet.design.mpnn import generate as _generate
 from foldjet.design.inputs import Options, backbone_seed
+from foldjet.design.mpnn import generate as _generate
 from foldjet.design.mpnn.fast import FastRef, Shape, gather
 from foldjet.design.sequence.core import (
     counted_positions,
@@ -73,7 +73,13 @@ GRAPHS_KEPT = 8
 DEPTH = 2
 #: Groups a preparing thread may build ahead of the launching thread (score).
 PREPARED = 6
-_FIELDS = ("node_states", "edge_states", "neighbor_indices", "residue_mask", "edge_mask")
+_FIELDS = (
+    "node_states",
+    "edge_states",
+    "neighbor_indices",
+    "residue_mask",
+    "edge_mask",
+)
 
 
 @dataclass
@@ -145,7 +151,7 @@ def rows_per_batch(padded: int, per_item: int, items: int) -> int:
     return max(1, min(wanted, ROW_BUDGET // (padded * max(1, per_item))))
 
 
-def _width(full: int, count: int, captured: bool) -> int:  # noqa: ARG001
+def _width(full: int, count: int, captured: bool) -> int:
     """Backbones a group is run as: always the bucket's full width (a constant of the bucket).
 
     The rounding of a kernel depends on the shape it runs at (tile configuration, GEMM
@@ -161,12 +167,14 @@ def _ligand_atoms(
     model: torch.nn.Module, padded: Structure, source: Structure | None = None
 ) -> tuple | None:
     """The nearest ligand atoms of every residue (LigandMPNN only), chosen once per backbone."""
-    from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
+    from foldjet_engine.modules.mpnn import LigandMPNN
 
     if not isinstance(model, LigandMPNN):
         return None
     count = model.config.atom_context_num
-    ready = getattr(source, "ligand_atoms_ready", None)  # chosen by a reader helper (see prepare_ligand_atoms)
+    ready = getattr(
+        source, "ligand_atoms_ready", None
+    )  # chosen by a reader helper (see prepare_ligand_atoms)
     if ready is not None and ready[0] == count:
         return nearest_ligand_atoms(padded, count, ready[1])
     return nearest_ligand_atoms(padded, count)
@@ -179,7 +187,7 @@ def prepare_ligand_atoms(count: int) -> Callable[[Structure], None]:
     model's context size is ``count`` and the structure arrives unchanged.
     """
 
-    def prepare(index: int, structure: Structure) -> None:  # noqa: ARG001
+    def prepare(index: int, structure: Structure) -> None:
         if len(structure.ligand_types):
             neighbours = ligand_neighbours(bucketed(structure, BUCKET), count)
             object.__setattr__(structure, "ligand_atoms_ready", (count, neighbours))
@@ -209,7 +217,9 @@ def prepare_score_orders(
         counted = counted_positions(structure, chains)
         padded = len(bucketed(structure, BUCKET).sequence)
         drawn = _padded_tail(
-            decoding_orders(torch.as_tensor(counted), orders, backbone_seed(seed, name)),
+            decoding_orders(
+                torch.as_tensor(counted), orders, backbone_seed(seed, name)
+            ),
             len(structure.sequence),
             padded,
         )
@@ -218,14 +228,23 @@ def prepare_score_orders(
         object.__setattr__(
             structure,
             "score_orders_ready",
-            ((seed, tuple(chains), orders, name), counted, drawn.numpy(), (tokens.numpy(), counted_padded)),
+            (
+                (seed, tuple(chains), orders, name),
+                counted,
+                drawn.numpy(),
+                (tokens.numpy(), counted_padded),
+            ),
         )
 
     return prepare
 
 
 def _up(
-    value: object, device: torch.device, dtype: torch.dtype | None = None, *, stage: bool = False
+    value: object,
+    device: torch.device,
+    dtype: torch.dtype | None = None,
+    *,
+    stage: bool = False,
 ) -> torch.Tensor:
     """``value`` on ``device`` without making the host wait for the card.
 
@@ -258,7 +277,7 @@ def _encode_group(
     atoms: list | None = None,
 ) -> object:
     """One encoder pass over equally long (bucketed) backbones, one row each."""
-    from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
+    from foldjet_engine.modules.mpnn import LigandMPNN
 
     def stacked(
         get: Callable[[Structure], np.ndarray], dtype: torch.dtype | None = None
@@ -274,7 +293,10 @@ def _encode_group(
     ligand = {}
     if isinstance(model, LigandMPNN):
         if atoms is None:
-            atoms = [nearest_ligand_atoms(s, model.config.atom_context_num) for s in structures]
+            atoms = [
+                nearest_ligand_atoms(s, model.config.atom_context_num)
+                for s in structures
+            ]
         ligand = {
             "ligand_coordinates": _up(np.stack([a[0] for a in atoms]), device),
             "ligand_types": _up(np.stack([a[1] for a in atoms]), device),
@@ -308,8 +330,12 @@ class _Item:
     noise: torch.Tensor | None = None  # [num, P, 21]
     key: tuple = ()  # what a group shares: bucket, sequences, temperature, omit (sample); bucket, orders (score)
     num: int = 1  # sequences (sample) or decoding orders (score)
-    atoms: tuple | None = None  # (coordinates, types, mask) of the nearest ligand atoms (LigandMPNN)
-    staged: tuple | None = None  # (tokens [P], counted [P] float32) built by a reader helper (score)
+    atoms: tuple | None = (
+        None  # (coordinates, types, mask) of the nearest ligand atoms (LigandMPNN)
+    )
+    staged: tuple | None = (
+        None  # (tokens [P], counted [P] float32) built by a reader helper (score)
+    )
     fast: FastRef | None = None  # a backbone waiting in a shared slot (see mpnn_fast)
 
 
@@ -322,7 +348,9 @@ class _Flight:
     begin: torch.cuda.Event | None
     end: torch.cuda.Event | None
     started: float
-    ready: torch.cuda.Event | None = None  # the results are in pinned host memory once this is done
+    ready: torch.cuda.Event | None = (
+        None  # the results are in pinned host memory once this is done
+    )
 
 
 class _Pipeline:
@@ -351,7 +379,9 @@ class _Pipeline:
         self.stream, self.seed, self.size = stream, seed, size
         self.admit, self.launch, self.finish = admit, launch, finish
         self.failed, self.timing, self.prepare = failed, timing, prepare
-        self.pools = pools  # (helpers, slots per helper) of a shared-slot reader, else None
+        self.pools = (
+            pools  # (helpers, slots per helper) of a shared-slot reader, else None
+        )
 
     def _groups(self) -> Iterator[tuple[str, object, object, object]]:
         """Read, admit and group the backbones: ``("fail", Failure, None, None)`` or ``("group", items, key, payload)``.
@@ -360,7 +390,7 @@ class _Pipeline:
         data (stacking, padding, pinned buffers) is built while the main thread launches the
         previous one.
         """
-        from foldjet.design.prefetch import ReadError  # noqa: PLC0415
+        from foldjet.design.prefetch import ReadError
 
         timing = self.timing
         pending: dict[tuple, list[_Item]] = {}
@@ -394,7 +424,9 @@ class _Pipeline:
                 item = self.admit(
                     index,
                     name,
-                    structure.seed if isinstance(structure, FastRef) else backbone_seed(self.seed, name),
+                    structure.seed
+                    if isinstance(structure, FastRef)
+                    else backbone_seed(self.seed, name),
                     structure,
                 )
             except (ValueError, RuntimeError) as error:
@@ -416,7 +448,12 @@ class _Pipeline:
                     # a helper's slots are nearly all held by groups that are not full: run the one holding most
                     key = max(
                         pending,
-                        key=lambda k: sum(1 for i in pending[k] if i.fast is not None and i.fast.slot % self.pools[0] == crowded),
+                        key=lambda k: sum(
+                            1
+                            for i in pending[k]
+                            if i.fast is not None
+                            and i.fast.slot % self.pools[0] == crowded
+                        ),
                     )
                     yield ready(pending.pop(key), key)
                     crowded = self._crowded(occupied)
@@ -430,8 +467,8 @@ class _Pipeline:
 
     def _threaded(self) -> Iterator[tuple[str, object, object, object]]:
         """:meth:`_groups` produced by a thread, a few groups ahead of the consumer."""
-        import queue  # noqa: PLC0415
-        import threading  # noqa: PLC0415
+        import queue
+        import threading
 
         buffer: queue.Queue = queue.Queue(maxsize=PREPARED)
         stop = threading.Event()
@@ -484,7 +521,9 @@ class _Pipeline:
             # card never idles while the host prepares (DEPTH groups stay in flight)
             started = time.perf_counter()
             flying.append(
-                self.launch(first, key) if self.prepare is None else self.launch(first, key, payload)
+                self.launch(first, key)
+                if self.prepare is None
+                else self.launch(first, key, payload)
             )
             timing.launching += time.perf_counter() - started
             timing.groups += 1
@@ -547,11 +586,11 @@ def _designable(
     if redesigned:
         outside = ~_generate.fixed_positions(structure, redesigned)
         keep = outside if keep is None else keep | outside
-    return _generate._designable_positions(structure, chains, keep)  # noqa: SLF001
+    return _generate._designable_positions(structure, chains, keep)
 
 
 @torch.no_grad()
-def sample_many(  # noqa: PLR0913, PLR0915
+def sample_many(
     model: torch.nn.Module,
     stream: Iterable[tuple[int, str, object]],
     emit: Callable[[Sampled | Failure], None],
@@ -590,7 +629,7 @@ def sample_many(  # noqa: PLR0913, PLR0915
     autocast = cuda and precision == "bf16"
     triton = model.backend == "triton" and cuda
     timing = Timing()
-    decodes: OrderedDict[tuple, _generate._Decode] = OrderedDict()  # noqa: SLF001
+    decodes: OrderedDict[tuple, _generate._Decode] = OrderedDict()
     omissions: dict[str, torch.Tensor] = {}
     nothing = np.zeros((0, len(ALPHABET)), np.float32)
 
@@ -631,7 +670,7 @@ def sample_many(  # noqa: PLR0913, PLR0915
         )
         noise = None
         if not argmax:
-            from foldjet.utils import seed as seeding  # noqa: PLC0415
+            from foldjet.utils import seed as seeding
 
             drawn = seeding.sample_gumbel(item_seed, indices, (length, len(ALPHABET)))
             noise = torch.nn.functional.pad(
@@ -644,9 +683,13 @@ def sample_many(  # noqa: PLR0913, PLR0915
         )  # fmt: skip
 
     def decode_for(
-        key: tuple, width: int, enc: object, native: torch.Tensor,
-        designable: torch.Tensor, bias: torch.Tensor,
-    ) -> _generate._Decode:  # noqa: SLF001
+        key: tuple,
+        width: int,
+        enc: object,
+        native: torch.Tensor,
+        designable: torch.Tensor,
+        bias: torch.Tensor,
+    ) -> _generate._Decode:
         graph_key = (*key, width)
         decode = decodes.get(graph_key)
         if decode is None:
@@ -654,7 +697,7 @@ def sample_many(  # noqa: PLR0913, PLR0915
                 omissions[key[3]] = torch.as_tensor(
                     _generate.omission(key[3]), device=device
                 )
-            decode = _generate._Decode(  # noqa: SLF001
+            decode = _generate._Decode(
                 model,
                 enc,
                 native=native,
@@ -685,15 +728,24 @@ def sample_many(  # noqa: PLR0913, PLR0915
         full = group + [group[0]] * (wide - count)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=autocast):
             encoded = _encode_group(
-                model, [i.padded for i in full], device,
+                model,
+                [i.padded for i in full],
+                device,
                 [i.atoms for i in full] if full[0].atoms is not None else None,
             )
             native = _up(
-                torch.stack([encode_sequence(i.padded.sequence, padded) for i in full]), device
+                torch.stack([encode_sequence(i.padded.sequence, padded) for i in full]),
+                device,
             )
             designable = _up(
                 np.stack(
-                    [np.pad(i.designable.astype(np.float32), (0, padded - len(i.designable))) for i in full]
+                    [
+                        np.pad(
+                            i.designable.astype(np.float32),
+                            (0, padded - len(i.designable)),
+                        )
+                        for i in full
+                    ]
                 ),
                 device,
             )
@@ -715,7 +767,9 @@ def sample_many(  # noqa: PLR0913, PLR0915
                 # slot s of an item holds sample first + s; a slot past the last sample
                 # repeats the first one (decoded, dropped)
                 slot = torch.arange(chunk)
-                sample = first + torch.where(slot < howmany, slot, torch.zeros_like(slot))
+                sample = first + torch.where(
+                    slot < howmany, slot, torch.zeros_like(slot)
+                )
                 item_of = torch.arange(wide).repeat_interleave(chunk)
                 sample_of = sample.repeat(wide)
                 device_item = _up(item_of, device)
@@ -735,9 +789,13 @@ def sample_many(  # noqa: PLR0913, PLR0915
                 scores = log_probabilities(
                     model, decode.encoded, decode.sampled, decode.order, decode.patch
                 )
-                _, nll = negative_log_likelihood(scores, decode.sampled, decode.designable)
+                _, nll = negative_log_likelihood(
+                    scores, decode.sampled, decode.designable
+                )
                 total = decode.designable.sum(-1).clamp(min=1)
-                matched = ((decode.sampled == decode.native) * decode.designable).sum(-1) / total
+                matched = ((decode.sampled == decode.native) * decode.designable).sum(
+                    -1
+                ) / total
                 snapshot = {
                     "sampled": decode.sampled.clone(),
                     "order": decode.order.clone(),
@@ -752,13 +810,17 @@ def sample_many(  # noqa: PLR0913, PLR0915
                 snapshots.append(snapshot)
             if end is not None:
                 end.record()
-        return _Flight(group, snapshots, begin, end, started, _download(snapshots, device))
+        return _Flight(
+            group, snapshots, begin, end, started, _download(snapshots, device)
+        )
 
     def finish(flight: _Flight) -> None:
         group = flight.items
         sequences_ = group[0].num
         chunk = chunk_of(sequences_)
-        results: list[list[_generate.Design | None]] = [[None] * sequences_ for _ in group]
+        results: list[list[_generate.Design | None]] = [
+            [None] * sequences_ for _ in group
+        ]
         if flight.ready is not None:
             flight.ready.synchronize()
         if flight.end is not None:
@@ -784,7 +846,9 @@ def sample_many(  # noqa: PLR0913, PLR0915
                     results[j][snapshot["first"] + s] = _generate.Design(
                         sequence="".join(ALPHABET[k] for k in letters[row, :length]),
                         designed=item.designable,
-                        log_probabilities=tables[1][row, :length] if tables else nothing,
+                        log_probabilities=tables[1][row, :length]
+                        if tables
+                        else nothing,
                         probabilities=tables[0][row, :length] if tables else nothing,
                         decoding_order=order[row, :length],
                         negative_log_likelihood=float(nll[row]),
@@ -812,8 +876,12 @@ def sample_many(  # noqa: PLR0913, PLR0915
     if cuda:
         stats = torch.cuda.memory_stats()
         timing.extra["alloc_retries"] = stats.get("num_alloc_retries", 0)
-        timing.extra["peak_gb"] = round(stats.get("allocated_bytes.all.peak", 0) / 2**30, 1)
-        timing.extra["reserved_gb"] = round(stats.get("reserved_bytes.all.peak", 0) / 2**30, 1)
+        timing.extra["peak_gb"] = round(
+            stats.get("allocated_bytes.all.peak", 0) / 2**30, 1
+        )
+        timing.extra["reserved_gb"] = round(
+            stats.get("reserved_bytes.all.peak", 0) / 2**30, 1
+        )
     return timing
 
 
@@ -830,12 +898,14 @@ def _score_inputs(
     ``stage`` builds them in pinned host memory (by a preparing thread); :func:`_upload`
     then puts them on ``device`` without a host wait.
     """
-    from foldjet_engine.modules.mpnn import LigandMPNN  # noqa: PLC0415
+    from foldjet_engine.modules.mpnn import LigandMPNN
 
     def up(value: object, dtype: torch.dtype | None = None) -> torch.Tensor:
         return _up(value, device, dtype, stage=stage)
 
-    def stacked(get: Callable[[Structure], np.ndarray], dtype: torch.dtype | None = None) -> torch.Tensor:
+    def stacked(
+        get: Callable[[Structure], np.ndarray], dtype: torch.dtype | None = None
+    ) -> torch.Tensor:
         return up(np.stack([get(i.padded) for i in full]), dtype)
 
     fields = {
@@ -845,7 +915,12 @@ def _score_inputs(
         "chain_index": stacked(lambda s: s.chain_index),
         "tokens": up(
             torch.stack(
-                [i.staged[0] if i.staged else encode_sequence(i.padded.sequence, padded) for i in full]
+                [
+                    i.staged[0]
+                    if i.staged
+                    else encode_sequence(i.padded.sequence, padded)
+                    for i in full
+                ]
             )
         ),
         "counted": up(
@@ -853,7 +928,9 @@ def _score_inputs(
                 [
                     i.staged[1]
                     if i.staged
-                    else np.pad(i.designable.astype(np.float32), (0, padded - len(i.designable)))
+                    else np.pad(
+                        i.designable.astype(np.float32), (0, padded - len(i.designable))
+                    )
                     for i in full
                 ]
             )
@@ -875,9 +952,16 @@ _UPLOAD_AS = {
 }
 
 
-def _upload(fields: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
+def _upload(
+    fields: dict[str, torch.Tensor], device: torch.device
+) -> dict[str, torch.Tensor]:
     """Staged (pinned) tensors on ``device``, asynchronously; compact stored types widened there."""
-    return {k: v.to(device, non_blocking=device.type == "cuda").to(_UPLOAD_AS.get(k, v.dtype)) for k, v in fields.items()}
+    return {
+        k: v.to(device, non_blocking=device.type == "cuda").to(
+            _UPLOAD_AS.get(k, v.dtype)
+        )
+        for k, v in fields.items()
+    }
 
 
 def _score_forward(
@@ -891,11 +975,17 @@ def _score_forward(
             fields["backbone"], fields["residue_mask"], fields["residue_index"],
             fields["chain_index"], **ligand,
         )  # fmt: skip
-        patch = torch.arange(padded, device=fields["tokens"].device)[None].expand(wide, padded)
+        patch = torch.arange(padded, device=fields["tokens"].device)[None].expand(
+            wide, padded
+        )
         total = 0.0
         for k in range(orders):
             total = total + log_probabilities(
-                model, encoded, fields["tokens"], fields["order"][:, k].contiguous(), patch
+                model,
+                encoded,
+                fields["tokens"],
+                fields["order"][:, k].contiguous(),
+                patch,
             )
         scores = total / orders
         _, nll = negative_log_likelihood(scores, fields["tokens"], fields["counted"])
@@ -914,12 +1004,15 @@ class _ScoreStep:
         self, model: torch.nn.Module, fields: dict[str, torch.Tensor], orders: int
     ) -> None:
         self.inputs = {k: v.clone() for k, v in fields.items()}
-        from foldjet.design.graphs import capture_step  # noqa: PLC0415
-        from foldjet.design.mpnn.generate import uncached_autocast  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step
+        from foldjet.design.mpnn.generate import uncached_autocast
 
         # one warm-up (compiles / tunes) on a side stream, then the capture with autocast's weight-cast cache out of it
         self.graph, self.outputs = capture_step(
-            lambda: _score_forward(model, self.inputs, orders, cuda=True), warmup=1, around=uncached_autocast(), synchronize=False
+            lambda: _score_forward(model, self.inputs, orders, cuda=True),
+            warmup=1,
+            around=uncached_autocast(),
+            synchronize=False,
         )
 
     def run(self, fields: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -930,7 +1023,7 @@ class _ScoreStep:
 
 
 @torch.no_grad()
-def score_many(  # noqa: PLR0913
+def score_many(
     model: torch.nn.Module,
     stream: Iterable[tuple[int, str, object]],
     emit: Callable[[Scored | Failure], None],
@@ -961,7 +1054,9 @@ def score_many(  # noqa: PLR0913
         return max(1, min(items or 32, ROW_BUDGET // key[0]))
 
     def admit(index: int, name: str, item_seed: int, structure: Structure) -> _Item:
-        if isinstance(structure, FastRef):  # drawn and padded by a reader helper, waiting in a slot
+        if isinstance(
+            structure, FastRef
+        ):  # drawn and padded by a reader helper, waiting in a slot
             return _Item(
                 index, name, item_seed, Shape(structure.length, structure.ligand_atoms), None,
                 structure.scored, None, None, key=(structure.padded, orders), num=orders, fast=structure,
@@ -970,20 +1065,26 @@ def score_many(  # noqa: PLR0913
         structure = _without_ligand(structure, given)
         count = given.orders or orders
         item_seed = given.seed if given.seed is not None else item_seed
-        keep = _generate.fixed_positions(structure, given.fixed) if given.fixed else None
+        keep = (
+            _generate.fixed_positions(structure, given.fixed) if given.fixed else None
+        )
         if given.redesigned:
             outside = ~_generate.fixed_positions(structure, given.redesigned)
             keep = outside if keep is None else keep | outside
         padded = bucketed(structure, BUCKET)
         atoms = _ligand_atoms(model, padded, structure)
-        ready = getattr(structure, "score_orders_ready", None)  # drawn by a reader helper
+        ready = getattr(
+            structure, "score_orders_ready", None
+        )  # drawn by a reader helper
         if (
             ready is not None
             and given == Options()
             and ready[0] == (seed, tuple(scored_chains), orders, name)
         ):
             counted = ready[1]
-            drawn = torch.from_numpy(ready[2])  # numpy crosses the pipe much faster than a tensor
+            drawn = torch.from_numpy(
+                ready[2]
+            )  # numpy crosses the pipe much faster than a tensor
             staged = (torch.from_numpy(ready[3][0]), ready[3][1])
         else:
             staged = None
@@ -1003,7 +1104,9 @@ def score_many(  # noqa: PLR0913
         )  # fmt: skip
 
     def prepare(group: list[_Item], key: tuple) -> dict[str, torch.Tensor]:
-        if group[0].fast is not None:  # rows copied out of the shared slots, which are then free
+        if (
+            group[0].fast is not None
+        ):  # rows copied out of the shared slots, which are then free
             wide = _width(size(key), len(group), False)
             full = group + [group[0]] * (wide - len(group))
             fields = gather(reader.arena, [i.fast.slot for i in full], key[0])
@@ -1014,7 +1117,9 @@ def score_many(  # noqa: PLR0913
         full = group + [group[0]] * (wide - len(group))
         return _score_inputs(model, full, key[0], device, stage=cuda)
 
-    def launch(group: list[_Item], key: tuple, staged: dict[str, torch.Tensor]) -> _Flight:
+    def launch(
+        group: list[_Item], key: tuple, staged: dict[str, torch.Tensor]
+    ) -> _Flight:
         started = time.perf_counter()
         orders = key[1]
         wide = len(staged["tokens"])
@@ -1035,11 +1140,14 @@ def score_many(  # noqa: PLR0913
             snapshot = step.run(fields)
         else:
             snapshot = {
-                k: v.clone() for k, v in _score_forward(model, fields, orders, cuda=cuda).items()
+                k: v.clone()
+                for k, v in _score_forward(model, fields, orders, cuda=cuda).items()
             }
         if end is not None:
             end.record()
-        return _Flight(group, [snapshot], begin, end, started, _download([snapshot], device))
+        return _Flight(
+            group, [snapshot], begin, end, started, _download([snapshot], device)
+        )
 
     def finish(flight: _Flight) -> None:
         if flight.ready is not None:
@@ -1077,6 +1185,8 @@ def score_many(  # noqa: PLR0913
         failed=emit,
         timing=timing,
         prepare=prepare,
-        pools=None if reader is None else (reader.workers, reader.arena.slots // reader.workers),
+        pools=None
+        if reader is None
+        else (reader.workers, reader.arena.slots // reader.workers),
     ).run()
     return timing

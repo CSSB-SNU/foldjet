@@ -9,7 +9,9 @@ import torch
 
 from foldjet.design.boltzgen import core as b
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU")
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU"
+)
 
 
 class _SplitK(torch.nn.Module):

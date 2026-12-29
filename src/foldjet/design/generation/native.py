@@ -24,7 +24,12 @@ import torch
 import yaml
 
 from foldjet.design import registry
-from foldjet.design.generation.sampler_base import DesignWriter, group_by_bucket, plan_designs, write_design_cif
+from foldjet.design.generation.sampler_base import (
+    DesignWriter,
+    group_by_bucket,
+    plan_designs,
+    write_design_cif,
+)
 from foldjet.models.bucketing import DESIGN_TOKEN_BUCKET_SIZE
 from foldjet.utils.seed import sample_seed, seed_all
 
@@ -123,11 +128,11 @@ def get_backend(name: str) -> DesignBackend:
     if key not in _BACKENDS:
         # Lazy registration of built-in native backends
         if key == "rfd4":
-            from foldjet.design.generation import rfd4_native  # noqa: PLC0415
+            from foldjet.design.generation import rfd4_native
 
             register_backend("rfd4", rfd4_native.NativeRFD4Backend)
         elif key == "genie3":
-            from foldjet.design.genie3 import backend as genie3_backend  # noqa: PLC0415
+            from foldjet.design.genie3 import backend as genie3_backend
 
             register_backend("genie3", genie3_backend.NativeGenie3Backend)
         elif key in NOT_NATIVE:
@@ -165,7 +170,11 @@ def parse_design_spec(
 ) -> DesignTask:
     """Parse RFD4 / BoltzGen / PXDesign YAML or JSON specs without Hydra/OmegaConf."""
     raw_text = spec_path.read_text()
-    data = json.loads(raw_text) if spec_path.suffix == ".json" else yaml.safe_load(raw_text)
+    data = (
+        json.loads(raw_text)
+        if spec_path.suffix == ".json"
+        else yaml.safe_load(raw_text)
+    )
     if not isinstance(data, dict):
         msg = f"Expected mapping in design spec {spec_path}"
         raise ValueError(msg)
@@ -202,7 +211,11 @@ def parse_design_spec(
                 target_cif = p if p.is_absolute() else (base_dir / p).resolve()
                 for inc in ent["file"].get("include", []) or []:
                     if isinstance(inc, dict) and "chain" in inc:
-                        cid = inc["chain"].get("id") if isinstance(inc["chain"], dict) else inc["chain"]
+                        cid = (
+                            inc["chain"].get("id")
+                            if isinstance(inc["chain"], dict)
+                            else inc["chain"]
+                        )
                         if cid:
                             target_chains.append(str(cid))
             elif "protein" in ent and isinstance(ent["protein"], dict):
@@ -226,7 +239,9 @@ def parse_design_spec(
         if "target_chains" in data:
             target_chains = [str(c) for c in data["target_chains"]]
 
-    default_steps = {"rfd4": 60, "pxdesign": 200, "boltzgen": 200, "genie3": 100}.get(model.lower(), 60)
+    default_steps = {"rfd4": 60, "pxdesign": 200, "boltzgen": 200, "genie3": 100}.get(
+        model.lower(), 60
+    )
     return DesignTask(
         model=model.lower(),
         weights=weights,
@@ -276,25 +291,37 @@ def run_native_generation(
     def emit(design: GeneratedDesign, writer: DesignWriter) -> None:
         writer.submit(design, task.out_dir / f"{design.design_id}.cif")
         if stage is not None:
-            from foldjet.design.fused import structure_from_design  # noqa: PLC0415
+            from foldjet.design.fused import structure_from_design
 
             chains = design.chain_ids or []
-            binder = (chains[-1],) if len(set(chains)) > 1 else ()  # a design with a target: the last chain is the generated one
-            from foldjet.design.inputs import Options  # noqa: PLC0415
+            binder = (
+                (chains[-1],) if len(set(chains)) > 1 else ()
+            )  # a design with a target: the last chain is the generated one
+            from foldjet.design.inputs import Options
 
-            stage.paths[design.design_id] = str(task.out_dir / f"{design.design_id}.cif")
-            stage.offer(design.design_id, structure_from_design(design), Options(chains=binder) if binder else None)
+            stage.paths[design.design_id] = str(
+                task.out_dir / f"{design.design_id}.cif"
+            )
+            stage.offer(
+                design.design_id,
+                structure_from_design(design),
+                Options(chains=binder) if binder else None,
+            )
 
     if stage is not None:
         stage.start()
     with DesignWriter() as writer:
         if hasattr(backend, "sample_batch"):
             # identical (bucket_len, binder_len) form batched GPU diffusion chunks
-            chunk_size = int(task.extra.get("batch_size", getattr(backend, "batch_size", 64)))
+            chunk_size = int(
+                task.extra.get("batch_size", getattr(backend, "batch_size", 64))
+            )
             # a backend that masks its padding (``pad_across_lengths``) batches the designs of one bucket whatever their lengths
             across = bool(getattr(backend, "pad_across_lengths", False))
             length_of = {design_idx: binder_len for _, design_idx, binder_len in plan}
-            for (bucket_len, binder_len), idxs in group_by_bucket(plan, across_lengths=across).items():
+            for (bucket_len, binder_len), idxs in group_by_bucket(
+                plan, across_lengths=across
+            ).items():
                 for start in range(0, len(idxs), chunk_size):
                     sub = idxs[start : start + chunk_size]
                     seed_all(sample_seed(task.seed, sub[0]))
@@ -304,7 +331,11 @@ def run_native_generation(
                         binder_len=binder_len,
                         bucket_len=bucket_len,
                         device=dev,
-                        **({"binder_lens": [length_of[i] for i in sub]} if across else {}),
+                        **(
+                            {"binder_lens": [length_of[i] for i in sub]}
+                            if across
+                            else {}
+                        ),
                     )
                     for design in designs:
                         emit(design, writer)

@@ -139,7 +139,7 @@ def _repeat_pos(pos: np.ndarray, copies: int, length: int) -> np.ndarray:
 def _complex(
     lengths: list[int], entities: list[int], residue_index: np.ndarray, device: Any
 ) -> dict[str, Any]:
-    from foldjet.design.af2.features import blank_features  # noqa: PLC0415
+    from foldjet.design.af2.features import blank_features
 
     feats = blank_features(lengths, entity_ids=entities, device=device)
     feats["residue_index"] = torch.as_tensor(
@@ -213,7 +213,7 @@ def colabdesign_setup(
     for ``binder``. ``pos`` / ``fix_pos`` / ``hotspots`` are ColabDesign's position
     strings. ``weights`` overrides the protocol's loss weights; ``omit`` is ``rm_aa``.
     """
-    from foldjet.design.af2 import binder_features  # noqa: PLC0415
+    from foldjet.design.af2 import binder_features
 
     if protocol not in cd.PROTOCOLS:
         msg = f"unknown protocol {protocol!r}; expected one of {cd.PROTOCOLS}"
@@ -262,7 +262,7 @@ def colabdesign_setup(
             wt = torch.as_tensor(pdb["aatype"][n_target:], device=device)
         if hotspots:
             hotspot = torch.as_tensor(prep_pos(hotspots, pdb["idx"]), device=device)
-        from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
+        from foldjet.design.hallucination.spec import AA_ALPHABET
 
         target_sequence = "".join(AA_ALPHABET[i] for i in pdb["aatype"][:n_target])
         feats = binder_features(
@@ -321,7 +321,7 @@ def colabdesign_setup(
             )
         else:  # partial
             pdb_len = int(sum(pdb["lengths"]))
-            design_len = length if length else pdb_len
+            design_len = length or pdb_len
             positions = (
                 prep_pos(pos, pdb["idx"]) if pos else np.arange(pdb_len, dtype=np.int64)
             )

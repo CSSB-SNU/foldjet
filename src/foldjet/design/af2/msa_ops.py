@@ -57,7 +57,7 @@ SHALLOW_ROW_MAX = 4
 
 
 def _is_h100() -> bool:
-    import torch  # noqa: PLC0415
+    import torch
 
     return torch.cuda.is_available() and torch.cuda.get_device_capability() == (9, 0)
 

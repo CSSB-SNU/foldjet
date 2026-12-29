@@ -44,6 +44,7 @@ DATA_FILES = {
     "decoder": "weights/esm3_function_decoder_v0.pth",
 }
 
+
 @dataclass(frozen=True)
 class Annotation:
     """A labelled range of residues, 1-based and inclusive (``esm.utils.types.FunctionAnnotation``)."""
@@ -51,6 +52,7 @@ class Annotation:
     label: str
     start: int
     end: int
+
 
 def merge_ranges(ranges: list[range], gap: int | None = None) -> list[range]:
     ranges = sorted(ranges, key=lambda r: r.start)
@@ -63,18 +65,30 @@ def merge_ranges(ranges: list[range], gap: int | None = None) -> list[range]:
             merged.append(r)
     return merged
 
-def merge_annotations(annotations: list[Annotation], gap: int | None = None) -> list[Annotation]:
+
+def merge_annotations(
+    annotations: list[Annotation], gap: int | None = None
+) -> list[Annotation]:
     grouped: dict[str, list[range]] = defaultdict(list)
     for a in annotations:
         grouped[a.label].append(range(a.start, a.end + 1))
-    return [Annotation(label, r.start, r.stop - 1) for label, ranges in grouped.items() for r in merge_ranges(ranges, gap)]
+    return [
+        Annotation(label, r.start, r.stop - 1)
+        for label, ranges in grouped.items()
+        for r in merge_ranges(ranges, gap)
+    ]
+
 
 class FunctionData:
     """The tables of the two annotation tracks, read once from ``<weights>/data``."""
 
     def __init__(self, weights: str | Path) -> None:
         root = Path(weights) / "data"
-        missing = [name for key, name in DATA_FILES.items() if key != "decoder" and not (root / name).is_file()]
+        missing = [
+            name
+            for key, name in DATA_FILES.items()
+            if key != "decoder" and not (root / name).is_file()
+        ]
         if missing:
             message = (
                 f"the function / residue-annotation tables {missing} are missing from {root}. The first four of "
@@ -83,14 +97,19 @@ class FunctionData:
             )
             raise FileNotFoundError(message)
         self.root = root
-        self.keywords = (root / DATA_FILES["keyword_vocabulary"]).read_text().strip().split("\n")
+        self.keywords = (
+            (root / DATA_FILES["keyword_vocabulary"]).read_text().strip().split("\n")
+        )
         self.keyword_index = {k: i for i, k in enumerate(self.keywords)}
         self.idf = np.load(root / DATA_FILES["keyword_idf"])
         if self.idf.ndim != 1 or len(self.idf) != len(self.keywords):
             message = f"keyword IDF has {self.idf.shape}, the vocabulary {len(self.keywords)} entries"
             raise ValueError(message)
         with (root / DATA_FILES["interpro_keywords"]).open(newline="") as f:
-            self.interpro_keywords = {row["interpro_id"]: row["keywords"].split(",") for row in csv.DictReader(f)}
+            self.interpro_keywords = {
+                row["interpro_id"]: row["keywords"].split(",")
+                for row in csv.DictReader(f)
+            }
         self.interpro_labels = sorted(self.interpro_keywords)
         self.interpro_index = set(self.interpro_labels)
         with (root / DATA_FILES["interpro_entries"]).open(newline="") as f:
@@ -105,7 +124,9 @@ class FunctionData:
             for row in csv.DictReader(f):
                 counts[row["label_clean"]] += int(row["count"])
         self.residue_labels = sorted(sorted(counts), key=lambda label: -counts[label])
-        self.residue_index = {label: LSH_OFFSET + i for i, label in enumerate(self.residue_labels)}
+        self.residue_index = {
+            label: LSH_OFFSET + i for i, label in enumerate(self.residue_labels)
+        }
         self._hash_cache: dict[frozenset, tuple[int, ...] | None] = {}
 
     # ------------------------------------------------------------------ tf-idf and lsh
@@ -142,12 +163,17 @@ class FunctionData:
             columns = np.fromiter(vector.keys(), np.int64, len(vector))
             values = np.fromiter(vector.values(), np.float64, len(vector))
             bits = 1 << np.arange(LSH_BITS)
-            result = tuple(int(((h[:, columns] @ values) >= 0).astype(np.int64) @ bits) for h in self.hyperplanes)
+            result = tuple(
+                int(((h[:, columns] @ values) >= 0).astype(np.int64) @ bits)
+                for h in self.hyperplanes
+            )
         self._hash_cache[labels] = result
         return result
 
     # ------------------------------------------------------------------ encoding
-    def encode(self, sequence_length: int, annotations: list[Annotation]) -> tuple[np.ndarray, np.ndarray]:
+    def encode(
+        self, sequence_length: int, annotations: list[Annotation]
+    ) -> tuple[np.ndarray, np.ndarray]:
         """``([L + 2, 8] function tokens, [L + 2, 16] residue-annotation tokens)`` of a prompt, BOS and EOS = pad.
 
         ``annotations`` are 1-based inclusive ranges whose label is an InterPro id, a function keyword or a
@@ -162,7 +188,9 @@ class FunctionData:
                 raise ValueError(message)
             known = False
             match = re.search(r"IPR\d+", a.label)
-            if (match and match.group() in self.interpro_index) or a.label in self.keyword_index:
+            if (
+                match and match.group() in self.interpro_index
+            ) or a.label in self.keyword_index:
                 function_ranges.append(a)
                 known = True
             if a.label in self.residue_index:
@@ -183,7 +211,9 @@ class FunctionData:
                     function[i + 1] = NONE
                     continue
                 hashed = self.hash_labels(frozenset(group))
-                function[i + 1] = UNK if hashed is None else [LSH_OFFSET + h for h in hashed]
+                function[i + 1] = (
+                    UNK if hashed is None else [LSH_OFFSET + h for h in hashed]
+                )
         residue = np.full((sequence_length + 2, MAX_RESIDUE_ANNOTATIONS), PAD, np.int64)
         if residue_ranges:
             ids: list[set[int]] = [set() for _ in range(sequence_length)]
@@ -203,7 +233,9 @@ class FunctionData:
         name = self.name(annotation.label)
         return f"{name} ({annotation.label})" if name is not None else annotation.label
 
-    def decode_residue_annotations(self, tokens: np.ndarray, *, min_length: int | None = 5, gap: int | None = 3) -> list[Annotation]:
+    def decode_residue_annotations(
+        self, tokens: np.ndarray, *, min_length: int | None = 5, gap: int | None = 3
+    ) -> list[Annotation]:
         """Annotations of ``[L + 2, 16]`` residue-annotation tokens (the release's ``decode_residue_annotation_tokens``)."""
         vocabulary = ["<pad>", "<motif>", "<unk>", "<none>", *self.residue_labels]
         out: list[Annotation] = []
@@ -213,23 +245,32 @@ class FunctionData:
                 if label not in vocabulary[:4]:
                     out.append(Annotation(label, int(position), int(position)))
         out = merge_annotations(out, gap)
-        return [a for a in out if min_length is None or a.end - a.start + 1 >= min_length]
+        return [
+            a for a in out if min_length is None or a.end - a.start + 1 >= min_length
+        ]
+
 
 class _Block(nn.Module):
     """A pre-LN block of the function decoder: biased rotary attention and a GELU FFN, residuals unscaled."""
 
     def __init__(self, d_model: int, n_heads: int) -> None:
         super().__init__()
-        from foldjet_engine.modules import LayerNorm  # noqa: PLC0415
+        from foldjet_engine.modules import LayerNorm
 
-        from foldjet.design.esm3.model import Attention  # noqa: PLC0415
+        from foldjet.design.esm3.model import Attention
 
         self.attn = Attention(d_model, n_heads, bias=True, qk_layernorm=False)
-        self.ffn = nn.Sequential(LayerNorm(d_model), nn.Linear(d_model, 4 * d_model), nn.GELU(), nn.Linear(4 * d_model, d_model))
+        self.ffn = nn.Sequential(
+            LayerNorm(d_model),
+            nn.Linear(d_model, 4 * d_model),
+            nn.GELU(),
+            nn.Linear(4 * d_model, d_model),
+        )
 
-    def forward(self, x, rope):  # noqa: ANN001, ANN201
+    def forward(self, x, rope):
         x = x + self.attn(x, rope, None)
         return x + self.ffn(x)
+
 
 class FunctionDecoder(nn.Module):
     """``esm.models.function_decoder.FunctionTokenDecoder``: the 8 tokens of a position -> InterPro and keyword logits."""
@@ -239,24 +280,37 @@ class FunctionDecoder(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        from foldjet_engine.modules import LayerNorm  # noqa: PLC0415
+        from foldjet_engine.modules import LayerNorm
 
         d = self.D_MODEL
         self.embedding = nn.Embedding(2 * DEPTH * LSH_BITS, d)
         self.decoder = nn.Module()
-        self.decoder.blocks = nn.ModuleList(_Block(d, self.HEADS) for _ in range(self.LAYERS))
+        self.decoder.blocks = nn.ModuleList(
+            _Block(d, self.HEADS) for _ in range(self.LAYERS)
+        )
         self.decoder.norm = LayerNorm(d, bias=False)
 
         def head(out: int) -> nn.Sequential:
-            return nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), LayerNorm(4 * d), nn.Linear(4 * d, out))
+            return nn.Sequential(
+                nn.Linear(d, 4 * d), nn.GELU(), LayerNorm(4 * d), nn.Linear(4 * d, out)
+            )
 
-        self.heads = nn.ModuleDict({"keyword_logits": head(self.KEYWORDS), "interpro_logits": head(self.INTERPRO)})
+        self.heads = nn.ModuleDict(
+            {
+                "keyword_logits": head(self.KEYWORDS),
+                "interpro_logits": head(self.INTERPRO),
+            }
+        )
 
-    def forward(self, tokens: torch.Tensor, heads: tuple[str, ...] | None = None) -> dict[str, torch.Tensor]:
+    def forward(
+        self, tokens: torch.Tensor, heads: tuple[str, ...] | None = None
+    ) -> dict[str, torch.Tensor]:
         """``tokens [N, 8]`` function ids -> the heads' ``[N, ...]`` logits (both, or the ``heads`` asked for)."""
-        from foldjet.design.esm3.model import rotary_tables  # noqa: PLC0415
+        from foldjet.design.esm3.model import rotary_tables
 
-        bits = (tokens - LSH_OFFSET).unsqueeze(1) & (1 << torch.arange(LSH_BITS, device=tokens.device)).view(1, -1, 1)  # [N, 8 bits, 8 depth]
+        bits = (tokens - LSH_OFFSET).unsqueeze(1) & (
+            1 << torch.arange(LSH_BITS, device=tokens.device)
+        ).view(1, -1, 1)  # [N, 8 bits, 8 depth]
         bits = (bits > 0).to(torch.long).reshape(tokens.shape[0], LSH_BITS * DEPTH)
         # the release concatenates by bit: for each bit, the 8 depth values
         inputs = 2 * torch.arange(DEPTH * LSH_BITS, device=tokens.device)[None] + bits
@@ -267,7 +321,11 @@ class FunctionDecoder(nn.Module):
         for block in self.decoder.blocks:
             x = block(x, rope)
         pooled = self.decoder.norm(x).mean(dim=1)
-        return {name: head(pooled) for name, head in self.heads.items() if heads is None or name in heads}
+        return {
+            name: head(pooled)
+            for name, head in self.heads.items()
+            if heads is None or name in heads
+        }
 
     @torch.no_grad()
     def warm(self, rows: int = 2048) -> None:
@@ -294,7 +352,12 @@ class FunctionDecoder(nn.Module):
         rows, owner, position = [], [], []
         for i, tokens in enumerate(token_sets):
             tokens = tokens.to(device)
-            index = ((tokens != PAD) & (tokens != NONE) & (tokens != UNK)).all(dim=1).nonzero().squeeze(1)
+            index = (
+                ((tokens != PAD) & (tokens != NONE) & (tokens != UNK))
+                .all(dim=1)
+                .nonzero()
+                .squeeze(1)
+            )
             rows.append(tokens[index])
             owner.append(torch.full_like(index, i))
             position.append(index)
@@ -314,12 +377,21 @@ class FunctionDecoder(nn.Module):
             if (lo + chunk) % rows_per_read == 0 or lo + chunk >= len(rows):
                 for name in limits:
                     r, c = torch.cat(masks[name]).nonzero(as_tuple=True)
-                    base = min(lo + chunk, len(rows)) - sum(m.shape[0] for m in masks[name])
-                    hits[name].append(torch.stack([owner[base + r], position[base + r], c], dim=1))
+                    base = min(lo + chunk, len(rows)) - sum(
+                        m.shape[0] for m in masks[name]
+                    )
+                    hits[name].append(
+                        torch.stack([owner[base + r], position[base + r], c], dim=1)
+                    )
                     masks[name] = []
-        found = {name: (torch.cat(parts).cpu().numpy() if parts else np.zeros((0, 3), np.int64)) for name, parts in hits.items()}
+        found = {
+            name: (
+                torch.cat(parts).cpu().numpy() if parts else np.zeros((0, 3), np.int64)
+            )
+            for name, parts in hits.items()
+        }
 
-        def runs(pairs: np.ndarray, label_of) -> list[Annotation]:  # noqa: ANN001
+        def runs(pairs: np.ndarray, label_of) -> list[Annotation]:
             """Annotations of consecutive positions per class from ``[n, 2]`` (position, class) pairs."""
             if len(pairs) == 0:
                 return []
@@ -329,7 +401,12 @@ class FunctionDecoder(nn.Module):
             new[1:] = (klass[1:] != klass[:-1]) | (position_[1:] != position_[:-1] + 1)
             starts = np.flatnonzero(new)
             stops = np.append(starts[1:], len(order)) - 1
-            return [Annotation(label_of(int(klass[a])), int(position_[a]), int(position_[b])) for a, b in zip(starts, stops, strict=True)]
+            return [
+                Annotation(
+                    label_of(int(klass[a])), int(position_[a]), int(position_[b])
+                )
+                for a, b in zip(starts, stops, strict=True)
+            ]
 
         results = []
         for i in range(len(token_sets)):
@@ -340,26 +417,40 @@ class FunctionDecoder(nn.Module):
             if min_length is not None:
                 interpro = [a for a in interpro if a.end - a.start + 1 >= min_length]
                 keywords = [a for a in keywords if a.end - a.start + 1 >= min_length]
-            results.append(keywords + [Annotation(data.format(a), a.start, a.end) for a in interpro])
+            results.append(
+                keywords
+                + [Annotation(data.format(a), a.start, a.end) for a in interpro]
+            )
         return results
 
-    def decode(self, data: FunctionData, tokens: torch.Tensor, **kwargs) -> list[Annotation]:  # noqa: ANN003
+    def decode(
+        self, data: FunctionData, tokens: torch.Tensor, **kwargs
+    ) -> list[Annotation]:
         """Annotations of one ``[L + 2, 8]`` token set."""
         return self.decode_many(data, [tokens], **kwargs)[0]
 
+
 def read_decoder_state(weights: str | Path) -> dict:
     """The decoder checkpoint on the CPU (safe to call from a thread while the card is busy)."""
-    return torch.load(Path(weights) / "data" / DATA_FILES["decoder"], map_location="cpu", weights_only=True)
+    return torch.load(
+        Path(weights) / "data" / DATA_FILES["decoder"],
+        map_location="cpu",
+        weights_only=True,
+    )
 
 
-def load_decoder(weights: str | Path, device: torch.device | str, state: dict | None = None) -> FunctionDecoder:
+def load_decoder(
+    weights: str | Path, device: torch.device | str, state: dict | None = None
+) -> FunctionDecoder:
     with meta_build():
         model = FunctionDecoder()
     state = read_decoder_state(weights) if state is None else state
     # the TF-IDF head (a third of the checkpoint) is not used to decode: not built, not copied
     state = {k: v for k, v in state.items() if not k.startswith("heads.keyword_tfidf.")}
     model.load_state_dict(state, assign=True, strict=True)
-    model = model.to(device=device).to(torch.float32)  # copy as stored (bf16), widen on the card
+    model = model.to(device=device).to(
+        torch.float32
+    )  # copy as stored (bf16), widen on the card
     return model.eval().requires_grad_(False)
 
 
@@ -371,6 +462,7 @@ def parse_annotation(text: str) -> Annotation:
         raise ValueError(message)
     start, _, end = span.partition("-")
     return Annotation(label.strip(), int(start), int(end or start))
+
 
 __all__ = [
     "Annotation", "FunctionData", "FunctionDecoder", "load_decoder", "merge_annotations", "parse_annotation",

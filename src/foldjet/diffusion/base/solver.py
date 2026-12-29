@@ -7,7 +7,6 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import torch
-
 from jaxtyping import Float
 from pydantic import BaseModel
 

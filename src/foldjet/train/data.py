@@ -66,7 +66,7 @@ def fixed_atom_index(
     Call it on host (CPU) data: it uses ``nonzero``. ``K = length``, or the count
     rounded up to a multiple of 512 when the mask has more atoms than ``length``.
     """
-    import torch  # noqa: PLC0415 - torch is a typing-only import at module level
+    import torch
 
     flat = atom_mask.reshape(-1).bool()
     index = flat.nonzero(as_tuple=True)[0]
@@ -100,7 +100,7 @@ def with_fixed_atom_index(example: TrainBatch, length: int = FIXED_ATOMS) -> Tra
 
     Computed from the mask the step uses; a no-op when already present.
     """
-    from dataclasses import replace  # noqa: PLC0415 - local import kept as is
+    from dataclasses import replace
 
     if example.present_index is not None:
         return example

@@ -37,7 +37,9 @@ def test_segments_uniform_is_upstreams_check():
         starts, arrays = _cases(rng)
         for values in arrays:
             expected = np.asarray(
-                invariants.apply_segment_wise(starts, values, invariants._segment_has_one_value),
+                invariants.apply_segment_wise(
+                    starts, values, invariants._segment_has_one_value
+                ),
                 dtype=bool,
             )
             got = rfd4_data.segments_uniform(starts, values)
@@ -45,8 +47,12 @@ def test_segments_uniform_is_upstreams_check():
             np.testing.assert_array_equal(got, expected)
     # one segment per entry, and a start past zero
     values = np.arange(10.0)
-    np.testing.assert_array_equal(rfd4_data.segments_uniform(np.arange(11), values), np.ones(10, bool))
-    assert rfd4_data.segments_uniform(np.array([2, 5, 5, 9]), values) is None  # empty segment: upstream's
+    np.testing.assert_array_equal(
+        rfd4_data.segments_uniform(np.arange(11), values), np.ones(10, bool)
+    )
+    assert (
+        rfd4_data.segments_uniform(np.array([2, 5, 5, 9]), values) is None
+    )  # empty segment: upstream's
 
 
 def test_one_main_thread_while_training_then_restored():
@@ -57,7 +63,10 @@ def test_one_main_thread_while_training_then_restored():
     with rfd4_data.fast_data_pipeline():
         assert torch.get_num_threads() == 1
     assert torch.get_num_threads() == before
-    with scoped_config({"design.rfd4.fast_data": False}), rfd4_data.fast_data_pipeline():
+    with (
+        scoped_config({"design.rfd4.fast_data": False}),
+        rfd4_data.fast_data_pipeline(),
+    ):
         assert torch.get_num_threads() == before
 
 
@@ -71,8 +80,14 @@ def test_patched_segment_wise_falls_back_and_restores():
         assert patched is not upstream
         for values in arrays:
             np.testing.assert_array_equal(
-                np.asarray(patched(starts, values, invariants._segment_has_one_value), dtype=bool),
-                np.asarray(upstream(starts, values, invariants._segment_has_one_value), dtype=bool),
+                np.asarray(
+                    patched(starts, values, invariants._segment_has_one_value),
+                    dtype=bool,
+                ),
+                np.asarray(
+                    upstream(starts, values, invariants._segment_has_one_value),
+                    dtype=bool,
+                ),
             )
         bools = arrays[4]
         np.testing.assert_array_equal(
@@ -80,7 +95,8 @@ def test_patched_segment_wise_falls_back_and_restores():
             np.asarray(upstream(starts, bools, np.any), dtype=bool),
         )
         np.testing.assert_array_equal(  # any other function: upstream's
-            patched(starts, arrays[1], np.nanmax), upstream(starts, arrays[1], np.nanmax)
+            patched(starts, arrays[1], np.nanmax),
+            upstream(starts, arrays[1], np.nanmax),
         )
     assert invariants.apply_segment_wise is upstream
 
@@ -98,7 +114,10 @@ def test_parse_cache_switched_on_only_with_a_directory(monkeypatch):
     assert cif._resolve_parse_config is resolve
     from foldjet.config import scoped_config
 
-    with scoped_config({"design.rfd4.parse_cache": False}), rfd4_data.fast_data_pipeline():
+    with (
+        scoped_config({"design.rfd4.parse_cache": False}),
+        rfd4_data.fast_data_pipeline(),
+    ):
         kept = cif._resolve_parse_config(ParseConfig(cache_dir="/tmp/x"), "1", "a.cif")
     assert not (kept.save_to_cache or kept.load_from_cache)
 
@@ -130,7 +149,9 @@ class _Trainer:
 
 
 def _connector(trainer):
-    from lightning.pytorch.trainer.connectors.logger_connector.logger_connector import _LoggerConnector
+    from lightning.pytorch.trainer.connectors.logger_connector.logger_connector import (
+        _LoggerConnector,
+    )
 
     connector = _LoggerConnector.__new__(_LoggerConnector)
     connector.trainer = trainer
@@ -148,7 +169,9 @@ def test_deferred_logging_writes_every_interval_with_its_step():
     def run(deferred):
         trainer = _Trainer()
         connector = _connector(trainer)
-        context = rfd4_train._deferred_logging() if deferred else contextlib.nullcontext()
+        context = (
+            rfd4_train._deferred_logging() if deferred else contextlib.nullcontext()
+        )
         with context:
             for step in (10, 20, 30):
                 trainer.fit_loop.epoch_loop._batches_that_stepped = step

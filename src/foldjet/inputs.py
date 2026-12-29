@@ -1,5 +1,4 @@
 """Model-independent input loading and validation."""
-# ruff: noqa: PLC0415 - native chemistry parsing remains behind explicit loading
 
 from __future__ import annotations
 

@@ -164,7 +164,7 @@ def test_a_token_without_a_frame_has_no_pae_rows_but_keeps_pde():
     assert targets["pde"][1][1, 1]
 
 
-def test_masked_ce_is_the_log_of_the_class_count_for_flat_logits_and_ignores_masked_positions():  # noqa: E501 - test node id kept (pass tokens)
+def test_masked_ce_is_the_log_of_the_class_count_for_flat_logits_and_ignores_masked_positions():
     logits = torch.zeros(4, 3, 8)
     target = torch.randint(0, 8, (4, 3))
     mask = torch.zeros(4, 3, dtype=torch.bool)
@@ -240,7 +240,7 @@ def _batch() -> SimpleNamespace:
     )
 
 
-def test_confidence_step_detaches_the_trunk_rolls_out_without_grad_and_restores_the_model():  # noqa: E501 - test node id kept (pass tokens)
+def test_confidence_step_detaches_the_trunk_rolls_out_without_grad_and_restores_the_model():
     gt = _structure()
     model = FakeModel(gt + 0.5)
     model.diffusion_head.train()
@@ -285,7 +285,7 @@ def test_confidence_step_detaches_the_trunk_rolls_out_without_grad_and_restores_
 def test_the_phase_timer_is_inert_when_disabled_and_reports_nothing():
     from foldjet.train.profile import PhaseTimer, arm_trunk_grad_marker, tensor_bytes
 
-    timer = PhaseTimer(False)  # noqa: FBT003 - positional flag of the API under test
+    timer = PhaseTimer(False)
     with timer.phase("x"):
         pass
     timer.mark("a")

@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     _conversion_profile()
-    from foldjet.models.checkpoints.converters import (  # noqa: PLC0415 - after the profile
+    from foldjet.models.checkpoints.converters import (
         convert,
     )
 
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         _to_native(args)
         return 0
     result = convert(args.model, args.checkpoint, args.out)
-    print(f"{args.model}: {result}")  # noqa: T201 - CLI output contract
+    print(f"{args.model}: {result}")
     return 0
 
 
@@ -78,17 +78,17 @@ def _to_native(args: argparse.Namespace) -> None:
     The blob's bytes are hashed as they would have been written and must be the
     pinned conversion, as when the blob was a file.
     """
-    from foldjet.models import entry  # noqa: PLC0415 - after the profile
-    from foldjet.models.checkpoints import DEFAULT_FILES  # noqa: PLC0415
-    from foldjet.models.checkpoints.converters import convert  # noqa: PLC0415
-    from foldjet.models.checkpoints.converters.records import (  # noqa: PLC0415
+    from foldjet.models import entry
+    from foldjet.models.checkpoints import DEFAULT_FILES
+    from foldjet.models.checkpoints.converters import convert
+    from foldjet.models.checkpoints.converters.records import (
         capture_blob,
     )
-    from foldjet.models.checkpoints.lock import (  # noqa: PLC0415
+    from foldjet.models.checkpoints.lock import (
         CheckpointMismatchError,
         accepted_pins,
     )
-    from foldjet.models.checkpoints.miniworld import (  # noqa: PLC0415
+    from foldjet.models.checkpoints.miniworld import (
         convert_haiku,
     )
 
@@ -102,14 +102,14 @@ def _to_native(args: argparse.Namespace) -> None:
             f"{blob.sha256} ({blob.size} bytes); expected SHA-256 {pin.sha256}"
         )
         raise CheckpointMismatchError(message)
-    print(f"{args.registered}: conversion matches {name} ({pin.sha256})")  # noqa: T201
+    print(f"{args.registered}: conversion matches {name} ({pin.sha256})")
     report = convert_haiku(
         blob.params,
         entry(args.registered).family or "alphafold3",
         args.native,
         source=name,
     )
-    print(f"{args.registered}: {report}")  # noqa: T201 - CLI output contract
+    print(f"{args.registered}: {report}")
 
 
 if __name__ == "__main__":

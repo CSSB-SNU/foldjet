@@ -64,7 +64,7 @@ def _nothing() -> contextlib.AbstractContextManager[None]:
     """No import of this release's is deferred: the default :attr:`imports`."""
     # contextlib is a TYPE_CHECKING import in this module, and this is the one place
     # that needs it at run time
-    from contextlib import nullcontext  # noqa: PLC0415
+    from contextlib import nullcontext
 
     return nullcontext()
 
@@ -130,18 +130,18 @@ class GenerationSpec:
     no_handoff: str = ""
 
 
-def _pxdesign_connect(**options: Any):  # noqa: ANN202
-    from foldjet.design import pxdesign  # noqa: PLC0415 -- torch only when a run starts
+def _pxdesign_connect(**options: Any):
+    from foldjet.design import pxdesign
 
     return pxdesign.connected_models(**options)
 
 
-def _boltzgen_imports():  # noqa: ANN202
+def _boltzgen_imports():
     """The native gemmi / biotite are registered BEFORE ``boltzgen`` is imported: its modules bind ``biotite`` at import."""
-    from contextlib import nullcontext  # noqa: PLC0415
+    from contextlib import nullcontext
 
-    from foldjet.design.boltzgen import lanes  # noqa: PLC0415
-    from foldjet.structure import bg_compat  # noqa: PLC0415
+    from foldjet.design.boltzgen import lanes
+    from foldjet.structure import bg_compat
 
     lanes.spawn_standby()  # the stage pipeline's other lanes import while this process does
     if bg_compat.native_io_wanted():
@@ -149,38 +149,38 @@ def _boltzgen_imports():  # noqa: ANN202
     return nullcontext()
 
 
-def _boltzgen_connect(**options: Any):  # noqa: ANN202
-    from foldjet.design import boltzgen  # noqa: PLC0415
+def _boltzgen_connect(**options: Any):
+    from foldjet.design import boltzgen
 
     return boltzgen.connected_models(**options)
 
 
-def _rfd4_connect(**options: Any):  # noqa: ANN202
-    from foldjet.design import rfd4  # noqa: PLC0415
+def _rfd4_connect(**options: Any):
+    from foldjet.design import rfd4
 
     return rfd4.generation_context(**options)
 
 
 def _rfd4_arguments(argv: Sequence[str], **options: Any) -> list[str]:
-    from foldjet.design import rfd4  # noqa: PLC0415
+    from foldjet.design import rfd4
 
     return rfd4.arguments(*argv, **options)
 
 
-def _rfd4_imports():  # noqa: ANN202
-    from foldjet.design import rfd4  # noqa: PLC0415
+def _rfd4_imports():
+    from foldjet.design import rfd4
 
     return rfd4.deferred_lora()
 
 
-def _pxdesign_handoff(stage: Any):  # noqa: ANN202
-    from foldjet.design.pxdesign import handoff  # noqa: PLC0415
+def _pxdesign_handoff(stage: Any):
+    from foldjet.design.pxdesign import handoff
 
     return handoff.sequence_handoff(stage)
 
 
-def _rfd4_handoff(stage: Any):  # noqa: ANN202
-    from foldjet.design.rfd4 import handoff  # noqa: PLC0415
+def _rfd4_handoff(stage: Any):
+    from foldjet.design.rfd4 import handoff
 
     return handoff.sequence_handoff(stage)
 

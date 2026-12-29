@@ -25,8 +25,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
-import fjconf  # noqa: E402
+import fjconf
+from common import (
+    results_path,
+    run_foldjet_command,
+    run_kit_command,
+    write_row,
+)
 
 KIT = "genie3"
 HOME = Path(os.environ["HOME"])
@@ -36,7 +41,10 @@ KROOT = KITENV / KIT
 
 def emit(row: dict) -> None:
     """One JSON line to ~/kit-results/<kit>.jsonl (common.write_row; arm = foldjet or kit)."""
-    write_row(results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row)
+    write_row(
+        results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row
+    )
+
 
 KDIR = KROOT / KIT
 WEIGHTS = KROOT / "weights/pretrained/v1"
@@ -87,22 +95,57 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
     rows = []
     for rep in range(reps):
         out = work / f"{mode}_r{rep}"
-        cmd = ["bash", str(KDIR / "run.sh"), "design", "--config", "h100", "--mode", mode, "--input", str(request), "--out_dir", str(out), "--batch_size", str(n), "--seed", "0"]
-        res = run_kit_command(cmd, env=kit_env(), log=work / f"{mode}_r{rep}.log", cwd=KDIR)
+        cmd = [
+            "bash",
+            str(KDIR / "run.sh"),
+            "design",
+            "--config",
+            "h100",
+            "--mode",
+            mode,
+            "--input",
+            str(request),
+            "--out_dir",
+            str(out),
+            "--batch_size",
+            str(n),
+            "--seed",
+            "0",
+        ]
+        res = run_kit_command(
+            cmd, env=kit_env(), log=work / f"{mode}_r{rep}.log", cwd=KDIR
+        )
         text = res.text()
         active = next((ln for ln in text.splitlines() if "ACTIVE" in ln), "")
         ready = re.search(r"ready mode=\S+ t=([0-9.]+)", text)
         tfile = out / "timings.json"
         timings = json.loads(tfile.read_text()) if tfile.exists() else {}
         if timings.get("sampling_loop_s") and timings.get("n_designs"):
-            secs, basis = timings["sampling_loop_s"] / timings["n_designs"], "sampling_loop_s/n_designs"
+            secs, basis = (
+                timings["sampling_loop_s"] / timings["n_designs"],
+                "sampling_loop_s/n_designs",
+            )
         elif ready:
-            secs, basis = float(ready.group(1)) / n, "ready t / n (stock: no timings.json)"
+            secs, basis = (
+                float(ready.group(1)) / n,
+                "ready t / n (stock: no timings.json)",
+            )
         else:
             secs, basis = None, "none"
         pdbs = len(list(out.rglob("*.pdb")))
-        rows.append({"res": res, "secs": secs, "basis": basis, "active": active.strip(), "pdbs": pdbs})
-        print(f"[kit {mode} rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s per_design={secs} ({basis}) pdbs={pdbs} steady={res.stats['steady']} whole={res.stats['whole']}", flush=True)
+        rows.append(
+            {
+                "res": res,
+                "secs": secs,
+                "basis": basis,
+                "active": active.strip(),
+                "pdbs": pdbs,
+            }
+        )
+        print(
+            f"[kit {mode} rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s per_design={secs} ({basis}) pdbs={pdbs} steady={res.stats['steady']} whole={res.stats['whole']}",
+            flush=True,
+        )
         emit({
             "kit": KIT, "mode": mode, "model": "genie3 v1 (unconditional)", "input": f"unconditional L={length}, batch {n}, seed 0", "n": n,
             "wall_s": round(res.wall_s, 1), "per_design_s": round(res.wall_s / n, 3), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": active.strip(),
@@ -127,7 +170,13 @@ def foldjet_present() -> bool:
 
 
 def run_foldjet(n: int, length: int, reps: int, work: Path) -> None:
-    base = {"kit": KIT, "mode": "foldjet", "model": "genie3 v1 (FoldJet native)", "input": f"unconditional L={length}, num {n}, seed 0", "n": n}
+    base = {
+        "kit": KIT,
+        "mode": "foldjet",
+        "model": "genie3 v1 (FoldJet native)",
+        "input": f"unconditional L={length}, num {n}, seed 0",
+        "n": n,
+    }
     if not foldjet_present():
         emit({**base, "wall_s": None, "per_design_s": None, "steady": None, "whole": None, "backend_line": "", "env": {"gpu": "H100"},
                         "notes": json.dumps({"status": "pending: FoldJet `design generate genie3` not present in FJ_WT (agent kw-gen3)"})})  # fmt: skip
@@ -143,10 +192,17 @@ def run_foldjet(n: int, length: int, reps: int, work: Path) -> None:
     rows = []
     backend = ""
     for rep in range(reps):
-        res = run_foldjet_command(cmd, env=fj_env(pixi), log=work / f"foldjet_r{rep}.log", cwd=FJ_WT)
+        res = run_foldjet_command(
+            cmd, env=fj_env(pixi), log=work / f"foldjet_r{rep}.log", cwd=FJ_WT
+        )
         text = res.text()
-        backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), backend)
-        print(f"[foldjet genie3 rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']}", flush=True)
+        backend = next(
+            (ln for ln in text.splitlines() if "backend" in ln.lower()), backend
+        )
+        print(
+            f"[foldjet genie3 rep {rep}] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']}",
+            flush=True,
+        )
         rows.append(res)
         emit({**base, "wall_s": round(res.wall_s, 1), "per_design_s": round(res.wall_s / n, 3), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
               "env": {"gpu": "H100", "foldjet_commit": os.environ.get("FJ_COMMIT", "")},

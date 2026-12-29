@@ -1,4 +1,3 @@
-# ruff: noqa: ANN202, FBT003
 """``foldjet.design.graphs.capture_step``: the one step capture, and the engine's static scopes it applies (``static`` / ``model`` / config switches)."""
 
 import pytest
@@ -34,7 +33,9 @@ def _flags():
 
 @cuda
 @pytest.mark.parametrize("static", ["inputs", "weights", None])
-def test_a_capture_under_each_scope_replays_what_eager_computes_and_leaves_the_scopes(static):
+def test_a_capture_under_each_scope_replays_what_eager_computes_and_leaves_the_scopes(
+    static,
+):
     layer = torch.nn.Linear(64, 64, device="cuda").requires_grad_(False)
     x = torch.randn(8, 64, device="cuda")
     out = torch.zeros(8, 64, device="cuda")
@@ -49,7 +50,9 @@ def test_a_capture_under_each_scope_replays_what_eager_computes_and_leaves_the_s
         x.copy_(torch.randn(8, 64, device="cuda"))
         graph.replay()
         torch.cuda.synchronize()
-        torch.testing.assert_close(out, torch.nn.functional.gelu(layer(x)), rtol=1e-5, atol=1e-6)
+        torch.testing.assert_close(
+            out, torch.nn.functional.gelu(layer(x)), rtol=1e-5, atol=1e-6
+        )
     assert isinstance(graphs.refresh_static(graph), int)
 
 
@@ -65,7 +68,9 @@ def test_around_switches_the_static_scopes_off():
         seen.append(_flags())
         return layer(x)
 
-    graph, _ = graphs.capture_step(body, around=contextlib.nullcontext(), static="inputs", model="demo")
+    graph, _ = graphs.capture_step(
+        body, around=contextlib.nullcontext(), static="inputs", model="demo"
+    )
     assert all(flags == (False, False) for flags in seen)
     assert getattr(graph, "static_tables", None) is None
 

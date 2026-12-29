@@ -147,7 +147,7 @@ class SideStreamPrefetch:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
 
-    def _iter_threaded(self, cpu_ready, side, end, stop, producer) -> Iterator[Any]:  # noqa: ANN001
+    def _iter_threaded(self, cpu_ready, side, end, stop, producer) -> Iterator[Any]:
         gpu_ready: _queue.Queue[Any] = _queue.Queue(maxsize=self._maxsize)
 
         def move() -> None:
@@ -199,7 +199,7 @@ class SideStreamPrefetch:
             mover.join(timeout=5.0)
             producer.join(timeout=5.0)
 
-    def __iter__(self) -> Iterator[Any]:  # noqa: C901
+    def __iter__(self) -> Iterator[Any]:
         cpu_ready: _queue.Queue[Any] = _queue.Queue(maxsize=self._maxsize)
         stop = threading.Event()
         end = object()
@@ -287,7 +287,7 @@ def _lightning_logger_connectors() -> list[tuple[Any, Any]]:
 
 
 @contextlib.contextmanager
-def deferred_lightning_logging() -> Iterator[None]:  # noqa: C901, PLR0915
+def deferred_lightning_logging() -> Iterator[None]:
     """Defer Lightning's training-step scalar sync by one logging interval.
 
     Works with both ``lightning.pytorch`` (RFD4) and ``pytorch_lightning``
@@ -337,7 +337,7 @@ def deferred_lightning_logging() -> Iterator[None]:  # noqa: C901, PLR0915
                         step = int(step_metric)
                     else:
                         metrics.setdefault("epoch", self.trainer.current_epoch)
-                        step = self.trainer.fit_loop.epoch_loop._batches_that_stepped  # noqa: SLF001
+                        step = self.trainer.fit_loop.epoch_loop._batches_that_stepped
                 leaves: list[torch.Tensor] = []
                 apply_f(metrics, torch.Tensor, leaves.append)
                 gpu = [
@@ -430,7 +430,9 @@ class CpuPrefetchLoader:
             with contextlib.suppress(Exception):
                 ready.put(sentinel, timeout=1.0)
 
-        thread = threading.Thread(target=produce, daemon=True, name="foldjet-cpu-loader")
+        thread = threading.Thread(
+            target=produce, daemon=True, name="foldjet-cpu-loader"
+        )
         thread.start()
         try:
             while True:
@@ -484,7 +486,9 @@ class ParsedStructureCache:
 
     def __init__(self, max_entries: int = 512) -> None:
         self.max_entries = max(0, int(max_entries))
-        self._entries: collections.OrderedDict[tuple[Any, ...], Any] = collections.OrderedDict()
+        self._entries: collections.OrderedDict[tuple[Any, ...], Any] = (
+            collections.OrderedDict()
+        )
         self.hits = 0
         self.misses = 0
 

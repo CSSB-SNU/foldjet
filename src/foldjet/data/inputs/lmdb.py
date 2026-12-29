@@ -1,5 +1,4 @@
 # Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """Read MiniWorld/StructCooker MSA and aligned TemplateMol records by key.
 
 No key enumeration, DB conversion, template search, or fragment tokenization.
@@ -15,8 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 import lmdb
 import numpy as np
-from foldjet.data.inputs.blob import load_bytes
 
+from foldjet.data.inputs.blob import load_bytes
 from foldjet.data.inputs.template_mol import TemplateMol
 
 if TYPE_CHECKING:
@@ -119,7 +118,7 @@ class Alignment:
     alphabet: dict[int, str] | None = None
 
     @classmethod
-    def load(cls, path: Path, key: str, kind: str, sequence: str) -> Alignment:  # noqa: C901, PLR0912, PLR0915 - validate one complete MSA record
+    def load(cls, path: Path, key: str, kind: str, sequence: str) -> Alignment:
         """Load ."""
         if kind not in ALPHABETS:
             msg = f"MSA-LMDB is not defined for {kind}"
@@ -131,7 +130,7 @@ class Alignment:
             for k in ("query_sequence", "aligned_sequences", "deletions")
         )
         species = tuple(text(x) for x in headers["species"])
-        if tokens.ndim != 2 or tokens.shape != deletions.shape or tokens.shape[0] < 1:  # noqa: PLR2004 - tensor rank or format cardinality
+        if tokens.ndim != 2 or tokens.shape != deletions.shape or tokens.shape[0] < 1:
             msg = f"{key}: invalid MSA/deletion shape"
             raise ValueError(msg)
         if query.shape != (tokens.shape[1],) or len(species) != len(tokens):
@@ -215,7 +214,7 @@ class Alignment:
         if keep is not None:
             profile, mean = profile[keep], mean[keep]
         if (
-            profile.ndim != 2  # noqa: PLR2004 - tensor rank or format cardinality
+            profile.ndim != 2
             or profile.shape[0] != len(query)
             or mean.shape != query.shape
         ):
@@ -290,9 +289,9 @@ def _letter_table(alphabet: dict[int, str]) -> tuple[np.ndarray, np.ndarray] | N
     table = np.zeros(256, np.uint8)
     known = np.zeros(256, bool)
     for token, letter in alphabet.items():
-        if len(letter) != 1 or ord(letter) > 127:  # noqa: PLR2004 - ASCII
+        if len(letter) != 1 or ord(letter) > 127:
             return None
-        if 0 <= token <= 255:  # noqa: PLR2004 - byte table
+        if 0 <= token <= 255:
             table[token], known[token] = ord(letter), True
     return table, known
 
@@ -323,14 +322,14 @@ def _a3m_rows(
     """
     lookup = _letter_table(alphabet)
     tokens, deletions = np.asarray(tokens), np.asarray(deletions)
-    if lookup is None or tokens.ndim != 2 or deletions.ndim != 2:  # noqa: PLR2004 - rows x columns
+    if lookup is None or tokens.ndim != 2 or deletions.ndim != 2:
         return None
     rows = min(len(tokens), len(deletions), *(() if depth is None else (depth,)))
     width = min(tokens.shape[1], deletions.shape[1])
     tokens, deletions = tokens[:rows, :width], deletions[:rows, :width]
     table, known = lookup
     if tokens.size and (
-        tokens.min() < 0 or tokens.max() > 255 or not known[tokens].all()  # noqa: PLR2004 - byte table
+        tokens.min() < 0 or tokens.max() > 255 or not known[tokens].all()
     ):
         return None
     letters = table[tokens]
@@ -375,11 +374,31 @@ class Template:
         from foldjet.structure.cif import CIFBlock, CIFCategory, CIFFile
 
         _aa_1to3 = {
-            "A": "ALA", "R": "ARG", "N": "ASN", "D": "ASP", "C": "CYS",
-            "Q": "GLN", "E": "GLU", "G": "GLY", "H": "HIS", "I": "ILE",
-            "L": "LEU", "K": "LYS", "M": "MET", "F": "PHE", "P": "PRO",
-            "S": "SER", "T": "THR", "W": "TRP", "Y": "TYR", "V": "VAL",
-            "U": "SEC", "O": "PYL", "B": "ASX", "Z": "GLX", "X": "UNK",
+            "A": "ALA",
+            "R": "ARG",
+            "N": "ASN",
+            "D": "ASP",
+            "C": "CYS",
+            "Q": "GLN",
+            "E": "GLU",
+            "G": "GLY",
+            "H": "HIS",
+            "I": "ILE",
+            "L": "LEU",
+            "K": "LYS",
+            "M": "MET",
+            "F": "PHE",
+            "P": "PRO",
+            "S": "SER",
+            "T": "THR",
+            "W": "TRP",
+            "Y": "TYR",
+            "V": "VAL",
+            "U": "SEC",
+            "O": "PYL",
+            "B": "ASX",
+            "Z": "GLX",
+            "X": "UNK",
         }
         # Compact out alignment gaps; include sequence positions with no atoms
         # in entity_poly_seq so AF3 preserves their indices and atom masks.
@@ -511,7 +530,7 @@ def _template_start(template: str, query: str, offset: int) -> int | None:
     return best_start if best >= MIN_TEMPLATE_IDENTITY else None
 
 
-def load_templates(  # noqa: C901 - validate and place every template of one record
+def load_templates(
     path: Path,
     key: str,
     query: str | int,

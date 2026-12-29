@@ -1,4 +1,3 @@
-# ruff: noqa: PLC0415 - checkpoint format dependencies are imported lazily
 """One construction, checkpoint validation, precision and backend lifecycle.
 
 Architecture classes own network topology. Weight readers own serialization and
@@ -116,7 +115,7 @@ def reorder_esm_nucleic_columns(model: Any) -> int:
     return fixed
 
 
-def load_checkpoint(  # noqa: C901, PLR0912, PLR0915 - one explicit checkpoint lifecycle
+def load_checkpoint(
     name: str,
     checkpoint: str | Path | None = None,
     *,

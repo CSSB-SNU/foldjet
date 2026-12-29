@@ -60,7 +60,7 @@ def test_set_lr_floors_at_min_lr_after_warmup_and_scales_the_trunk_group():
     assert lrs["trunk"] == pytest.approx(1e-4)
 
 
-def test_every_parameter_is_in_the_optimizer_and_the_confidence_head_keeps_the_head_lr():  # noqa: E501 - test node id kept (pass tokens)
+def test_every_parameter_is_in_the_optimizer_and_the_confidence_head_keeps_the_head_lr():
     model = Tiny()
     trunk, heads = optim.split_parameters(model)
     assert {n.split(".")[0] for n, _ in trunk} == {"evoformer"}
@@ -193,7 +193,7 @@ def test_resume_without_training_state_starts_at_step_zero(tmp_path):
     assert checkpoint.resume(nn.Linear(2, 2), path) == 0
 
 
-def test_train_batch_fixed_index_fields_are_optional_and_with_fixed_atom_index_fills_them():  # noqa: E501 - test node id kept (pass tokens)
+def test_train_batch_fixed_index_fields_are_optional_and_with_fixed_atom_index_fills_them():
     batch = data.TrainBatch(
         features={"pred_dense_atom_mask": torch.tensor([[1, 0, 1], [0, 0, 1]])},
         atom_positions=torch.zeros(2, 3, 3),

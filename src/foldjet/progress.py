@@ -3,7 +3,6 @@
 Drawn on stderr with rich; on a non-terminal (a log file) rich prints nothing
 live, so batch logs keep only the plain status lines.
 """
-# ruff: noqa: PLC0415 - rich loads only when a bar is shown
 
 from __future__ import annotations
 

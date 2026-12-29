@@ -26,7 +26,7 @@ class TransformPipelineError(Exception):
 class TransformedDict(dict):
     """A dict that carries ``__transform_history__``."""
 
-    def __new__(cls, existing: dict | None = None, **kwargs: Any) -> TransformedDict:  # noqa: ANN401
+    def __new__(cls, existing: dict | None = None, **kwargs: Any) -> TransformedDict:
         if isinstance(existing, TransformedDict):
             return existing
         obj = super().__new__(cls)
@@ -47,12 +47,15 @@ class Transform(ABC):
         return None
 
     @abstractmethod
-    def forward(self, data: dict, *args: Any, **kwargs: Any) -> dict:  # noqa: ANN401
-        ...
+    def forward(self, data: dict, *args: Any, **kwargs: Any) -> dict: ...
 
     @staticmethod
-    def _name(t: Any) -> str:  # noqa: ANN401
-        return t if isinstance(t, str) else (t.__name__ if isinstance(t, type) else type(t).__name__)
+    def _name(t: Any) -> str:
+        return (
+            t
+            if isinstance(t, str)
+            else (t.__name__ if isinstance(t, type) else type(t).__name__)
+        )
 
     def _check_history(self, data: TransformedDict) -> None:
         incompat = self.incompatible_previous_transforms
@@ -80,17 +83,19 @@ class Transform(ABC):
                 raise ValueError(message)
             indices.append(hits[0])
         if self.previous_transforms_order_matters and indices != sorted(indices):
-            message = f"Transform `{type(self).__name__}` requires {reqs} in this order."
+            message = (
+                f"Transform `{type(self).__name__}` requires {reqs} in this order."
+            )
             raise ValueError(message)
 
-    def __call__(self, data: dict, *args: Any, **kwargs: Any) -> dict:  # noqa: ANN401
+    def __call__(self, data: dict, *args: Any, **kwargs: Any) -> dict:
         if not isinstance(data, TransformedDict):
             data = TransformedDict(data)
         if self.validate_input:
             try:
                 self._check_history(data)
                 self.check_input(data)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 text = f"Invalid input for {type(self).__name__}: {e}"
                 if self.raise_if_invalid_input:
                     raise TransformPipelineError(text) from e
@@ -98,7 +103,13 @@ class Transform(ABC):
         track = self._track_transform_history
         if track:
             inst = id(self)
-            rec = {"name": type(self).__name__, "instance": inst, "start_time": time.time(), "end_time": None, "processing_time": None}
+            rec = {
+                "name": type(self).__name__,
+                "instance": inst,
+                "start_time": time.time(),
+                "end_time": None,
+                "processing_time": None,
+            }
             data.__transform_history__ = [*data.__transform_history__, rec]
         history = data.__transform_history__
         data = self.forward(data, *args, **kwargs)
@@ -117,7 +128,7 @@ class Transform(ABC):
     def __repr__(self) -> str:
         return f"{type(self).__name__}()"
 
-    def __add__(self, other: Any) -> Compose:  # noqa: ANN401
+    def __add__(self, other: Any) -> Compose:
         if isinstance(other, Compose):
             return Compose([self, *other.transforms])
         if isinstance(other, Transform):
@@ -131,28 +142,43 @@ class Transform(ABC):
 class Compose(Transform):
     _track_transform_history = False
 
-    def __init__(self, transforms: list[Transform], track_rng_state: bool = True, print_rng_state: bool = False) -> None:  # noqa: FBT001, FBT002
+    def __init__(
+        self,
+        transforms: list[Transform],
+        track_rng_state: bool = True,
+        print_rng_state: bool = False,
+    ) -> None:
         if not isinstance(transforms, (list, tuple)) or not transforms:
             message = "Expected a non-empty list or tuple of Transforms"
             raise ValueError(message)
         bad = [t for t in transforms if not isinstance(t, Transform)]
         if bad:
-            message = f"Expected a list or tuple of Transforms, but got a {type(bad[0])}"
+            message = (
+                f"Expected a list or tuple of Transforms, but got a {type(bad[0])}"
+            )
             raise ValueError(message)
         self.transforms = transforms
         self.track_rng_state = track_rng_state
         self.print_rng_state = print_rng_state
         self.latest_rng_state_dict = None
 
-    def forward(self, data: dict, rng_state_dict: Any = None, _stop_before: Any = None) -> dict:  # noqa: ANN401
+    def forward(
+        self, data: dict, rng_state_dict: Any = None, _stop_before: Any = None
+    ) -> dict:
         del rng_state_dict
         transform = None
         try:
             for idx, transform in enumerate(self.transforms):
                 if _stop_before is not None and (
                     (isinstance(_stop_before, int) and idx == _stop_before)
-                    or (isinstance(_stop_before, str) and type(transform).__name__ == _stop_before)
-                    or (isinstance(_stop_before, Transform) and type(transform) is type(_stop_before))
+                    or (
+                        isinstance(_stop_before, str)
+                        and type(transform).__name__ == _stop_before
+                    )
+                    or (
+                        isinstance(_stop_before, Transform)
+                        and type(transform) is type(_stop_before)
+                    )
                 ):
                     break
                 data = transform(data)
@@ -166,9 +192,12 @@ class Compose(Transform):
             raise
         return data
 
-    def __add__(self, other: Any) -> Compose:  # noqa: ANN401
+    def __add__(self, other: Any) -> Compose:
         if isinstance(other, Compose):
-            return Compose(self.transforms + other.transforms, self.track_rng_state or other.track_rng_state)
+            return Compose(
+                self.transforms + other.transforms,
+                self.track_rng_state or other.track_rng_state,
+            )
         if isinstance(other, Transform):
             return Compose([*self.transforms, other], self.track_rng_state)
         if isinstance(other, list):
@@ -177,12 +206,16 @@ class Compose(Transform):
         raise ValueError(message)
 
     def __repr__(self) -> str:
-        return "Compose(\n  " + ",\n  ".join(type(t).__name__ for t in self.transforms) + "\n)"
+        return (
+            "Compose(\n  "
+            + ",\n  ".join(type(t).__name__ for t in self.transforms)
+            + "\n)"
+        )
 
     def __len__(self) -> int:
         return len(self.transforms)
 
-    def __getitem__(self, idx: Any) -> Any:  # noqa: ANN401
+    def __getitem__(self, idx: Any) -> Any:
         if isinstance(idx, slice):
             return Compose(self.transforms[idx], self.track_rng_state)
         if isinstance(idx, Iterable):
@@ -190,15 +223,29 @@ class Compose(Transform):
         return self.transforms[idx]
 
 
-_TORCH_DTYPES = (np.float64, np.float32, np.float16, np.complex64, np.complex128, np.int64, np.int32, np.int16, np.int8,
-                 np.uint64, np.uint32, np.uint16, np.uint8, np.bool_)
+_TORCH_DTYPES = (
+    np.float64,
+    np.float32,
+    np.float16,
+    np.complex64,
+    np.complex128,
+    np.int64,
+    np.int32,
+    np.int16,
+    np.int8,
+    np.uint64,
+    np.uint32,
+    np.uint16,
+    np.uint8,
+    np.bool_,
+)
 
 
 def convert_to_torch(data: dict, keys: list[str], device: str = "cpu") -> dict:
     """Numpy arrays under ``keys`` (also inside dicts and lists) become tensors on ``device``."""
-    import torch  # noqa: PLC0415
+    import torch
 
-    def conv(v: Any) -> Any:  # noqa: ANN401
+    def conv(v: Any) -> Any:
         if isinstance(v, np.ndarray) and v.dtype in _TORCH_DTYPES:
             return torch.tensor(v, device=device)
         if isinstance(v, dict):
@@ -216,15 +263,19 @@ def convert_to_torch(data: dict, keys: list[str], device: str = "cpu") -> dict:
 
 
 # --- input checks
-def check_atom_array_annotation(data: dict, required: list[str], forbidden: list[str] = (), n_body: int = 1) -> None:  # noqa: B006
-    from foldjet.structure.aw_providers import _categories  # noqa: PLC0415
+def check_atom_array_annotation(
+    data: dict, required: list[str], forbidden: list[str] = (), n_body: int = 1
+) -> None:
+    from foldjet.structure.aw_providers import _categories
 
     have = set(_categories(data["atom_array"], n_body))
     if not set(required) <= have:
         message = f"Key `atom_array` is missing the following annotations: {set(required) - have}"
         raise ValueError(message)
     if len(forbidden) > 0 and set(forbidden) <= have:
-        message = f"Key `atom_array` has the following forbidden annotations: {forbidden}"
+        message = (
+            f"Key `atom_array` has the following forbidden annotations: {forbidden}"
+        )
         raise ValueError(message)
 
 
@@ -254,27 +305,38 @@ def check_atom_array_has_bonds(data: dict) -> None:
 
 
 # --- random rigid motions
-def get_random_rots(batch_size: int, mode: str = "torch", device: Any = None) -> Any:  # noqa: ANN401
+def get_random_rots(batch_size: int, mode: str = "torch", device: Any = None) -> Any:
     """Uniform random rotations: QR of a Gaussian matrix with the signs fixed (proper rotations)."""
     if mode == "numpy":
-        q, r = np.linalg.qr(np.random.standard_normal((batch_size, 3, 3)).astype(np.float32))
-        q = q * np.where(np.diagonal(r, axis1=-2, axis2=-1) < 0, -1.0, 1.0)[:, np.newaxis, :]
+        q, r = np.linalg.qr(
+            np.random.standard_normal((batch_size, 3, 3)).astype(np.float32)
+        )
+        q = (
+            q
+            * np.where(np.diagonal(r, axis1=-2, axis2=-1) < 0, -1.0, 1.0)[
+                :, np.newaxis, :
+            ]
+        )
         q[:, :, -1] *= np.where(np.linalg.det(q) < 0, -1.0, 1.0)[:, np.newaxis]
         return q
     if mode == "torch":
-        import torch  # noqa: PLC0415
+        import torch
 
         q, r = torch.linalg.qr(torch.randn(batch_size, 3, 3, device=device))
-        q *= torch.where(torch.diagonal(r, dim1=-2, dim2=-1) < 0, -1.0, 1.0).unsqueeze(-2)
+        q *= torch.where(torch.diagonal(r, dim1=-2, dim2=-1) < 0, -1.0, 1.0).unsqueeze(
+            -2
+        )
         q[:, :, -1] *= torch.where(torch.det(q) < 0, -1.0, 1.0).unsqueeze(-1)
         return q
     message = f"Invalid mode {mode}, expected 'torch' or 'numpy'"
     raise ValueError(message)
 
 
-def random_rigid_augmentation(coord_atom_lvl: Any, batch_size: int, s: float = 1.0) -> Any:  # noqa: ANN401
+def random_rigid_augmentation(
+    coord_atom_lvl: Any, batch_size: int, s: float = 1.0
+) -> Any:
     """``batch_size`` random rotations (+ translations of scale ``s``) applied to ``[B, L, 3]`` coordinates."""
-    import torch  # noqa: PLC0415
+    import torch
 
     rots = get_random_rots(batch_size, device=coord_atom_lvl.device)
     trans = s * torch.randn(batch_size, 3, device=coord_atom_lvl.device)
@@ -306,8 +368,14 @@ class RealizeExpandableSegments(Transform):
     """Draw the length of each expandable segment and replace the sentinel by that many masked residues."""
 
     incompatible_previous_transforms: ClassVar[list] = [
-        "UnindexFlaggedTokens", "RemoveUnresolvedPNUnits", "CropContiguousLikeAF3", "CropSpatialLikeAF3", "LoadPolymerMSAs",
-        "PairAndMergePolymerMSAs", "SampleDesignTask", "FeaturizeMSALikeAF3",
+        "UnindexFlaggedTokens",
+        "RemoveUnresolvedPNUnits",
+        "CropContiguousLikeAF3",
+        "CropSpatialLikeAF3",
+        "LoadPolymerMSAs",
+        "PairAndMergePolymerMSAs",
+        "SampleDesignTask",
+        "FeaturizeMSALikeAF3",
     ]
 
     def __init__(self, rng: np.random.Generator | None = None) -> None:
@@ -315,13 +383,19 @@ class RealizeExpandableSegments(Transform):
 
     def check_input(self, data: dict) -> None:
         if "atom_array" not in data:
-            message = "RealizeExpandableSegments requires 'atom_array' key in data dict."
+            message = (
+                "RealizeExpandableSegments requires 'atom_array' key in data dict."
+            )
             raise ValueError(message)
 
     def forward(self, data: dict) -> dict:
-        from foldjet.structure.aw_expseg import realize_expandable_segments  # noqa: PLC0415
+        from foldjet.structure.aw_expseg import (
+            realize_expandable_segments,
+        )
 
-        data["atom_array"] = realize_expandable_segments(data["atom_array"], rng=self._rng)
+        data["atom_array"] = realize_expandable_segments(
+            data["atom_array"], rng=self._rng
+        )
         return data
 
 
@@ -331,7 +405,7 @@ class ListBuilder:
     def __init__(self) -> None:
         self.list: list = []
 
-    def __add__(self, other: Any) -> ListBuilder:  # noqa: ANN401
+    def __add__(self, other: Any) -> ListBuilder:
         if isinstance(other, list):
             self.list.extend(other)
         elif isinstance(other, ListBuilder):
@@ -346,7 +420,7 @@ class ListBuilder:
 
 # --- generic transforms
 class AddData(Transform):
-    def __init__(self, data: dict, allow_overwrite: bool = False) -> None:  # noqa: FBT001, FBT002
+    def __init__(self, data: dict, allow_overwrite: bool = False) -> None:
         self.data = data
         self.validate_input = not allow_overwrite
 
@@ -362,7 +436,7 @@ class AddData(Transform):
 
 
 class RemoveKeys(Transform):
-    def __init__(self, keys: list[str], require_keys_exist: bool = True) -> None:  # noqa: FBT001, FBT002
+    def __init__(self, keys: list[str], require_keys_exist: bool = True) -> None:
         self.keys = keys
         self.validate_input = require_keys_exist
 
@@ -376,7 +450,7 @@ class RemoveKeys(Transform):
 
 
 class SubsetToKeys(Transform):
-    def __init__(self, keys: list[str], require_keys_exist: bool = True) -> None:  # noqa: FBT001, FBT002
+    def __init__(self, keys: list[str], require_keys_exist: bool = True) -> None:
         self.keys = keys
         self.validate_input = require_keys_exist
 
@@ -390,7 +464,11 @@ class Identity(Transform):
 
 
 class RaiseError(Transform):
-    def __init__(self, error_type: Any = ValueError, error_message: str = "User requested raising an error.") -> None:  # noqa: ANN401
+    def __init__(
+        self,
+        error_type: Any = ValueError,
+        error_message: str = "User requested raising an error.",
+    ) -> None:
         self.error_type, self.error_message = error_type, error_message
 
     def forward(self, data: dict) -> dict:
@@ -398,8 +476,14 @@ class RaiseError(Transform):
 
 
 class RaiseOnCondition(Transform):
-    def __init__(self, condition: Any, error_message: str, exception_to_raise: type = ValueError) -> None:  # noqa: ANN401
-        self.condition, self.error_message, self.exception_class = condition, error_message, exception_to_raise
+    def __init__(
+        self, condition: Any, error_message: str, exception_to_raise: type = ValueError
+    ) -> None:
+        self.condition, self.error_message, self.exception_class = (
+            condition,
+            error_message,
+            exception_to_raise,
+        )
 
     def forward(self, data: dict) -> dict:
         if self.condition(data):
@@ -408,7 +492,7 @@ class RaiseOnCondition(Transform):
 
 
 class ApplyFunction(Transform):
-    def __init__(self, func: Any) -> None:  # noqa: ANN401
+    def __init__(self, func: Any) -> None:
         self.func = func
 
     def forward(self, data: dict) -> dict:
@@ -416,7 +500,7 @@ class ApplyFunction(Transform):
 
 
 class ConditionalRoute(Transform):
-    def __init__(self, condition_func: Any, transform_map: dict) -> None:  # noqa: ANN401
+    def __init__(self, condition_func: Any, transform_map: dict) -> None:
         self.condition_func, self.transform_map = condition_func, transform_map
 
     def forward(self, data: dict) -> dict:
@@ -449,7 +533,9 @@ class RandomRoute(Transform):
     def forward(self, data: dict) -> dict:
         if np.isclose(np.sum(self.probs), 0):
             return data
-        return self.transforms[np.random.choice(len(self.transforms), p=self.probs)](data)
+        return self.transforms[np.random.choice(len(self.transforms), p=self.probs)](
+            data
+        )
 
 
 class ConvertToTorch(Transform):
@@ -465,76 +551,105 @@ class ConvertToTorch(Transform):
 
 # --- atom-array transforms
 class AddGlobalAtomIdAnnotation(Transform):
-    def __init__(self, allow_overwrite: bool = False) -> None:  # noqa: FBT001, FBT002
+    def __init__(self, allow_overwrite: bool = False) -> None:
         self.allow_overwrite = allow_overwrite
 
     def check_input(self, data: dict) -> None:
-        if "atom_id" in data["atom_array"].get_annotation_categories() and not self.allow_overwrite:
+        if (
+            "atom_id" in data["atom_array"].get_annotation_categories()
+            and not self.allow_overwrite
+        ):
             message = "AtomArray already contains 'atom_id' annotation! It would be overwritten."
             raise ValueError(message)
 
     def forward(self, data: dict) -> dict:
-        from foldjet.structure.aw_funcs import add_global_atom_id_annotation  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import (
+            add_global_atom_id_annotation,
+        )
 
         data["atom_array"] = add_global_atom_id_annotation(data["atom_array"])
         return data
 
 
 class AddGlobalTokenIdAnnotation(Transform):
-    def __init__(self, allow_overwrite: bool = False) -> None:  # noqa: FBT001, FBT002
+    def __init__(self, allow_overwrite: bool = False) -> None:
         self.allow_overwrite = allow_overwrite
 
     def check_input(self, data: dict) -> None:
-        if "token_id" in data["atom_array"].get_annotation_categories() and not self.allow_overwrite:
+        if (
+            "token_id" in data["atom_array"].get_annotation_categories()
+            and not self.allow_overwrite
+        ):
             message = "AtomArray already contains 'token_id' annotation! It would be overwritten."
             raise ValueError(message)
 
     def forward(self, data: dict) -> dict:
-        from foldjet.structure.aw_funcs import add_global_token_id_annotation  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import (
+            add_global_token_id_annotation,
+        )
 
         data["atom_array"] = add_global_token_id_annotation(data["atom_array"])
         return data
 
 
 class AddWithinPolyResIdxAnnotation(Transform):
-    incompatible_previous_transforms: ClassVar[list] = ["CropContiguousLikeAF3", "CropSpatialLikeAF3"]
+    incompatible_previous_transforms: ClassVar[list] = [
+        "CropContiguousLikeAF3",
+        "CropSpatialLikeAF3",
+    ]
 
     def check_input(self, data: dict) -> None:
         check_atom_array_annotation(data, ["chain_iid", "is_polymer"])
 
     def forward(self, data: dict) -> dict:
-        from foldjet.structure.aw_expseg import _within_poly_res_idx  # noqa: PLC0415
+        from foldjet.structure.aw_expseg import _within_poly_res_idx
 
-        data["atom_array"].set_annotation("within_poly_res_idx", _within_poly_res_idx(data["atom_array"]))
+        data["atom_array"].set_annotation(
+            "within_poly_res_idx", _within_poly_res_idx(data["atom_array"])
+        )
         return data
 
 
 class CopyAnnotation(Transform):
     def __init__(self, annotation_to_copy: str, new_annotation: str) -> None:
-        self.annotation_to_copy, self.new_annotation = annotation_to_copy, new_annotation
+        self.annotation_to_copy, self.new_annotation = (
+            annotation_to_copy,
+            new_annotation,
+        )
 
     def check_input(self, data: dict) -> None:
-        from foldjet.structure.plus import has_annotation  # noqa: PLC0415
+        from foldjet.structure.plus import has_annotation
 
-        if self.annotation_to_copy != "coord" and not has_annotation(data["atom_array"], self.annotation_to_copy):
-            message = f"Annotation {self.annotation_to_copy} does not exist in the AtomArray."
+        if self.annotation_to_copy != "coord" and not has_annotation(
+            data["atom_array"], self.annotation_to_copy
+        ):
+            message = (
+                f"Annotation {self.annotation_to_copy} does not exist in the AtomArray."
+            )
             raise AssertionError(message)
         if has_annotation(data["atom_array"], self.new_annotation):
-            message = f"Annotation {self.new_annotation} already exists in the AtomArray."
+            message = (
+                f"Annotation {self.new_annotation} already exists in the AtomArray."
+            )
             raise AssertionError(message)
 
     def forward(self, data: dict) -> dict:
         a = data["atom_array"]
-        a.set_annotation(self.new_annotation, a.coord.copy() if self.annotation_to_copy == "coord" else a.get_annotation(self.annotation_to_copy).copy())
+        a.set_annotation(
+            self.new_annotation,
+            a.coord.copy()
+            if self.annotation_to_copy == "coord"
+            else a.get_annotation(self.annotation_to_copy).copy(),
+        )
         return data
 
 
 class ApplyFunctionToAtomArray(Transform):
-    def __init__(self, func: Any) -> None:  # noqa: ANN401
+    def __init__(self, func: Any) -> None:
         self.func = func
 
     def check_input(self, data: dict) -> None:
-        from foldjet.structure.atomarray import AtomArray  # noqa: PLC0415
+        from foldjet.structure.atomarray import AtomArray
 
         check_contains_keys(data, ["atom_array"])
         check_is_instance(data, "atom_array", AtomArray)
@@ -562,7 +677,9 @@ class RemoveTerminalOxygen(Transform):
         check_atom_array_annotation(data, ["atom_name", "chain_type"])
 
     def forward(self, data: dict) -> dict:
-        from foldjet.structure.aw_funcs import remove_protein_terminal_oxygen  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import (
+            remove_protein_terminal_oxygen,
+        )
 
         data["atom_array"] = remove_protein_terminal_oxygen(data["atom_array"])
         return data
@@ -573,25 +690,48 @@ class RemoveNucleicAcidTerminalOxygen(Transform):
         check_atom_array_annotation(data, ["atom_name", "chain_type"])
 
     def forward(self, data: dict) -> dict:
-        from foldjet.structure.aw_funcs import remove_nucleic_acid_terminal_oxygen  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import (
+            remove_nucleic_acid_terminal_oxygen,
+        )
 
         data["atom_array"] = remove_nucleic_acid_terminal_oxygen(data["atom_array"])
         return data
 
 
 class AtomizeByCCDName(Transform):
-    incompatible_previous_transforms: ClassVar[list] = ["AddTokenBondAdjacency", "AddRF2AAChiralFeatures", "AddGlobalTokenIdAnnotation",
-                                                        "AtomizeByCCDName", "EncodeAtomArray"]
+    incompatible_previous_transforms: ClassVar[list] = [
+        "AddTokenBondAdjacency",
+        "AddRF2AAChiralFeatures",
+        "AddGlobalTokenIdAnnotation",
+        "AtomizeByCCDName",
+        "EncodeAtomArray",
+    ]
 
-    def __init__(self, atomize_by_default: bool, res_names_to_atomize: list[str] | None = None, res_names_to_ignore: list[str] | None = None,  # noqa: FBT001, PLR0913
-                 move_atomized_part_to_end: bool = False, validate_atomize: bool = False) -> None:  # noqa: FBT001, FBT002
-        self.res_names_to_atomize = np.asarray(res_names_to_atomize) if res_names_to_atomize is not None else np.array([])
-        self.res_names_to_ignore = np.asarray(res_names_to_ignore) if res_names_to_ignore is not None else np.array([])
+    def __init__(
+        self,
+        atomize_by_default: bool,
+        res_names_to_atomize: list[str] | None = None,
+        res_names_to_ignore: list[str] | None = None,
+        move_atomized_part_to_end: bool = False,
+        validate_atomize: bool = False,
+    ) -> None:
+        self.res_names_to_atomize = (
+            np.asarray(res_names_to_atomize)
+            if res_names_to_atomize is not None
+            else np.array([])
+        )
+        self.res_names_to_ignore = (
+            np.asarray(res_names_to_ignore)
+            if res_names_to_ignore is not None
+            else np.array([])
+        )
         if np.any(np.isin(self.res_names_to_ignore, self.res_names_to_atomize)):
-            message = "Cannot atomize and ignore the same residue name at the same time."
+            message = (
+                "Cannot atomize and ignore the same residue name at the same time."
+            )
             raise ValueError(message)
         if validate_atomize or move_atomized_part_to_end:
-            from foldjet.structure.aw_compat import StubError  # noqa: PLC0415
+            from foldjet.structure.aw_compat import StubError
 
             message = "AtomizeByCCDName: validate_atomize / move_atomized_part_to_end have no native implementation"
             raise StubError(message)
@@ -615,10 +755,20 @@ class AtomizeByCCDName(Transform):
 
 
 class AnnotateCovalentModifications(Transform):
-    incompatible_previous_transforms: ClassVar[list] = ["AtomizeByCCDName", "AddGlobalTokenIdAnnotation"]
+    incompatible_previous_transforms: ClassVar[list] = [
+        "AtomizeByCCDName",
+        "AddGlobalTokenIdAnnotation",
+    ]
 
-    def __init__(self, reassign_modified_residue: bool = True, atomize_modified_residue: bool = True) -> None:  # noqa: FBT001, FBT002
-        self.reassign_modified_residue, self.atomize_modified_residue = reassign_modified_residue, atomize_modified_residue
+    def __init__(
+        self,
+        reassign_modified_residue: bool = True,
+        atomize_modified_residue: bool = True,
+    ) -> None:
+        self.reassign_modified_residue, self.atomize_modified_residue = (
+            reassign_modified_residue,
+            atomize_modified_residue,
+        )
 
     def check_input(self, data: dict) -> None:
         check_contains_keys(data, ["atom_array"])

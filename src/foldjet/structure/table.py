@@ -116,15 +116,16 @@ class AtomTable:
         n = len(self)
         if n == 0:
             return np.zeros(1 if add_exclusive_stop else 0, np.int64)
-        out = np.concatenate([[0], np.flatnonzero(self.chain_id[1:] != self.chain_id[:-1]) + 1])
+        out = np.concatenate(
+            [[0], np.flatnonzero(self.chain_id[1:] != self.chain_id[:-1]) + 1]
+        )
         return np.append(out, n) if add_exclusive_stop else out
 
 
 def _as_index(index: object, n: int) -> object:
     if isinstance(index, slice):
         return index
-    arr = np.asarray(index)
-    return arr
+    return np.asarray(index)
 
 
 def _reindex_bonds(bonds: np.ndarray, index: object, n: int) -> np.ndarray:

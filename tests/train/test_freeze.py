@@ -97,7 +97,7 @@ def test_the_last_msa_block_updates_nothing_the_loss_reads_in_the_opm_first_orde
     )
 
 
-def test_the_experimentally_resolved_head_is_frozen_because_the_recipe_has_no_loss_for_it():  # noqa: E501 - test node id kept (pass tokens)
+def test_the_experimentally_resolved_head_is_frozen_because_the_recipe_has_no_loss_for_it():
     names = {
         "confidence_head.experimentally_resolved_ln.weight": 1.0,
         "confidence_head.experimentally_resolved_ln.bias": 0.0,

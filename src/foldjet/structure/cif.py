@@ -40,11 +40,11 @@ def _arrayfy(data: object) -> np.ndarray:
 _PX_READY: list[bool] = []
 
 
-def _px_lib():  # noqa: ANN202
+def _px_lib():
     """The native library with the ``fj_px_*`` prototypes set (once)."""
-    import ctypes as C  # noqa: N812, PLC0415
+    import ctypes as C
 
-    from foldjet.structure._lib import lib  # noqa: PLC0415
+    from foldjet.structure._lib import lib
 
     dll = lib()
     if not _PX_READY:
@@ -67,20 +67,27 @@ def _fix_text(value: str) -> str:
 
 def _native_strings(block: object, category: str, item: str) -> np.ndarray:
     """One column of a natively parsed block as a numpy ``U`` array (``?`` / ``.`` kept)."""
-    import ctypes as C  # noqa: N812, PLC0415
+    import ctypes as C
 
-    from foldjet.structure._lib import ptr  # noqa: PLC0415
+    from foldjet.structure._lib import ptr
 
     spans = block.spans(category, item)  # type: ignore[attr-defined]
     n = len(spans)
     if n == 0:
         return np.zeros(0, "U1")
     dll = _px_lib()
-    buf = block._buf  # type: ignore[attr-defined]  # noqa: SLF001
+    buf = block._buf  # type: ignore[attr-defined]
     maxlen, nonascii, has_nl = C.c_int64(), C.c_int32(), C.c_int32()
-    dll.fj_px_span_info(buf.address, ptr(spans), n, C.byref(maxlen), C.byref(nonascii), C.byref(has_nl))
+    dll.fj_px_span_info(
+        buf.address, ptr(spans), n, C.byref(maxlen), C.byref(nonascii), C.byref(has_nl)
+    )
     if nonascii.value or has_nl.value:
-        values = [C.string_at(buf.address + int(s["off"]), int(s["len"]) & 0x3FFFFFFF).decode() for s in spans]
+        values = [
+            C.string_at(
+                buf.address + int(s["off"]), int(s["len"]) & 0x3FFFFFFF
+            ).decode()
+            for s in spans
+        ]
         if has_nl.value:
             values = [_fix_text(v) if "\n" in v else v for v in values]
         return np.array(values)
@@ -107,7 +114,9 @@ class CIFData:
         return len(self._array)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, type(self)) and np.array_equal(self._array, other._array)
+        return isinstance(other, type(self)) and np.array_equal(
+            self._array, other._array
+        )
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -125,7 +134,9 @@ class CIFColumn:
             if not isinstance(mask, CIFData):
                 mask = CIFData(mask, np.uint8)
             if len(mask) != len(data):
-                message = f"Data has length {len(data)}, but mask has length {len(mask)}"
+                message = (
+                    f"Data has length {len(data)}, but mask has length {len(mask)}"
+                )
                 raise IndexError(message)
         self._data = data
         self._mask = mask
@@ -176,7 +187,11 @@ class CIFColumn:
         return len(self._data)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, type(self)) and self._data == other._data and self._mask == other._mask
+        return (
+            isinstance(other, type(self))
+            and self._data == other._data
+            and self._mask == other._mask
+        )
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -198,7 +213,13 @@ def _escape(value: str) -> str:
 class CIFCategory(MutableMapping):
     """A CIF category: named columns, from a dict or lazily from a native C++ block."""
 
-    def __init__(self, columns: dict | None = None, name: str | None = None, *, _native: tuple | None = None) -> None:
+    def __init__(
+        self,
+        columns: dict | None = None,
+        name: str | None = None,
+        *,
+        _native: tuple | None = None,
+    ) -> None:
         self._name = name
         self._native = _native
         self._row_count: int | None = None
@@ -207,13 +228,18 @@ class CIFCategory(MutableMapping):
         elif columns is None:
             self._columns = {}
         else:
-            self._columns = {k: (c if isinstance(c, CIFColumn) else CIFColumn(c)) for k, c in columns.items()}
+            self._columns = {
+                k: (c if isinstance(c, CIFColumn) else CIFColumn(c))
+                for k, c in columns.items()
+            }
 
     def _materialise(self) -> None:
         if self._native is not None:
             block, cat, items = self._native
             self._columns = {
-                k: self._columns[k] if k in self._columns else CIFColumn(_native_strings(block, cat, k))
+                k: self._columns[k]
+                if k in self._columns
+                else CIFColumn(_native_strings(block, cat, k))
                 for k in items
             }
             self._native = None
@@ -298,23 +324,35 @@ class CIFCategory(MutableMapping):
         if self._row_count == 0:
             message = "At least one row is required"
             raise ValueError(message)
-        lines = self._serialize_single() if self._row_count == 1 else self._serialize_looped()
+        lines = (
+            self._serialize_single()
+            if self._row_count == 1
+            else self._serialize_looped()
+        )
         lines.append("")
         return "\n".join(lines)
 
     def _serialize_single(self) -> list[str]:
         keys = ["_" + self._name + "." + name for name in self.keys()]  # type: ignore[operator]
         req_len = max(len(key) for key in keys) + 3
-        return [(key.ljust(req_len) + _escape(column.as_item())).strip() for key, column in zip(keys, self.values(), strict=True)]
+        return [
+            (key.ljust(req_len) + _escape(column.as_item())).strip()
+            for key, column in zip(keys, self.values(), strict=True)
+        ]
 
     def _serialize_looped(self) -> list[str]:
-        from foldjet.structure.biotite_speed import serialize_looped_native  # noqa: PLC0415
+        from foldjet.structure.biotite_speed import (
+            serialize_looped_native,
+        )
 
         lines = serialize_looped_native(self)
         if lines is not None:
             return lines
         key_lines = ["_" + self._name + "." + key + " " for key in self.keys()]  # type: ignore[operator]
-        arrays = [np.array([_escape(e) for e in column.as_array(str)]) for column in self.values()]
+        arrays = [
+            np.array([_escape(e) for e in column.as_array(str)])
+            for column in self.values()
+        ]
         widths = [a.dtype.itemsize // 4 + 1 for a in arrays]
         value_lines = []
         for i in range(self._row_count or 0):
@@ -324,10 +362,16 @@ class CIFCategory(MutableMapping):
 
 
 class CIFBlock(MutableMapping):
-    def __init__(self, categories: dict | None = None, *, _native: object = None) -> None:
+    def __init__(
+        self, categories: dict | None = None, *, _native: object = None
+    ) -> None:
         self._native = _native
-        self._categories: dict[str, CIFCategory] = {} if categories is None else categories
-        self._names: list[str] | None = list(_native.categories()) if _native is not None else None  # type: ignore[attr-defined]
+        self._categories: dict[str, CIFCategory] = (
+            {} if categories is None else categories
+        )
+        self._names: list[str] | None = (
+            list(_native.categories()) if _native is not None else None
+        )  # type: ignore[attr-defined]
 
     def _materialise(self) -> None:
         if self._names is not None:
@@ -349,7 +393,9 @@ class CIFBlock(MutableMapping):
         if cat is not None:
             return cat
         if self._names is not None and key in self._names:
-            cat = CIFCategory(None, key, _native=(self._native, key, self._native.items(key)))  # type: ignore[attr-defined]
+            cat = CIFCategory(
+                None, key, _native=(self._native, key, self._native.items(key))
+            )  # type: ignore[attr-defined]
             self._categories[key] = cat
             return cat
         raise KeyError(key)
@@ -387,7 +433,9 @@ class CIFBlock(MutableMapping):
 
 
 class CIFFile(MutableMapping):
-    def __init__(self, blocks: dict | None = None, *, _lazy: tuple | None = None) -> None:
+    def __init__(
+        self, blocks: dict | None = None, *, _lazy: tuple | None = None
+    ) -> None:
         self._blocks: dict[str, CIFBlock] = {} if blocks is None else blocks
         self._lazy = _lazy
         self._order: list[str] = []
@@ -406,7 +454,7 @@ class CIFFile(MutableMapping):
     @classmethod
     def read(cls, file: object) -> CIFFile:
         if isinstance(file, (str, bytes, os.PathLike)):
-            with open(file) as handle:  # noqa: PTH123
+            with open(file) as handle:
                 text = handle.read()
         else:
             if not hasattr(file, "read") or isinstance(file.read(0), bytes):
@@ -417,18 +465,27 @@ class CIFFile(MutableMapping):
 
     @classmethod
     def deserialize(cls, text: str) -> CIFFile:
-        import ctypes as C  # noqa: N812, PLC0415
+        import ctypes as C
 
-        from foldjet.structure._lib import lib, ptr  # noqa: PLC0415
-        from foldjet.structure.io import _Buffer  # noqa: PLC0415
+        from foldjet.structure._lib import lib, ptr
+        from foldjet.structure.io import _Buffer
 
         buf = _Buffer(text.encode())
-        count = lib().fj_block_index(buf.address, buf.size, 1, None, None, 0) if buf.size else 0
+        count = (
+            lib().fj_block_index(buf.address, buf.size, 1, None, None, 0)
+            if buf.size
+            else 0
+        )
         starts = np.empty(count, np.uint64)
         lengths = np.empty(count, np.uint32)
         if count:
-            lib().fj_block_index(buf.address, buf.size, 1, ptr(starts), ptr(lengths), count)
-        names = [C.string_at(buf.address + int(s) + 5, int(n)).decode() for s, n in zip(starts, lengths, strict=True)]
+            lib().fj_block_index(
+                buf.address, buf.size, 1, ptr(starts), ptr(lengths), count
+            )
+        names = [
+            C.string_at(buf.address + int(s) + 5, int(n)).decode()
+            for s, n in zip(starts, lengths, strict=True)
+        ]
         out = cls({}, _lazy=(buf, {n: i for i, n in enumerate(names)}))
         out._order = names
         return out
@@ -444,7 +501,7 @@ class CIFFile(MutableMapping):
 
     def write(self, file: object) -> None:
         if isinstance(file, (str, bytes, os.PathLike)):
-            with open(file, "w") as handle:  # noqa: PTH123
+            with open(file, "w") as handle:
                 handle.write(self.serialize())
         else:
             file.write(self.serialize())  # type: ignore[union-attr]
@@ -454,10 +511,12 @@ class CIFFile(MutableMapping):
         if block is not None:
             return block
         if self._lazy is not None and key in self._lazy[1]:
-            from foldjet.structure.io import read_cif_block  # noqa: PLC0415
+            from foldjet.structure.io import read_cif_block
 
             buf, where = self._lazy
-            block = CIFBlock(None, _native=read_cif_block(b"", block=where[key], buffer=buf))
+            block = CIFBlock(
+                None, _native=read_cif_block(b"", block=where[key], buffer=buf)
+            )
             self._blocks[key] = block
             return block
         raise KeyError(key)

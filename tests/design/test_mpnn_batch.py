@@ -51,7 +51,9 @@ def test_a_directory_is_sorted_and_a_glob_matches_it(folder):
 
 def test_a_list_file_repeated_inputs_and_duplicates(folder, tmp_path):
     listing = tmp_path / "list.txt"
-    listing.write_text(f"# the set\n{folder / 'c.pdb'}\n\n{folder / 'a.pdb'}  # again\n")
+    listing.write_text(
+        f"# the set\n{folder / 'c.pdb'}\n\n{folder / 'a.pdb'}  # again\n"
+    )
     got = inputs.expand([str(folder / "a.pdb")], [listing])
     assert [p.name for p in got] == ["a.pdb", "c.pdb"]  # first mention wins, no repeats
 
@@ -64,17 +66,17 @@ def test_relative_list_entries_are_relative_to_the_list(folder):
 
 @pytest.mark.parametrize("bad", ["nothing.pdb", "nothing_*.pdb"])
 def test_what_names_no_file_is_refused(folder, bad):
-    with pytest.raises(ValueError, match="no such|matches no"):
+    with pytest.raises(ValueError, match=r"no such|matches no"):
         inputs.expand([str(folder / bad)])
 
 
 def test_an_empty_directory_and_a_wrong_suffix_are_refused(tmp_path):
     (tmp_path / "empty").mkdir()
-    with pytest.raises(ValueError, match="no .pdb"):
+    with pytest.raises(ValueError, match=r"no .pdb"):
         inputs.expand([str(tmp_path / "empty")])
     other = tmp_path / "x.txt"
     other.write_text("")
-    with pytest.raises(ValueError, match="expected a .pdb"):
+    with pytest.raises(ValueError, match=r"expected a .pdb"):
         inputs.expand([str(other)])
 
 
@@ -83,7 +85,9 @@ def test_two_files_with_one_stem_would_collide(tmp_path):
         (tmp_path / sub).mkdir()
         write_pdb(tmp_path / sub / "same.pdb", 10, 0)
     with pytest.raises(ValueError, match="collide"):
-        inputs.expand([str(tmp_path / "p" / "same.pdb"), str(tmp_path / "q" / "same.pdb")])
+        inputs.expand(
+            [str(tmp_path / "p" / "same.pdb"), str(tmp_path / "q" / "same.pdb")]
+        )
 
 
 def test_a_backbone_seed_is_a_function_of_the_run_seed_and_the_name():
@@ -158,7 +162,9 @@ def test_a_batched_backbone_is_the_single_structure_run_at_its_seed(
     paths = inputs.expand([str(folder)])
     if ligand:
         for p in paths:
-            write_pdb(p, len(p.read_text().splitlines()) // 4, hash(p.stem) % 100, ligand=True)
+            write_pdb(
+                p, len(p.read_text().splitlines()) // 4, hash(p.stem) % 100, ligand=True
+            )
     model = _model(ligand=ligand)
     got = {}
     mpnn_batch.sample_many(
@@ -240,11 +246,19 @@ def test_scores_match_the_single_structure_score(folder):
     model = _model(ligand=False)
     got = {}
     mpnn_batch.score_many(
-        model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=2, orders=2, items=2
+        model,
+        _stream(paths),
+        lambda r: got.__setitem__(r.name, r),
+        seed=2,
+        orders=2,
+        items=2,
     )
     for path in paths:
         single = mpnn.score(
-            model, read_backbone(path), orders=2, seed=inputs.backbone_seed(2, path.stem)
+            model,
+            read_backbone(path),
+            orders=2,
+            seed=inputs.backbone_seed(2, path.stem),
         )[0]
         assert got[path.stem].negative_log_likelihood == pytest.approx(
             single.negative_log_likelihood, abs=1e-4
@@ -270,10 +284,15 @@ def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, wo
             model, stream, lambda r: got.__setitem__(r.name, r), seed=3, orders=2, items=2,
             reader=reader,
         )  # fmt: skip
-        return {n: (r.negative_log_likelihood, r.seed, r.structure.sequence.__len__()) for n, r in got.items()}
+        return {
+            n: (r.negative_log_likelihood, r.seed, r.structure.sequence.__len__())
+            for n, r in got.items()
+        }
 
     ordinary = run(_stream(paths))
-    reader = FastReader(paths, names, Arena(16, 2, count), workers=workers, seed=3, chains=())
+    reader = FastReader(
+        paths, names, Arena(16, 2, count), workers=workers, seed=3, chains=()
+    )
     shared = run(((i, names[i], s) for i, s in reader), reader)
     assert shared == ordinary
     assert not reader.arena.fields["flag"].any()  # every slot was given back
@@ -380,7 +399,12 @@ def test_a_jsonl_manifest_with_the_official_spellings(folder):
     first, second, third = inputs.read_manifest(manifest)
     assert (first.name, second.name, third.name) == ("first", "b", "c")
     assert first.options == inputs.Options(
-        chains=("A",), fixed=("A:1,2,3",), omit="CW", bias={"A": -1.0}, num=4, temperature=0.2
+        chains=("A",),
+        fixed=("A:1,2,3",),
+        omit="CW",
+        bias={"A": -1.0},
+        num=4,
+        temperature=0.2,
     )
     assert second.options.redesigned == ("A:5", "A:6", "A:7")
     assert second.options.ligand is False and second.options.seed == 11
@@ -417,7 +441,9 @@ def test_a_manifest_with_a_problem_is_refused_with_its_place(folder, record, mat
 
 def test_manifest_names_must_be_unique(folder):
     manifest = _write_manifest(
-        folder, "dup.jsonl", [{"path": "a.pdb", "name": "x"}, {"path": "b.pdb", "name": "x"}]
+        folder,
+        "dup.jsonl",
+        [{"path": "a.pdb", "name": "x"}, {"path": "b.pdb", "name": "x"}],
     )
     with pytest.raises(ValueError, match="collide"):
         inputs.read_manifest(manifest)
@@ -456,7 +482,9 @@ def test_per_backbone_options_equal_the_single_structure_call_with_them(folder):
             bias=mpnn_generate.logit_bias(len(structure.sequence), amino_acids=want.bias)
             if want.bias else None,
         )  # fmt: skip
-        assert [d.sequence for d in got[name].designs] == [d.sequence for d in single], name
+        assert [d.sequence for d in got[name].designs] == [
+            d.sequence for d in single
+        ], name
         assert len(got[name].designs) == (want.num or 3)
 
 
@@ -473,7 +501,11 @@ def test_exact_is_one_backbone_per_batch(folder):
     )  # fmt: skip
     for path in paths:
         single = mpnn_generate.generate(
-            model, read_backbone(path), sequences=3, seed=got[path.stem].seed, graph=False
+            model,
+            read_backbone(path),
+            sequences=3,
+            seed=got[path.stem].seed,
+            graph=False,
         )
         for a, b in zip(got[path.stem].designs, single, strict=True):
             assert a.sequence == b.sequence
@@ -486,7 +518,10 @@ def test_score_options_per_backbone(folder):
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)
-    given = {"a": inputs.Options(orders=3, fixed=("A:1-4",)), "b": inputs.Options(orders=2)}
+    given = {
+        "a": inputs.Options(orders=3, fixed=("A:1-4",)),
+        "b": inputs.Options(orders=2),
+    }
     got = {}
     mpnn_batch.score_many(
         model, _stream(paths), lambda r: got.__setitem__(r.name, r), seed=2, orders=1,
@@ -500,8 +535,12 @@ def test_score_options_per_backbone(folder):
 
             fixed = mpnn_generate.fixed_positions(structure, want.fixed)
         counted = got[name].scored
-        assert counted.sum() == len(structure.sequence) - (0 if fixed is None else int(fixed.sum()))
-        single = mpnn.score(model, structure, orders=want.orders, seed=got[name].seed)[0]
+        assert counted.sum() == len(structure.sequence) - (
+            0 if fixed is None else int(fixed.sum())
+        )
+        single = mpnn.score(model, structure, orders=want.orders, seed=got[name].seed)[
+            0
+        ]
         if fixed is None:
             assert got[name].negative_log_likelihood == pytest.approx(
                 single.negative_log_likelihood, abs=1e-4

@@ -2,11 +2,10 @@
 
 import numpy as np
 import pytest
+from test_mpnn_score import pdb  # noqa: F401  (the toy-structure fixture)
 
 from foldjet.design import _prefetch
 from foldjet.design.structure import read_structure
-
-from test_mpnn_score import pdb  # noqa: F401  (the toy-structure fixture)
 
 
 def _same(a, b) -> None:

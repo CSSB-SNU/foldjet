@@ -423,14 +423,28 @@ def to_device(
 # --------------------------------------------------------------------------------
 #: feature keys whose residue axis is the first one
 _RESIDUE_FIRST = (
-    "residue_index", "seq_mask", "asym_id", "sym_id", "entity_id", "aatype", "target_feat",
-    "atom14_atom_exists", "atom37_atom_exists", "residx_atom14_to_atom37",
+    "residue_index",
+    "seq_mask",
+    "asym_id",
+    "sym_id",
+    "entity_id",
+    "aatype",
+    "target_feat",
+    "atom14_atom_exists",
+    "atom37_atom_exists",
+    "residx_atom14_to_atom37",
     "residx_atom37_to_atom14",
 )
 #: feature keys with a leading row axis (MSA rows, templates) and the residue axis second
 _RESIDUE_SECOND = (
-    "msa_mask", "msa_feat", "extra_msa", "extra_deletion_matrix", "extra_msa_mask",
-    "template_aatype", "template_all_atom_positions", "template_all_atom_mask",
+    "msa_mask",
+    "msa_feat",
+    "extra_msa",
+    "extra_deletion_matrix",
+    "extra_msa_mask",
+    "template_aatype",
+    "template_all_atom_positions",
+    "template_all_atom_mask",
 )
 #: chain-id features a pad residue copies from the last real residue
 _COPIED = ("asym_id", "sym_id", "entity_id")
@@ -451,7 +465,9 @@ def pad_rows(x: torch.Tensor, length: int) -> torch.Tensor:
     return torch.cat([x, x.new_zeros(extra, *x.shape[1:])], dim=0)
 
 
-def pad_features(feats: Mapping[str, torch.Tensor], length: int) -> dict[str, torch.Tensor]:
+def pad_features(
+    feats: Mapping[str, torch.Tensor], length: int
+) -> dict[str, torch.Tensor]:
     """Pad a multimer feature dict (no batch axis) to ``length`` residues.
 
     The padding sits after the last real residue and is invisible to the network: its

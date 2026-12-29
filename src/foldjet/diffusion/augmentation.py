@@ -95,7 +95,7 @@ def centre_random_augmentation(
     x_input_coords: torch.Tensor,
     N_sample: int = 1,
     s_trans: float = 1.0,
-    centre_only: bool = False,  # noqa: FBT001, FBT002 - public signature
+    centre_only: bool = False,
     mask: torch.Tensor | None = None,
     eps: float = 1e-12,
     torch_generator: torch.Generator | None = None,

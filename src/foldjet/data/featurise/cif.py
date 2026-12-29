@@ -132,20 +132,21 @@ def parse_blocks(text: str) -> dict[str, Mapping[str, list[str]]]:
 
 def parse(text: str) -> Mapping[str, list[str]]:
     """One data block as ``{"data_": [name], "_cat.item": [values], ...}``: the native parser's
-    (:func:`foldjet.structure.cifdict.parse`, a lazy mapping equal to the dict :func:`parse_python` returns)."""
-    from foldjet.structure import cifdict  # noqa: PLC0415
+    (:func:`foldjet.structure.cifdict.parse`, a lazy mapping equal to the dict :func:`parse_python` returns).
+    """
+    from foldjet.structure import cifdict
 
     return cifdict.parse(text)
 
 
 def write(cif: Mapping[str, Sequence[str]]) -> str:
     """The CIF text of one block, written by :func:`foldjet.structure.cifdict.write` (natively formatted)."""
-    from foldjet.structure import cifdict  # noqa: PLC0415
+    from foldjet.structure import cifdict
 
     return cifdict.write(cif)
 
 
-def _quote(value: str) -> str:  # noqa: PLR0911 - one return per CIF quoting rule
+def _quote(value: str) -> str:
     """Return the quote a value needs on one line ('' for none)."""
     if not value:
         return '"'
@@ -208,7 +209,7 @@ def _atom_site_key(key: str) -> tuple[int, str]:
     return rank, key
 
 
-def write_python(cif: Mapping[str, Sequence[str]]) -> str:  # noqa: C901, PLR0912 - CIF layout rules
+def write_python(cif: Mapping[str, Sequence[str]]) -> str:
     """Return the CIF text of one block; ``cif["data_"]`` names it."""
     name = cif.get("data_")
     if not name:

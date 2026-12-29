@@ -13,7 +13,7 @@ from foldjet.structure.bg_native import FastColumns, intern_spans
 from foldjet.structure.io import _f64, _i32
 
 
-class _Fallback(Exception):  # noqa: N818
+class _Fallback(Exception):
     pass
 
 
@@ -31,11 +31,19 @@ def patch(mod) -> None:
             name_id.setdefault(nm, len(name_id))
     UNKNOWN = 1023
     assert len(name_id) < UNKNOWN
-    ref_ids = {t: np.array([name_id[nm] for nm in ref_atoms[t]], np.int64) for t in tokens if t in ref_atoms}
+    ref_ids = {
+        t: np.array([name_id[nm] for nm in ref_atoms[t]], np.int64)
+        for t in tokens
+        if t in ref_atoms
+    }
     ref_cnt = {t: len(ref_atoms[t]) for t in ref_ids}
     center = const.res_to_center_atom_id
     disto = const.res_to_disto_atom_id
-    arg_idx = [ref_atoms["ARG"].index(n) for n in ("CD", "NH1", "NH2")] if "ARG" in ref_atoms else None
+    arg_idx = (
+        [ref_atoms["ARG"].index(n) for n in ("CD", "NH1", "NH2")]
+        if "ARG" in ref_atoms
+        else None
+    )
     chain_type_ids = const.chain_type_ids
     cov_type = const.bond_type_ids["COVALENT"]
     tok_set = set(tokens)
@@ -55,15 +63,23 @@ def patch(mod) -> None:
         ci, items = fc.category(block._lower.get(cat.lower(), cat))
         if ci < 0 or item.lower() not in items:
             return []
-        ids, table = intern_spans(block._native._buf.address, fc.spans(ci, items[item.lower()]))
+        ids, table = intern_spans(
+            block._native._buf.address, fc.spans(ci, items[item.lower()])
+        )
         return np.array(table, dtype=object)[ids].tolist() if len(table) else []
 
-    def _fast(block):  # noqa: C901, PLR0912, PLR0915
+    def _fast(block):
         if not isinstance(block, bg_cif.NativeBlock):
             raise _Fallback
         nat = block._native
         low = block._lower
-        for need in ("atom_site", "entity", "entity_poly", "entity_poly_seq", "struct_asym"):
+        for need in (
+            "atom_site",
+            "entity",
+            "entity_poly",
+            "entity_poly_seq",
+            "struct_asym",
+        ):
             if need not in low:
                 raise _Fallback
         if "pdbx_struct_assembly_gen" in low or "pdbx_struct_assembly" in low:
@@ -73,7 +89,17 @@ def patch(mod) -> None:
         if fc is None:
             fc = block._fc = FastColumns(nat)
         ci, items = fc.category(cat)
-        for need in ("label_atom_id", "label_comp_id", "label_asym_id", "label_seq_id", "auth_asym_id", "auth_seq_id", "cartn_x", "cartn_y", "cartn_z"):
+        for need in (
+            "label_atom_id",
+            "label_comp_id",
+            "label_asym_id",
+            "label_seq_id",
+            "auth_asym_id",
+            "auth_seq_id",
+            "cartn_x",
+            "cartn_y",
+            "cartn_z",
+        ):
             if need not in items:
                 raise _Fallback
         n = len(fc.spans(ci, 0))
@@ -87,7 +113,7 @@ def patch(mod) -> None:
 
         # no hydrogens / altlocs / waters / several models
         if "type_symbol" in items:
-            e_ids, e_t = interned("type_symbol")
+            _e_ids, e_t = interned("type_symbol")
             if any(s.upper() in ("H", "D") for s in e_t.tolist()):
                 raise _Fallback
         if "label_alt_id" in items:
@@ -110,18 +136,30 @@ def patch(mod) -> None:
         aseq = _i32(nat._buf, fc.spans(ci, items["auth_seq_id"]), null=null)
         if (lseq == null).any() or (aseq == null).any():
             raise _Fallback
-        ins, ins_t = interned("pdbx_pdb_ins_code") if "pdbx_pdb_ins_code" in items else (np.zeros(n, np.int32), np.array(["?"], dtype=object))
+        ins, ins_t = (
+            interned("pdbx_pdb_ins_code")
+            if "pdbx_pdb_ins_code" in items
+            else (np.zeros(n, np.int32), np.array(["?"], dtype=object))
+        )
         x = _f64(nat._buf, fc.spans(ci, items["cartn_x"])) + 0.0
         y = _f64(nat._buf, fc.spans(ci, items["cartn_y"])) + 0.0
         z = _f64(nat._buf, fc.spans(ci, items["cartn_z"])) + 0.0
-        bf = (_f64(nat._buf, fc.spans(ci, items["b_iso_or_equiv"])) + 0.0).astype(np.float32) if "b_iso_or_equiv" in items else np.zeros(n, np.float32)
+        bf = (
+            (_f64(nat._buf, fc.spans(ci, items["b_iso_or_equiv"])) + 0.0).astype(
+                np.float32
+            )
+            if "b_iso_or_equiv" in items
+            else np.zeros(n, np.float32)
+        )
         # entities
         ent_id = _col(block, "_entity.id")
         ent_type = _col(block, "_entity.type")
         if any(bg_cif.unquote(t).lower() != "polymer" for t in ent_type):
             raise _Fallback
         poly_id = [bg_cif.unquote(v) for v in _col(block, "_entity_poly.entity_id")]
-        poly_type = [bg_cif.unquote(v).lower() for v in _col(block, "_entity_poly.type")]
+        poly_type = [
+            bg_cif.unquote(v).lower() for v in _col(block, "_entity_poly.type")
+        ]
         ptype = {}
         for pid, pt in zip(poly_id, poly_type, strict=True):
             if pt == "polypeptide(l)":
@@ -141,7 +179,10 @@ def patch(mod) -> None:
         sub_entity = dict(zip(sa_id, sa_ent, strict=True))
         eps: dict[str, tuple[list[int], list[str]]] = {}
         for e, num, mon in zip(
-            _col(block, "_entity_poly_seq.entity_id"), _col(block, "_entity_poly_seq.num"), _col(block, "_entity_poly_seq.mon_id"), strict=True
+            _col(block, "_entity_poly_seq.entity_id"),
+            _col(block, "_entity_poly_seq.num"),
+            _col(block, "_entity_poly_seq.mon_id"),
+            strict=True,
         ):
             d = eps.setdefault(bg_cif.unquote(e), ([], []))
             d[0].append(int(num))
@@ -155,15 +196,23 @@ def patch(mod) -> None:
         # residue boundaries
         chg = np.concatenate(([True], ch_ids[1:] != ch_ids[:-1]))
         resb = chg | np.concatenate(
-            ([True], (aseq[1:] != aseq[:-1]) | (ins[1:] != ins[:-1]) | (c_ids[1:] != c_ids[:-1]) | (s_ids[1:] != s_ids[:-1]))
+            (
+                [True],
+                (aseq[1:] != aseq[:-1])
+                | (ins[1:] != ins[:-1])
+                | (c_ids[1:] != c_ids[:-1])
+                | (s_ids[1:] != s_ids[:-1]),
+            )
         )
         rstart = np.flatnonzero(resb)
         rend = np.append(rstart[1:], n)
         chain_start_mask = chg[rstart]
         # chain runs -> subchain runs
         r_sub = s_ids[rstart]
-        r_chain = np.cumsum(chain_start_mask) - 1
-        sub_change = np.concatenate(([True], (r_sub[1:] != r_sub[:-1]) | chain_start_mask[1:]))
+        np.cumsum(chain_start_mask) - 1
+        sub_change = np.concatenate(
+            ([True], (r_sub[1:] != r_sub[:-1]) | chain_start_mask[1:])
+        )
         run_start = np.flatnonzero(sub_change)
         run_end = np.append(run_start[1:], len(rstart))
         # a chain name must not reappear (chain parts), nor a subchain
@@ -172,16 +221,21 @@ def patch(mod) -> None:
         if len(set(sub_names_run)) != len(sub_names_run):
             raise _Fallback
         first_of_chain = chain_start_mask[run_start]
-        auth_chain_seen = [nm for nm, f in zip(chain_names_run, first_of_chain.tolist(), strict=True) if f]
+        auth_chain_seen = [
+            nm
+            for nm, f in zip(chain_names_run, first_of_chain.tolist(), strict=True)
+            if f
+        ]
         if len(set(auth_chain_seen)) != len(auth_chain_seen):
             raise _Fallback
         # per-run processing
-        nm_name_ids = np.array([name_id.get(s.upper(), UNKNOWN) for s in nm_t.tolist()], np.int64)[nm_ids]
+        nm_name_ids = np.array(
+            [name_id.get(s.upper(), UNKNOWN) for s in nm_t.tolist()], np.int64
+        )[nm_ids]
         res_comp = c_t[c_ids[rstart]]
         res_aseq = aseq[rstart]
         res_ins_ids = ins[rstart]
 
-        atom_rows: list[np.ndarray] = []
         chain_rows = []
         res_rows = []
         coords_parts = []
@@ -207,7 +261,9 @@ def patch(mod) -> None:
             if len(labels) > 1 and not (np.diff(labels) > 0).all():
                 raise _Fallback
             pos = np.searchsorted(J, labels)
-            if (pos >= len(J)).any() or (J[np.minimum(pos, len(J) - 1)] != labels).any():
+            if (pos >= len(J)).any() or (
+                J[np.minimum(pos, len(J) - 1)] != labels
+            ).any():
                 raise _Fallback
             if any(res_comp[rs + k] != names[int(pos[k])] for k in range(len(labels))):
                 raise _Fallback
@@ -244,15 +300,27 @@ def patch(mod) -> None:
             cx = np.where(present, x[src] if len(ks) else 0.0, 0.0)
             cy = np.where(present, y[src] if len(ks) else 0.0, 0.0)
             cz = np.where(present, z[src] if len(ks) else 0.0, 0.0)
-            cb = np.where(present, bf[src] if len(ks) else np.float32(0), np.float32(0)).astype(np.float32)
+            cb = np.where(
+                present, bf[src] if len(ks) else np.float32(0), np.float32(0)
+            ).astype(np.float32)
             # ARG repair
             if arg_idx is not None:
-                for sidx in [i for i, t in enumerate(names) if t == "ARG" and res_of_seq[i] >= 0]:
+                for sidx in [
+                    i for i, t in enumerate(names) if t == "ARG" and res_of_seq[i] >= 0
+                ]:
                     o = int(off[sidx])
                     icd, i1, i2 = (o + arg_idx[0], o + arg_idx[1], o + arg_idx[2])
                     if present[icd] and present[i1] and present[i2]:
-                        d1 = np.linalg.norm(np.array([cx[i1] - cx[icd], cy[i1] - cy[icd], cz[i1] - cz[icd]]))
-                        d2 = np.linalg.norm(np.array([cx[i2] - cx[icd], cy[i2] - cy[icd], cz[i2] - cz[icd]]))
+                        d1 = np.linalg.norm(
+                            np.array(
+                                [cx[i1] - cx[icd], cy[i1] - cy[icd], cz[i1] - cz[icd]]
+                            )
+                        )
+                        d2 = np.linalg.norm(
+                            np.array(
+                                [cx[i2] - cx[icd], cy[i2] - cy[icd], cz[i2] - cz[icd]]
+                            )
+                        )
                         if d1 > d2:
                             for arr in (cx, cy, cz):
                                 arr[i1], arr[i2] = arr[i2], arr[i1]
@@ -264,7 +332,9 @@ def patch(mod) -> None:
             mol = chain_type_ids[ptype[ent]]
             e_i = ent_index[ent]
             sym = sym_count.get(e_i, 0)
-            chain_rows.append((sub, mol, e_i, sym, r, atom_idx, tot, res_idx_glob, S, 0, 0))
+            chain_rows.append(
+                (sub, mol, e_i, sym, r, atom_idx, tot, res_idx_glob, S, 0, 0)
+            )
             sym_count[e_i] = sym + 1
             res_present = res_of_seq >= 0
             ct = np.array([center[t] for t in names], np.int64)
@@ -286,7 +356,18 @@ def patch(mod) -> None:
             if s1 is None:
                 s1 = seq_cache[seqkey] = bg_gemmi.one_letter_code(names)
             sequences[sub] = s1
-            run_info.append((sub, chain_names_run[r], names, res_of_seq, atom_idx, off, res_idx_glob, ref_nid))
+            run_info.append(
+                (
+                    sub,
+                    chain_names_run[r],
+                    names,
+                    res_of_seq,
+                    atom_idx,
+                    off,
+                    res_idx_glob,
+                    ref_nid,
+                )
+            )
             atom_idx += tot
             res_idx_glob += S
         # ---- connections
@@ -295,14 +376,20 @@ def patch(mod) -> None:
         sub_to_run = {ri[0]: k for k, ri in enumerate(run_info)}
         # (auth chain name, seqid text) -> subchain, over all residues
         auth_chain_of_res = ch_t[ch_ids[rstart]].tolist()
-        res_ins_txt = np.array([("" if s in ("?", ".") else s) for s in ins_t.tolist()], dtype=object)[res_ins_ids].tolist()
+        res_ins_txt = np.array(
+            [("" if s in ("?", ".") else s) for s in ins_t.tolist()], dtype=object
+        )[res_ins_ids].tolist()
         sub_of_res = s_t[r_sub].tolist()
         subchain_map = {}
         for k in range(len(rstart)):
-            subchain_map[(auth_chain_of_res[k], str(int(res_aseq[k])) + res_ins_txt[k].strip())] = sub_of_res[k]
+            subchain_map[
+                (auth_chain_of_res[k], str(int(res_aseq[k])) + res_ins_txt[k].strip())
+            ] = sub_of_res[k]
         sc_ids = _col(block, "_struct_conn.id")
         if sc_ids:
-            from foldjet.structure.bg_gemmi_read import _read_connections  # noqa: PLC0415
+            from foldjet.structure.bg_gemmi_read import (
+                _read_connections,
+            )
 
             tmp = bg_gemmi.Structure()
             _read_connections(tmp, block)
@@ -312,15 +399,23 @@ def patch(mod) -> None:
                 res_of_seq = ri[3]
                 for sp, rr in enumerate(res_of_seq.tolist()):
                     if rr >= 0:
-                        rs_map.setdefault(str(int(res_aseq[rr])) + res_ins_txt[rr].strip(), sp)
+                        rs_map.setdefault(
+                            str(int(res_aseq[rr])) + res_ins_txt[rr].strip(), sp
+                        )
                 res_auth_in_run.append(rs_map)
             for con in tmp.connections:
                 if con.type.name not in ("Covale", "Disulf"):
                     continue
                 try:
                     c1n, c2n = con.partner1.chain_name, con.partner2.chain_name
-                    i1 = str(con.partner1.res_id.seqid.num) + str(con.partner1.res_id.seqid.icode).strip()
-                    i2 = str(con.partner2.res_id.seqid.num) + str(con.partner2.res_id.seqid.icode).strip()
+                    i1 = (
+                        str(con.partner1.res_id.seqid.num)
+                        + str(con.partner1.res_id.seqid.icode).strip()
+                    )
+                    i2 = (
+                        str(con.partner2.res_id.seqid.num)
+                        + str(con.partner2.res_id.seqid.icode).strip()
+                    )
                     s1 = subchain_map[(c1n, i1)]
                     s2 = subchain_map[(c2n, i2)]
                     k1, k2 = sub_to_run[s1], sub_to_run[s2]
@@ -328,8 +423,16 @@ def patch(mod) -> None:
                     sp2 = res_auth_in_run[k2][i2]
                     n1 = con.partner1.atom_name.upper()
                     n2 = con.partner2.atom_name.upper()
-                    a1 = next(i for i, nm in enumerate(ref_atoms[run_info[k1][2][sp1]]) if nm.upper() == n1)
-                    a2 = next(i for i, nm in enumerate(ref_atoms[run_info[k2][2][sp2]]) if nm.upper() == n2)
+                    a1 = next(
+                        i
+                        for i, nm in enumerate(ref_atoms[run_info[k1][2][sp1]])
+                        if nm.upper() == n1
+                    )
+                    a2 = next(
+                        i
+                        for i, nm in enumerate(ref_atoms[run_info[k2][2][sp2]])
+                        if nm.upper() == n2
+                    )
                 except (KeyError, StopIteration):
                     continue
                 r1 = run_info[k1]
@@ -339,7 +442,10 @@ def patch(mod) -> None:
                 at1 = r1[4] + int(r1[5][sp1]) + a1
                 at2 = r2[4] + int(r2[5][sp2]) + a2
                 bonds.append((k1, k2, res1, res2, at1, at2, cov_type))
-                if s1 == s2 and ((sp1 == 0 and sp2 == len(r1[2]) - 1) or (sp1 == len(r1[2]) - 1 and sp2 == 0)):
+                if s1 == s2 and (
+                    (sp1 == 0 and sp2 == len(r1[2]) - 1)
+                    or (sp1 == len(r1[2]) - 1 and sp2 == 0)
+                ):
                     nm1 = ref_atoms[r1[2][sp1]][a1]
                     nm2 = ref_atoms[r2[2][sp2]][a2]
                     if nm1 == "SG" and nm2 == "SG":
@@ -386,7 +492,16 @@ def patch(mod) -> None:
             temperature=temperature,
             pH=ph,
         )
-        data = mod.Structure(atoms=atoms, bonds=bonds_arr, residues=residues, chains=chains, interfaces=interfaces, mask=mask, ensemble=ensemble, coords=coords)
+        data = mod.Structure(
+            atoms=atoms,
+            bonds=bonds_arr,
+            residues=residues,
+            chains=chains,
+            interfaces=interfaces,
+            mask=mask,
+            ensemble=ensemble,
+            coords=coords,
+        )
         return mod.ParsedStructure(data=data, info=info, sequences=sequences)
 
     mod.mmcif_from_block = fast

@@ -40,7 +40,7 @@ class EDMScheduler(DiffusionScheduler):
     def sample_noise(
         self,
         batch_size: int,
-        uniform: bool = False,  # noqa: FBT001, FBT002 - public signature
+        uniform: bool = False,
     ) -> Float[torch.Tensor, ...]:
         """Sample noise from a exp Normal distribution."""
         if batch_size <= 0:

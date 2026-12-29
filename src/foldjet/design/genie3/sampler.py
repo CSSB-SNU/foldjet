@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """Genie's DDIM sampler as one captured CUDA-graph step.
 
 The release's ``DDIMSampler`` (``eta`` 1, 100 of the 1000 training steps, ``direction_scale`` 0.8 for chains up to 300 residues and 0.0
@@ -70,11 +69,19 @@ def make_tables(cfg: DDIMConfig, device: torch.device | str) -> Tables:
     b = betas(cfg.n_timestep, device)
     abar = torch.cumprod(1.0 - b, 0)
     one_minus = 1.0 - abar
-    s = torch.arange(1, cfg.n_timestep + 1, cfg.step_size, device=device).flip(0).int()  # n - step + 1, ..., 11, 1
+    s = (
+        torch.arange(1, cfg.n_timestep + 1, cfg.step_size, device=device).flip(0).int()
+    )  # n - step + 1, ..., 11, 1
     t = s - cfg.step_size
     last = t <= 0
     t_safe = torch.where(last, torch.ones_like(t), t).long()
-    sigma = torch.sqrt((one_minus[t_safe] / one_minus[s.long()]) * (1.0 - abar[s.long()] / abar[t_safe])) * cfg.eta
+    sigma = (
+        torch.sqrt(
+            (one_minus[t_safe] / one_minus[s.long()])
+            * (1.0 - abar[s.long()] / abar[t_safe])
+        )
+        * cfg.eta
+    )
     direction = torch.sqrt(1 - abar[t_safe] - sigma**2)
     zero, one = torch.zeros_like(sigma), torch.ones_like(sigma)
     fshape = (-1, 1, 1)
@@ -91,7 +98,14 @@ def make_tables(cfg: DDIMConfig, device: torch.device | str) -> Tables:
 class Run:
     """``B`` chains padded to ``N`` tokens: the state, the noise buffer and the captured step. Reused by every batch of the same ``(B, N)``."""
 
-    def __init__(self, model: Genie3Denoiser, static: Static, cfg: DDIMConfig, *, graph: bool = True) -> None:
+    def __init__(
+        self,
+        model: Genie3Denoiser,
+        static: Static,
+        cfg: DDIMConfig,
+        *,
+        graph: bool = True,
+    ) -> None:
         self.model, self.static, self.cfg = model, static, cfg
         device = static.single.device
         self.device = device
@@ -106,12 +120,22 @@ class Run:
 
     def load(self, static: Static) -> None:
         """Make this run's buffers hold ``static`` (in place: the captured step reads them)."""
-        for name in ("token_mask", "frame_c", "frame_l", "frame_r", "single", "pair", "pair_mask"):
+        for name in (
+            "token_mask",
+            "frame_c",
+            "frame_l",
+            "frame_r",
+            "single",
+            "pair",
+            "pair_mask",
+        ):
             getattr(self.static, name).copy_(getattr(static, name))
         self.mask.copy_(static.token_mask[..., None].to(torch.get_default_dtype()))
 
     def set_direction_scale(self, scales: list[float]) -> None:
-        self.dscale.copy_(torch.tensor(scales, dtype=torch.get_default_dtype()).view(-1, 1, 1))
+        self.dscale.copy_(
+            torch.tensor(scales, dtype=torch.get_default_dtype()).view(-1, 1, 1)
+        )
 
     def _body(self) -> None:
         k = self.k.view(1)
@@ -120,9 +144,16 @@ class Run:
         tidx = tab.timestep_index.index_select(0, k)[0]
         out = self.model(self.static, x, tidx)
         zs = x - out
-        x0 = ((x - tab.sqrt_one_minus_abar.index_select(0, k) * zs) / tab.sqrt_abar.index_select(0, k)) * self.mask
+        x0 = (
+            (x - tab.sqrt_one_minus_abar.index_select(0, k) * zs)
+            / tab.sqrt_abar.index_select(0, k)
+        ) * self.mask
         eps = self.noise.index_select(0, k)[0]
-        new = tab.next_sqrt_abar.index_select(0, k) * x0 + self.dscale * (tab.direction.index_select(0, k) * zs) + tab.noise.index_select(0, k) * eps
+        new = (
+            tab.next_sqrt_abar.index_select(0, k) * x0
+            + self.dscale * (tab.direction.index_select(0, k) * zs)
+            + tab.noise.index_select(0, k) * eps
+        )
         self.x.copy_(new * self.mask)
         self.k.add_(1)
 

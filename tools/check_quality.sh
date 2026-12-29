@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source tools/activate_env.sh
-ruff check src tests scripts
-ruff format --check src tests scripts
+ruff check src tests tools scripts
+ruff format --check src tests tools scripts
 # pyright is not in the locked environment: `pip install pyright` into it, or set PYRIGHT to another command
 ${PYRIGHT:-pyright}

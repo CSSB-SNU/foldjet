@@ -58,7 +58,7 @@ RECOMPILE_LIMIT = 32
 
 
 def _call(module: Any, *args: Any, **kwargs: Any) -> Any:
-    return module._ff_eager_forward(*args, **kwargs)  # noqa: SLF001
+    return module._ff_eager_forward(*args, **kwargs)
 
 
 def enable_compile(model: nn.Module, region: str = "all") -> int:
@@ -70,7 +70,7 @@ def enable_compile(model: nn.Module, region: str = "all") -> int:
     wrapper then recomputes the compiled forward). Returns the module count.
     """
     names = REGIONS[region]
-    config = torch._dynamo.config  # noqa: SLF001
+    config = torch._dynamo.config
     for key in ("recompile_limit", "cache_size_limit"):
         if hasattr(config, key):
             setattr(config, key, RECOMPILE_LIMIT)
@@ -82,7 +82,7 @@ def enable_compile(model: nn.Module, region: str = "all") -> int:
     for module in model.modules():
         if type(module).__name__ not in names or hasattr(module, "_ff_eager_forward"):
             continue
-        module._ff_eager_forward = module.forward  # noqa: SLF001  # pyright: ignore[reportArgumentType]  # a bound method stored on the module
+        module._ff_eager_forward = module.forward  # pyright: ignore[reportArgumentType]  # a bound method stored on the module
         module.forward = types.MethodType(
             lambda self, *a, **k: compiled(self, *a, **k),  # noqa: PLW0108 - bind a plain function, not the compiled wrapper
             module,
@@ -97,7 +97,7 @@ def strict() -> Iterator[None]:
 
     The warm-up has compiled every variant of the step.
     """
-    with torch._dynamo.config.patch(error_on_recompile=True):  # noqa: SLF001
+    with torch._dynamo.config.patch(error_on_recompile=True):
         yield
 
 

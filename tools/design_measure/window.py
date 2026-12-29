@@ -20,7 +20,9 @@ import sys
 from util import read
 
 BIN = 0.1
-THRESHOLD = 90.0  # a busy sample: the card was running something for >= 90 % of the 100 ms
+THRESHOLD = (
+    90.0  # a busy sample: the card was running something for >= 90 % of the 100 ms
+)
 RUN = 5
 
 
@@ -60,10 +62,14 @@ def merged_intervals(path: str) -> list[list[int]]:
     import sqlite3
 
     db = sqlite3.connect(path)
-    names = [r[0] for r in db.execute("select name from sqlite_master where type='table'")]
+    names = [
+        r[0] for r in db.execute("select name from sqlite_master where type='table'")
+    ]
     iv: list[tuple[int, int]] = []
     for t in names:
-        if t.startswith("CUPTI_ACTIVITY_KIND_") and any(k in t for k in ("KERNEL", "MEMCPY", "MEMSET", "GRAPH_TRACE")):
+        if t.startswith("CUPTI_ACTIVITY_KIND_") and any(
+            k in t for k in ("KERNEL", "MEMCPY", "MEMSET", "GRAPH_TRACE")
+        ):
             iv += db.execute(f"select start, end from {t}").fetchall()
     iv.sort()
     merged: list[list[int]] = []
@@ -100,7 +106,13 @@ def main() -> None:
     series, t0 = nsys_series(merged)
     print("nsys " + report(series))
     if "--bins" in sys.argv:
-        print("1 s bins (kernel-union busy %):", " ".join(f"{sum(series[i : i + 10]) / len(series[i : i + 10]):.0f}" for i in range(0, len(series), 10)))
+        print(
+            "1 s bins (kernel-union busy %):",
+            " ".join(
+                f"{sum(series[i : i + 10]) / len(series[i : i + 10]):.0f}"
+                for i in range(0, len(series), 10)
+            ),
+        )
     if "--gaps" in sys.argv:
         floor = float(sys.argv[sys.argv.index("--gaps") + 1]) * 1e6
         w = window(series)
@@ -113,15 +125,21 @@ def main() -> None:
             if a <= merged[i][1] <= b and merged[i + 1][0] - merged[i][1] >= floor
         ]
         busy = sum(min(e, b) - max(s, a) for s, e in merged if e > a and s < b)
-        print(f"kernel-union busy in window = {100 * busy / (b - a):.2f} % ; gaps >= {floor / 1e6:g} ms: n={len(gaps)} total={sum(g for _, g in gaps) / 1e6:.1f} ms")
+        print(
+            f"kernel-union busy in window = {100 * busy / (b - a):.2f} % ; gaps >= {floor / 1e6:g} ms: n={len(gaps)} total={sum(g for _, g in gaps) / 1e6:.1f} ms"
+        )
         every = [
-            merged[i + 1][0] - merged[i][1] for i in range(len(merged) - 1) if a <= merged[i][1] <= b
+            merged[i + 1][0] - merged[i][1]
+            for i in range(len(merged) - 1)
+            if a <= merged[i][1] <= b
         ]
         edges = (0, 5e3, 20e3, 100e3, 300e3, 1e6, 5e6, 1e12)
         print("idle by gap size (all gaps in the window):")
         for lo, hi in zip(edges, edges[1:], strict=False):
             sel = [g for g in every if lo <= g < hi]
-            print(f"  [{lo / 1e3:g}, {hi / 1e3:g}) us: n={len(sel)} total={sum(sel) / 1e6:.1f} ms")
+            print(
+                f"  [{lo / 1e3:g}, {hi / 1e3:g}) us: n={len(sel)} total={sum(sel) / 1e6:.1f} ms"
+            )
         if "--list" in sys.argv:
             for g0, gl in gaps:
                 print(f"  t={(g0 - a) / 1e9:8.3f} s  gap={gl / 1e6:8.2f} ms")

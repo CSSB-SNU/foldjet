@@ -12,7 +12,9 @@ import torch
 from foldjet.design.boltzgen import micrograph
 from foldjet.design.boltzgen import train as t
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU")
+pytestmark = pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU"
+)
 
 
 class _Toy(torch.nn.Module):
@@ -22,28 +24,32 @@ class _Toy(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
         torch.manual_seed(0)
-        self.net = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.Tanh(), torch.nn.Linear(32, 16)).cuda()
+        self.net = torch.nn.Sequential(
+            torch.nn.Linear(16, 32), torch.nn.Tanh(), torch.nn.Linear(32, 16)
+        ).cuda()
         self.unused = torch.nn.Linear(4, 4).cuda()
         self.timestamp = time.time()
         self.logged: list[tuple[str, torch.Tensor]] = []
 
-    def log(self, name, value, **_kwargs):  # noqa: ANN001, ANN201
+    def log(self, name, value, **_kwargs):
         self.logged.append((name, value))
 
-    def training_log(self):  # noqa: ANN201
+    def training_log(self):
         pass
 
-    def training_step(self, batch, batch_idx):  # noqa: ANN001, ANN201, ARG002
+    def training_step(self, batch, batch_idx):
         x = batch["x"]
         keep = torch.rand_like(x) > 0.25  # a dropout mask
         sigma = torch.randn((x.shape[0], 1), device=x.device).exp()  # a noise level
-        h = self.net(torch.where(keep, x, torch.zeros_like(x)) + sigma * torch.randn_like(x))
+        h = self.net(
+            torch.where(keep, x, torch.zeros_like(x)) + sigma * torch.randn_like(x)
+        )
         loss = (h - batch["y"]).square().mean()
         self.log("train/loss", loss)
         return loss
 
 
-def _batch(rows: int = 8):  # noqa: ANN202
+def _batch(rows: int = 8):
     g = torch.Generator(device="cuda")
     g.manual_seed(3)
     return {
@@ -53,15 +59,19 @@ def _batch(rows: int = 8):  # noqa: ANN202
     }
 
 
-def _setup(accumulate: int = 1):  # noqa: ANN202
+def _setup(accumulate: int = 1):
     model = _Toy()
     owned = t.OwnedGrads()
-    runner = micrograph.MicroBatchGraph(model, owned, accumulate=accumulate, draws=lambda _m: (0, 0))
+    runner = micrograph.MicroBatchGraph(
+        model, owned, accumulate=accumulate, draws=lambda _m: (0, 0)
+    )
     return model, owned, runner
 
 
-def _warm(runner, batch):  # noqa: ANN001, ANN202
-    for _ in range(micrograph.GLOBAL_WARM + 1):  # the eager calls, then the capture (which also replays)
+def _warm(runner, batch):
+    for _ in range(
+        micrograph.GLOBAL_WARM + 1
+    ):  # the eager calls, then the capture (which also replays)
         runner(dict(batch), 0).backward()
 
 
@@ -74,7 +84,9 @@ def test_replayed_gradients_equal_eager_under_one_seed():
         model.zero_grad(set_to_none=True)
         loss = model.training_step(dict(batch), 0)
         loss.backward()
-        reference.append((float(loss), [p.grad.clone() for p in model.net.parameters()]))
+        reference.append(
+            (float(loss), [p.grad.clone() for p in model.net.parameters()])
+        )
     _warm(runner, batch)
     for seed, (want_loss, want) in zip((11, 12, 13), reference, strict=True):
         owned.zero()
@@ -90,7 +102,9 @@ def test_replayed_gradients_equal_eager_under_one_seed():
         for g, w in zip(got, want, strict=True):
             torch.testing.assert_close(g, w, rtol=1e-4, atol=1e-6)
     assert runner.replays >= 3
-    assert model.unused.weight.grad is None  # a parameter the backward never reaches keeps no gradient, as upstream's
+    assert (
+        model.unused.weight.grad is None
+    )  # a parameter the backward never reaches keeps no gradient, as upstream's
 
 
 def test_replays_are_not_frozen():
@@ -99,7 +113,9 @@ def test_replays_are_not_frozen():
     _warm(runner, batch)
     losses = [float(runner(dict(batch), 0)) for _ in range(4)]
     assert runner.captures == 1
-    assert len(set(losses)) == len(losses), losses  # dropout, noise and sigma are redrawn at every replay
+    assert len(set(losses)) == len(losses), (
+        losses
+    )  # dropout, noise and sigma are redrawn at every replay
 
 
 def test_same_seed_same_loss_and_gradients_accumulate_over_replays():
@@ -115,7 +131,9 @@ def test_same_seed_same_loss_and_gradients_accumulate_over_replays():
     second = float(runner(dict(batch), 0))
     assert first == pytest.approx(second, rel=1e-6)
     for p, o in zip(model.net.parameters(), one, strict=True):
-        torch.testing.assert_close(p.grad, 2 * o, rtol=1e-4, atol=1e-6)  # two identical micro-batches, summed
+        torch.testing.assert_close(
+            p.grad, 2 * o, rtol=1e-4, atol=1e-6
+        )  # two identical micro-batches, summed
     owned.check()
 
 
@@ -153,7 +171,7 @@ def test_shapes_and_draws_name_the_graph_and_logs_are_graph_tensors():
 
 def test_a_step_that_cannot_be_captured_runs_eagerly():
     class Syncing(_Toy):
-        def training_step(self, batch, batch_idx):  # noqa: ANN001, ANN201
+        def training_step(self, batch, batch_idx):
             loss = super().training_step(batch, batch_idx)
             if float(loss) < 0:  # a host read inside the step: illegal during a capture
                 return loss * 0
@@ -172,28 +190,34 @@ def test_a_step_that_cannot_be_captured_runs_eagerly():
 class _Atoms(_Toy):
     """A step over an atom axis with a 0/1 mask whose dtype follows the data (int64 or float64, as BoltzGen's ``fake_atom_mask``)."""
 
-    def training_step(self, batch, batch_idx):  # noqa: ANN001, ANN201, ARG002
+    def training_step(self, batch, batch_idx):
         x, pad = batch["x"], batch["atom_pad_mask"]
         keep = torch.rand_like(x) > 0.25
-        h = self.net(torch.where(keep, x, torch.zeros_like(x)) + 0.1 * torch.randn_like(x))
-        weight = (1 - batch["fake_atom_mask"]) + batch["fake_atom_mask"] * 0.5  # float64 for a float64 mask, as upstream's loss
+        h = self.net(
+            torch.where(keep, x, torch.zeros_like(x)) + 0.1 * torch.randn_like(x)
+        )
+        weight = (1 - batch["fake_atom_mask"]) + batch[
+            "fake_atom_mask"
+        ] * 0.5  # float64 for a float64 mask, as upstream's loss
         loss = ((h - batch["y"]).square().mean(-1) * weight * pad).sum() / pad.sum()
         self.log("train/loss", loss)
         return loss
 
 
-def _atom_batch(atoms: int, dtype: torch.dtype, seed: int):  # noqa: ANN202
+def _atom_batch(atoms: int, dtype: torch.dtype, seed: int):
     g = torch.Generator(device="cuda")
     g.manual_seed(seed)
     return {
         "x": torch.randn(1, atoms, 16, device="cuda", generator=g),
         "y": torch.randn(1, atoms, 16, device="cuda", generator=g),
         "atom_pad_mask": torch.ones(1, atoms, device="cuda"),
-        "fake_atom_mask": (torch.rand(1, atoms, device="cuda", generator=g) > 0.5).to(dtype),
+        "fake_atom_mask": (torch.rand(1, atoms, device="cuda", generator=g) > 0.5).to(
+            dtype
+        ),
     }
 
 
-def _atoms_run(prewarm_dtypes):  # noqa: ANN001, ANN202
+def _atoms_run(prewarm_dtypes):
     import contextlib
 
     from foldjet.utils.seed import cuda_rng_offset
@@ -210,7 +234,13 @@ def _atoms_run(prewarm_dtypes):  # noqa: ANN001, ANN202
     )
     torch.manual_seed(5)
     losses = []
-    order = [torch.int64] * 4 + [torch.float64, torch.int64, torch.float64, torch.float64, torch.int64]
+    order = [torch.int64] * 4 + [
+        torch.float64,
+        torch.int64,
+        torch.float64,
+        torch.float64,
+        torch.int64,
+    ]
     for i, dtype in enumerate(order):
         loss = runner(_atom_batch(32 if i % 2 else 64, dtype, i), 0)
         loss.backward()
@@ -221,11 +251,17 @@ def _atoms_run(prewarm_dtypes):  # noqa: ANN001, ANN202
 def test_prewarming_every_dtype_at_once_keeps_the_random_stream():
     """All dtype signatures captured at the first prewarm (another signature's probes undone, made again at its first batch) give the run the
     random stream, and so the losses, of a prewarm per signature at that signature's first batch."""
-    at_once, offset_at_once, runner = _atoms_run({"fake_atom_mask": (torch.int64, torch.float64)})
+    at_once, offset_at_once, runner = _atoms_run(
+        {"fake_atom_mask": (torch.int64, torch.float64)}
+    )
     each, offset_each, _ = _atoms_run(None)
     assert not runner.off
-    assert runner.captures == 4  # 2 atom buckets x 2 mask dtypes, all at the first prewarm
-    assert not runner.pending_draws  # the float64 signature's draws were made at its first batch
+    assert (
+        runner.captures == 4
+    )  # 2 atom buckets x 2 mask dtypes, all at the first prewarm
+    assert (
+        not runner.pending_draws
+    )  # the float64 signature's draws were made at its first batch
     assert at_once == each
     assert offset_at_once == offset_each
 
@@ -244,7 +280,7 @@ def test_advance_cuda_offset_is_the_state_after_the_draws():
 
 
 class _Args(types.SimpleNamespace):
-    def get(self, key, default=None):  # noqa: ANN001, ANN201
+    def get(self, key, default=None):
         return getattr(self, key, default)
 
 
@@ -253,11 +289,15 @@ class _Msa(torch.nn.Module):
         super().__init__()
         self.proj = torch.nn.Linear(8, 8)
 
-    def precompute_msa_features(self, emb, feats):  # noqa: ANN001, ANN201
+    def precompute_msa_features(self, emb, feats):
         return (self.proj(emb) * feats["msa_gate"],)
 
-    def forward(self, z, emb, feats, use_kernels=False, precomputed=None):  # noqa: ANN001, ANN201, ARG002
-        (m,) = precomputed if precomputed is not None else self.precompute_msa_features(emb, feats)
+    def forward(self, z, emb, feats, use_kernels=False, precomputed=None):
+        (m,) = (
+            precomputed
+            if precomputed is not None
+            else self.precompute_msa_features(emb, feats)
+        )
         return torch.tanh(z + m[:, :, None] + m[:, None, :]) * 0.1
 
 
@@ -266,9 +306,13 @@ class _Pairformer(torch.nn.Module):
         super().__init__()
         self.ls, self.lz = torch.nn.Linear(8, 8), torch.nn.Linear(8, 8)
 
-    def forward(self, s, z, mask, pair_mask, use_kernels=False):  # noqa: ANN001, ANN201, ARG002
-        keep = torch.rand_like(z) > 0.2  # a dropout mask: every pass draws from the CUDA generator
-        return torch.tanh(self.ls(s)) * mask[..., None], self.lz(torch.where(keep, z, torch.zeros_like(z))) * pair_mask[..., None]
+    def forward(self, s, z, mask, pair_mask, use_kernels=False):
+        keep = (
+            torch.rand_like(z) > 0.2
+        )  # a dropout mask: every pass draws from the CUDA generator
+        return torch.tanh(self.ls(s)) * mask[..., None], self.lz(
+            torch.where(keep, z, torch.zeros_like(z))
+        ) * pair_mask[..., None]
 
 
 class _Recycling(torch.nn.Module):
@@ -287,7 +331,11 @@ class _Recycling(torch.nn.Module):
         torch.manual_seed(0)
         self.training_args = _Args(recycling_steps=2, sampling_steps=1)
         self.input_embedder_net = torch.nn.Linear(4, 8)
-        self.s_init, self.z_init_1, self.z_init_2 = torch.nn.Linear(8, 8), torch.nn.Linear(8, 8), torch.nn.Linear(8, 8)
+        self.s_init, self.z_init_1, self.z_init_2 = (
+            torch.nn.Linear(8, 8),
+            torch.nn.Linear(8, 8),
+            torch.nn.Linear(8, 8),
+        )
         self.token_bonds = torch.nn.Linear(1, 8)
         self.s_recycle, self.z_recycle = torch.nn.Linear(8, 8), torch.nn.Linear(8, 8)
         self.s_norm, self.z_norm = torch.nn.LayerNorm(8), torch.nn.LayerNorm(8)
@@ -296,31 +344,39 @@ class _Recycling(torch.nn.Module):
         self.cuda()
         self.timestamp = time.time()
 
-    def masker(self, feats):  # noqa: ANN001, ANN201
+    def masker(self, feats):
         return dict(feats)
 
-    def input_embedder(self, feats, use_kernels=False):  # noqa: ANN001, ANN201, ARG002
+    def input_embedder(self, feats, use_kernels=False):
         return self.input_embedder_net(feats["x"])
 
-    def rel_pos(self, feats):  # noqa: ANN001, ANN201
+    def rel_pos(self, feats):
         return torch.zeros(1, 1, 1, 8, device=feats["x"].device)
 
-    def contact_conditioning(self, feats):  # noqa: ANN001, ANN201
+    def contact_conditioning(self, feats):
         return torch.zeros(1, 1, 1, 8, device=feats["x"].device)
 
-    def log(self, *_a, **_k):  # noqa: ANN002, ANN003, ANN201
+    def log(self, *_a, **_k):
         pass
 
-    def training_log(self):  # noqa: ANN201
+    def training_log(self):
         pass
 
-    def training_step(self, batch, batch_idx):  # noqa: ANN001, ANN201, ARG002
+    def training_step(self, batch, batch_idx):
         feats = self.masker(batch)
         recycling = int(self.training_args.recycling_steps)
         s_inputs = self.input_embedder(feats)
         s_init = self.s_init(s_inputs)
-        z_init = self.z_init_1(s_inputs)[:, :, None] + self.z_init_2(s_inputs)[:, None, :] + self.rel_pos(feats)
-        z_init = z_init + self.token_bonds(feats["token_bonds"].float()) + self.contact_conditioning(feats)
+        z_init = (
+            self.z_init_1(s_inputs)[:, :, None]
+            + self.z_init_2(s_inputs)[:, None, :]
+            + self.rel_pos(feats)
+        )
+        z_init = (
+            z_init
+            + self.token_bonds(feats["token_bonds"].float())
+            + self.contact_conditioning(feats)
+        )
         s, z = torch.zeros_like(s_init), torch.zeros_like(z_init)
         mask = feats["token_pad_mask"].float()
         pair_mask = mask[:, :, None] * mask[:, None, :]
@@ -361,9 +417,15 @@ def test_split_recycle_graphs_equal_eager_for_every_recycling_count():
         model.zero_grad(set_to_none=True)
         loss = model.training_step(dict(batch), 0)
         loss.backward()
-        want[r] = (float(loss), {k: p.grad.clone() for k, p in model.named_parameters()}, torch.cuda.default_generators[0].get_offset())
+        want[r] = (
+            float(loss),
+            {k: p.grad.clone() for k, p in model.named_parameters()},
+            torch.cuda.default_generators[0].get_offset(),
+        )
     model.training_args.recycling_steps = 0
-    for _ in range(micrograph.GLOBAL_WARM + 1):  # the first calls are eager; the capture follows (the recycling count is not part of the graph's name)
+    for _ in range(
+        micrograph.GLOBAL_WARM + 1
+    ):  # the first calls are eager; the capture follows (the recycling count is not part of the graph's name)
         runner(dict(batch), 0).backward()
     owned.zero()
     for p, b in owned.buffers.items():
@@ -376,11 +438,19 @@ def test_split_recycle_graphs_equal_eager_for_every_recycling_count():
         loss.backward()
         torch.cuda.synchronize()
         assert abs(float(loss) - want[r][0]) <= 1e-5 * abs(want[r][0]), r
-        assert torch.cuda.default_generators[0].get_offset() == want[r][2], r  # the stream position after the step is the eager one
+        assert torch.cuda.default_generators[0].get_offset() == want[r][2], (
+            r
+        )  # the stream position after the step is the eager one
         for k, p in model.named_parameters():
             if k in want[r][1]:
-                torch.testing.assert_close(p.grad, want[r][1][k], rtol=1e-4, atol=1e-6, msg=f"r={r} {k}")
+                torch.testing.assert_close(
+                    p.grad, want[r][1][k], rtol=1e-4, atol=1e-6, msg=f"r={r} {k}"
+                )
     stats = runner.stats()
     assert not runner.off, runner.off
-    assert (stats["graphs"], stats["embedder_graphs"], stats["recycle_graphs"]) == (1, 1, 1)
+    assert (stats["graphs"], stats["embedder_graphs"], stats["recycle_graphs"]) == (
+        1,
+        1,
+        1,
+    )
     assert stats["recycle_replays"] >= 6

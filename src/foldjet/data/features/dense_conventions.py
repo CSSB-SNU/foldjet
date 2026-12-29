@@ -157,7 +157,7 @@ def drop_atoms(example: dict[str, Any], names: tuple[str, ...]) -> int:
 
 def _rebuild_cross_att(example: dict[str, Any], layout: Any, keys: int) -> None:
     """Rebuild the atom cross-attention gathers of ``layout`` at the example's sizes."""
-    from foldjet.data.featurise import tokens  # noqa: PLC0415 - featuriser
+    from foldjet.data.featurise import tokens
 
     queries = np.asarray(example["token_atoms_to_queries:gather_idxs"])
     padding = tokens.PaddingShapes(
@@ -210,7 +210,7 @@ def override_ref_conformers(example: dict[str, Any], conformers: dict) -> int:
     straight into a Linear, so it is not pose-invariant. Atoms whose names the
     table does not carry keep the coordinates they already had.
     """
-    from foldjet.data.constants import residue_names  # noqa: PLC0415
+    from foldjet.data.constants import residue_names
 
     positions = np.array(example["ref_pos"])
     mask = np.asarray(example["ref_mask"])
@@ -319,7 +319,7 @@ def element_names_for_ligands(example: dict[str, Any]) -> None:
     trained on and the ligand's bonds came out 0.11 A RMS off ideal against the
     release's 0.02 A.
     """
-    from rdkit import Chem  # noqa: PLC0415 - optional dep
+    from rdkit import Chem
 
     table = Chem.GetPeriodicTable()
     elements = np.asarray(example["ref_element"])
@@ -433,7 +433,7 @@ def apply(
     """
     table = _conformer_table(spec, ref_conformers)
     if table != "af3":
-        from foldjet.data.constants import residue_geometry  # noqa: PLC0415
+        from foldjet.data.constants import residue_geometry
 
         override_ref_conformers(example, residue_geometry.as_conformers(table))
         single_atoms_at_origin(example)
@@ -458,7 +458,7 @@ def apply(
 
 def apply_after_bucketing(example: dict[str, Any], spec: DenseSpec) -> dict[str, Any]:
     """Conventions that act on the final atom-attention gathers."""
-    if spec.atom_keys_subset != 128:  # noqa: PLR2004 - AF3's own key subset size
+    if spec.atom_keys_subset != 128:
         widen_key_subset(example, spec.atom_keys_subset)
     if spec.atom_key_window != "slide":
         key_window(example, spec.atom_key_window)

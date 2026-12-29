@@ -76,7 +76,12 @@ def main() -> None:
     p.add_argument("batch", type=int)
     p.add_argument("length", type=int)
     p.add_argument("keys", type=int)
-    p.add_argument("--real", type=int, default=0, help="real residues (default: L - 20); L is the padded extent the sampler runs at")
+    p.add_argument(
+        "--real",
+        type=int,
+        default=0,
+        help="real residues (default: L - 20); L is the padded extent the sampler runs at",
+    )
     p.add_argument("--steps", type=int, default=1000)
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--no-graph", action="store_true")
@@ -112,7 +117,9 @@ def main() -> None:
         model.prepare(compile=True, backend="pytorch")
     elif args.backend != "generic":
         model.prepare(backend=args.backend)
-    static, init = synthetic(args.batch, args.length, args.keys, args.real or args.length - 20, dev)
+    static, init = synthetic(
+        args.batch, args.length, args.keys, args.real or args.length - 20, dev
+    )
     torch.cuda.synchronize()
     build = time.time() - t0
     run = Run(

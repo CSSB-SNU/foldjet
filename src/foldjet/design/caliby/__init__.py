@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """Caliby: structure-conditioned sequence design with a Potts model (Shuai et al.), natively.
 
 The network is an MPNN (the engine's :class:`~foldjet_engine.modules.mpnn.module.MPNNEncoder`, its message / transition modules) that does not
@@ -16,7 +15,11 @@ from typing import Any
 
 def __getattr__(name: str) -> Any:
     """Resolve a name of :mod:`foldjet.design.caliby.generate`, importing it (and torch) on first use; submodules are the import system's."""
-    if name != "generate" and not name.startswith("__") and importlib.util.find_spec(f"{__name__}.{name}") is not None:
+    if (
+        name != "generate"
+        and not name.startswith("__")
+        and importlib.util.find_spec(f"{__name__}.{name}") is not None
+    ):
         raise AttributeError(name)
     module = importlib.import_module(f"{__name__}.generate")
     if name == "generate":

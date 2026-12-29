@@ -23,12 +23,12 @@ __all__ = [
     "CellList",
     "KDTree",
     "copy_generated_coordinates",
-    "get_molecule_indices",
-    "get_residues",
-    "molecule_labels",
     "distance",
     "distance_sq",
+    "get_molecule_indices",
+    "get_residues",
     "hbond",
+    "molecule_labels",
     "protor_radii",
     "sasa",
     "single_radii",
@@ -54,7 +54,14 @@ def _lib() -> C.CDLL:
 
 
 def _prototypes(d: C.CDLL) -> None:
-    vp, i64, i32, f32, f64, ci = C.c_void_p, C.c_int64, C.c_int32, C.c_float, C.c_double, C.c_int
+    vp, i64, _i32, f32, f64, ci = (
+        C.c_void_p,
+        C.c_int64,
+        C.c_int32,
+        C.c_float,
+        C.c_double,
+        C.c_int,
+    )
     sig = {
         "fjg_cl_new_f32": (vp, [vp, i64, f32, vp, i64, vp, vp]),
         "fjg_cl_new_f64": (vp, [vp, i64, f64, vp, i64, vp]),
@@ -73,7 +80,10 @@ def _prototypes(d: C.CDLL) -> None:
         "fjg_hbond_get": (None, [vp, vp, vp]),
         "fjg_hbond_free": (None, [vp]),
         "fjg_components": (i64, [i64, vp, i64, i64, vp]),
-        "fjg_copy_coords": (i64, [vp, vp, vp, vp, i64, vp, vp, vp, vp, vp, i64, vp, vp, vp, vp, i64]),
+        "fjg_copy_coords": (
+            i64,
+            [vp, vp, vp, vp, i64, vp, vp, vp, vp, vp, i64, vp, vp, vp, vp, i64],
+        ),
     }
     for name, (res, args) in sig.items():
         fn = getattr(d, name)
@@ -103,10 +113,19 @@ def _displacement(a: np.ndarray, b: np.ndarray, box: np.ndarray | None) -> np.nd
         frac = np.where(frac > 0.5, frac - 1, frac)
         return (frac @ box).astype(diff.dtype)
     base = frac @ box
-    shifts = np.array([i * box[0] + j * box[1] + k * box[2] for i in (-1, 0) for j in (-1, 0) for k in (-1, 0)])
+    shifts = np.array(
+        [
+            i * box[0] + j * box[1] + k * box[2]
+            for i in (-1, 0)
+            for j in (-1, 0)
+            for k in (-1, 0)
+        ]
+    )
     cand = base[..., None, :] + shifts
     best = np.argmin((cand * cand).sum(-1), axis=-1)
-    return np.take_along_axis(cand, best[..., None, None], axis=-2)[..., 0, :].astype(diff.dtype)
+    return np.take_along_axis(cand, best[..., None, None], axis=-2)[..., 0, :].astype(
+        diff.dtype
+    )
 
 
 def _is_orthogonal(box: np.ndarray) -> bool:
@@ -192,7 +211,13 @@ class CellList:
         sel8 = None if selection is None else np.ascontiguousarray(selection, np.uint8)
         err = C.c_int(0)
         self._h = _lib().fjg_cl_new_f32(
-            _p(coord), self._n, float(self._cell_size), _p(sel8), self._n, _p(box9), C.byref(err)
+            _p(coord),
+            self._n,
+            float(self._cell_size),
+            _p(sel8),
+            self._n,
+            _p(box9),
+            C.byref(err),
         )
         if not self._h:
             message = f"cell list construction failed (code {err.value}: 2 = grid too large, 3 = singular box)"
@@ -241,36 +266,57 @@ class CellList:
         lib = _lib()
         m = q.shape[0]
         nt = self._threads
-        rad = np.ascontiguousarray(radius, np.float32) if mode == 0 else np.zeros(1, np.float32)
+        rad = (
+            np.ascontiguousarray(radius, np.float32)
+            if mode == 0
+            else np.zeros(1, np.float32)
+        )
         if mode == 0:
             r_ptr = _p(rad) if multi_radius else None
             r0 = float(rad[0])
-            cell_r = np.ceil(rad / self._cell_size).astype(np.int32) if multi_radius else np.full(m, int(np.ceil(rad[0] / self._cell_size)), np.int32)
+            cell_r = (
+                np.ceil(rad / self._cell_size).astype(np.int32)
+                if multi_radius
+                else np.full(m, int(np.ceil(rad[0] / self._cell_size)), np.int32)
+            )
         else:
             r_ptr, r0 = None, 0.0
         cell_r = np.ascontiguousarray(cell_r, np.int32)
         if as_mask:
             mask = np.zeros((m, self._n), np.uint8)
-            lib.fjg_cl_mask_f32(self._h, _p(q), m, r_ptr, r0, _p(cell_r), mode, _p(mask), self._n, nt)
+            lib.fjg_cl_mask_f32(
+                self._h, _p(q), m, r_ptr, r0, _p(cell_r), mode, _p(mask), self._n, nt
+            )
             out = mask.view(bool)
             return out if multi_coord else out[0]
         counts = np.zeros(m, np.int64)
-        lib.fjg_cl_count_f32(self._h, _p(q), m, r_ptr, r0, _p(cell_r), mode, _p(counts), nt)
+        lib.fjg_cl_count_f32(
+            self._h, _p(q), m, r_ptr, r0, _p(cell_r), mode, _p(counts), nt
+        )
         width = int(counts.max()) if m else 0
         out = np.full((m, width), -1, np.int32)
         if width:
-            lib.fjg_cl_fill_f32(self._h, _p(q), m, r_ptr, r0, _p(cell_r), mode, None, _p(out), width, nt)
+            lib.fjg_cl_fill_f32(
+                self._h, _p(q), m, r_ptr, r0, _p(cell_r), mode, None, _p(out), width, nt
+            )
         return out if multi_coord else out[0]
 
     # -- API
-    def get_atoms(self, coord: np.ndarray, radius: float | np.ndarray, as_mask: bool = False) -> np.ndarray:
+    def get_atoms(
+        self, coord: np.ndarray, radius: float | np.ndarray, as_mask: bool = False
+    ) -> np.ndarray:
         """Indices (or boolean mask) of the atoms within ``radius`` of ``coord``."""
         if len(coord) == 0:
             return np.array([], dtype=bool if as_mask else np.int32)
         q, r, multi_r, multi_c = self._prep(coord, radius, np.float32)
         return self._run(q, r, multi_r, 0, None, as_mask, multi_c)
 
-    def get_atoms_in_cells(self, coord: np.ndarray, cell_radius: int | np.ndarray = 1, as_mask: bool = False) -> np.ndarray:
+    def get_atoms_in_cells(
+        self,
+        coord: np.ndarray,
+        cell_radius: int | np.ndarray = 1,
+        as_mask: bool = False,
+    ) -> np.ndarray:
         """Atoms in the cells within ``cell_radius`` cells of ``coord``."""
         if len(coord) == 0:
             return np.array([], dtype=bool if as_mask else np.int32)
@@ -286,11 +332,15 @@ class CellList:
         if self._sel is not None:
             sel = self._sel.astype(bool)
             matrix = np.zeros((self._n, self._n), bool)
-            matrix[sel, :] = self.get_atoms(self._coord[sel], threshold_distance, as_mask=True)
+            matrix[sel, :] = self.get_atoms(
+                self._coord[sel], threshold_distance, as_mask=True
+            )
             return matrix
         return self.get_atoms(self._coord, threshold_distance, as_mask=True)
 
-    def get_atoms_csr(self, coord: np.ndarray, radius: float | np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def get_atoms_csr(
+        self, coord: np.ndarray, radius: float | np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Sparse radius query: ``offsets[m+1]`` and ``indices`` (row ``i`` = ``indices[offsets[i]:offsets[i+1]]``)."""
         q, r, multi_r, _ = self._prep(np.atleast_2d(coord), radius, np.float32)
         m = q.shape[0]
@@ -298,14 +348,32 @@ class CellList:
         rad = np.ascontiguousarray(r, np.float32)
         r_ptr = _p(rad) if multi_r else None
         r0 = float(rad[0])
-        cell_r = np.ceil(rad / self._cell_size).astype(np.int32) if multi_r else np.full(m, int(np.ceil(rad[0] / self._cell_size)), np.int32)
+        cell_r = (
+            np.ceil(rad / self._cell_size).astype(np.int32)
+            if multi_r
+            else np.full(m, int(np.ceil(rad[0] / self._cell_size)), np.int32)
+        )
         counts = np.zeros(m, np.int64)
-        lib.fjg_cl_count_f32(self._h, _p(q), m, r_ptr, r0, _p(cell_r), 0, _p(counts), self._threads)
+        lib.fjg_cl_count_f32(
+            self._h, _p(q), m, r_ptr, r0, _p(cell_r), 0, _p(counts), self._threads
+        )
         offsets = np.zeros(m + 1, np.int64)
         np.cumsum(counts, out=offsets[1:])
         out = np.empty(int(offsets[-1]), np.int32)
         if len(out):
-            lib.fjg_cl_fill_f32(self._h, _p(q), m, r_ptr, r0, _p(cell_r), 0, _p(offsets), _p(out), 0, self._threads)
+            lib.fjg_cl_fill_f32(
+                self._h,
+                _p(q),
+                m,
+                r_ptr,
+                r0,
+                _p(cell_r),
+                0,
+                _p(offsets),
+                _p(out),
+                0,
+                self._threads,
+            )
         return offsets, out
 
 
@@ -320,7 +388,9 @@ class KDTree:
     unspecified unless ``sort_results``); ``return_distance=True`` adds the distances.
     """
 
-    def __init__(self, data: np.ndarray, metric: str = "euclidean", *, threads: int | None = None) -> None:
+    def __init__(
+        self, data: np.ndarray, metric: str = "euclidean", *, threads: int | None = None
+    ) -> None:
         if metric != "euclidean":
             message = "only the euclidean metric is implemented"
             raise ValueError(message)
@@ -339,7 +409,14 @@ class KDTree:
         h = self._grids.get(cell)
         if h is None:
             err = C.c_int(0)
-            h = _lib().fjg_cl_new_f64(_p(self._data), len(self._data), cell, None, len(self._data), C.byref(err))
+            h = _lib().fjg_cl_new_f64(
+                _p(self._data),
+                len(self._data),
+                cell,
+                None,
+                len(self._data),
+                C.byref(err),
+            )
             if not h:
                 message = f"grid construction failed (code {err.value})"
                 raise ValueError(message)
@@ -351,7 +428,14 @@ class KDTree:
             _lib().fjg_cl_free_f64(h)
         self._grids = {}
 
-    def query_radius(self, x: np.ndarray, r: float | np.ndarray, return_distance: bool = False, *, sort_results: bool = False):
+    def query_radius(
+        self,
+        x: np.ndarray,
+        r: float | np.ndarray,
+        return_distance: bool = False,
+        *,
+        sort_results: bool = False,
+    ):
         x = np.ascontiguousarray(x, np.float64)
         if x.ndim == 1:
             x = x[None, :]
@@ -366,15 +450,32 @@ class KDTree:
         cell_r = np.ceil(radii / cell).astype(np.int32)
         counts = np.zeros(m, np.int64)
         lib = _lib()
-        lib.fjg_cl_count_f64(h, _p(x), m, _p(radii), 0.0, _p(cell_r), 0, _p(counts), self._threads)
+        lib.fjg_cl_count_f64(
+            h, _p(x), m, _p(radii), 0.0, _p(cell_r), 0, _p(counts), self._threads
+        )
         offsets = np.zeros(m + 1, np.int64)
         np.cumsum(counts, out=offsets[1:])
         flat = np.empty(int(offsets[-1]), np.int32)
         if len(flat):
-            lib.fjg_cl_fill_f64(h, _p(x), m, _p(radii), 0.0, _p(cell_r), 0, _p(offsets), _p(flat), 0, self._threads)
+            lib.fjg_cl_fill_f64(
+                h,
+                _p(x),
+                m,
+                _p(radii),
+                0.0,
+                _p(cell_r),
+                0,
+                _p(offsets),
+                _p(flat),
+                0,
+                self._threads,
+            )
         rows = [flat[offsets[i] : offsets[i + 1]].astype(np.intp) for i in range(m)]
         if return_distance or sort_results:
-            dists = [np.sqrt(((self._data[rows[i]] - x[i]) ** 2).sum(axis=1)) for i in range(m)]
+            dists = [
+                np.sqrt(((self._data[rows[i]] - x[i]) ** 2).sum(axis=1))
+                for i in range(m)
+            ]
             if sort_results:
                 order = [np.argsort(d, kind="stable") for d in dists]
                 rows = [a[o] for a, o in zip(rows, order, strict=True)]
@@ -383,7 +484,9 @@ class KDTree:
                 return rows, dists
         return rows
 
-    def query_radius_csr(self, x: np.ndarray, r: float) -> tuple[np.ndarray, np.ndarray]:
+    def query_radius_csr(
+        self, x: np.ndarray, r: float
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Sparse form of :meth:`query_radius` for one radius: ``(offsets, indices)``."""
         x = np.ascontiguousarray(x, np.float64)
         m = x.shape[0]
@@ -392,12 +495,26 @@ class KDTree:
         cell_r = np.full(m, 1, np.int32)
         counts = np.zeros(m, np.int64)
         lib = _lib()
-        lib.fjg_cl_count_f64(h, _p(x), m, None, float(r), _p(cell_r), 0, _p(counts), self._threads)
+        lib.fjg_cl_count_f64(
+            h, _p(x), m, None, float(r), _p(cell_r), 0, _p(counts), self._threads
+        )
         offsets = np.zeros(m + 1, np.int64)
         np.cumsum(counts, out=offsets[1:])
         flat = np.empty(int(offsets[-1]), np.int32)
         if len(flat):
-            lib.fjg_cl_fill_f64(h, _p(x), m, None, float(r), _p(cell_r), 0, _p(offsets), _p(flat), 0, self._threads)
+            lib.fjg_cl_fill_f64(
+                h,
+                _p(x),
+                m,
+                None,
+                float(r),
+                _p(cell_r),
+                0,
+                _p(offsets),
+                _p(flat),
+                0,
+                self._threads,
+            )
         return offsets, flat
 
     def query(self, x: np.ndarray, k: int = 1, return_distance: bool = True):
@@ -415,7 +532,9 @@ class KDTree:
         cell = max((2.0 * vol / n) ** (1 / 3), 1e-3)
         idx = np.empty((m, k), np.int64)
         dist = np.empty((m, k), np.float64)
-        code = _lib().fjg_knn_f64(_p(self._data), n, _p(x), m, k, cell, _p(idx), _p(dist), self._threads)
+        code = _lib().fjg_knn_f64(
+            _p(self._data), n, _p(x), m, k, cell, _p(idx), _p(dist), self._threads
+        )
         if code:
             message = f"kNN query failed (code {code}; 3 = non-finite query)"
             raise ValueError(message)
@@ -454,7 +573,9 @@ def single_radii(element: np.ndarray, default: float = 1.8) -> np.ndarray:
     return table[inv.reshape(-1)]
 
 
-def ccd_residue_info(ccd: object) -> Callable[[str], tuple[list[tuple[str, str]], dict[str, str]]]:
+def ccd_residue_info(
+    ccd: object,
+) -> Callable[[str], tuple[list[tuple[str, str]], dict[str, str]]]:
     """``residue_info`` for :func:`protor_radii` / :func:`sasa` from a :class:`~foldjet.structure.ccd.CcdIndex`."""
 
     def info(res_name: str) -> tuple[list[tuple[str, str]], dict[str, str]]:
@@ -463,7 +584,11 @@ def ccd_residue_info(ccd: object) -> Callable[[str], tuple[list[tuple[str, str]]
             message = f"No bond information found for residue '{res_name}'"
             raise KeyError(message)
         names = comp.atom_name.tolist()
-        bonds = [(names[i], names[j]) for i, j in np.asarray(comp.bonds)[:, :2].tolist()] if comp.bonds is not None else []
+        bonds = (
+            [(names[i], names[j]) for i, j in np.asarray(comp.bonds)[:, :2].tolist()]
+            if comp.bonds is not None
+            else []
+        )
         return bonds, dict(zip(names, comp.element.tolist(), strict=True))
 
     return info
@@ -553,7 +678,8 @@ def sasa(
     point_distr: str | Callable[[int], np.ndarray] = "Fibonacci",
     vdw_radii: str | np.ndarray = "ProtOr",
     *,
-    residue_info: Callable[[str], tuple[list[tuple[str, str]], dict[str, str] | None]] | None = None,
+    residue_info: Callable[[str], tuple[list[tuple[str, str]], dict[str, str] | None]]
+    | None = None,
     ions: str | tuple[str, ...] = "ccd",
     threads: int | None = None,
 ) -> np.ndarray:
@@ -602,7 +728,9 @@ def sasa(
         if residue_info is None:
             message = "vdw_radii='ProtOr' needs residue_info (see ccd_residue_info), or pass per-atom radii"
             raise ValueError(message)
-        radii[occl_f] = protor_radii(array.res_name[occl_f], array.atom_name[occl_f], residue_info)
+        radii[occl_f] = protor_radii(
+            array.res_name[occl_f], array.atom_name[occl_f], residue_info
+        )
     elif vdw_radii == "Single":
         radii = np.full(n, np.nan, np.float32)
         radii[occl_f] = single_radii(array.element[occl_f])
@@ -614,9 +742,21 @@ def sasa(
         message = "Coordinates are empty"
         raise ValueError(message)
     out = np.empty(n, np.float32)
-    s8, o8 = np.ascontiguousarray(sasa_f, np.uint8), np.ascontiguousarray(occl_f, np.uint8)
+    s8, o8 = (
+        np.ascontiguousarray(sasa_f, np.uint8),
+        np.ascontiguousarray(occl_f, np.uint8),
+    )
     code = _lib().fjg_sasa(
-        _p(coord), _p(radii), _p(s8), _p(o8), n, _p(sphere), len(sphere), int(point_number), _p(out), threads or default_threads()
+        _p(coord),
+        _p(radii),
+        _p(s8),
+        _p(o8),
+        n,
+        _p(sphere),
+        len(sphere),
+        int(point_number),
+        _p(out),
+        threads or default_threads(),
     )
     if code:
         message = f"sasa failed (code {code}; 2 = grid too large)"
@@ -639,7 +779,9 @@ def _bonded_h(array: object, donor_mask: np.ndarray) -> tuple[np.ndarray, np.nda
         h = np.concatenate([j, i])
         ok = donor_mask[d] & h_mask[h]
         d, h = d[ok], h[ok]
-        order = np.argsort(d, kind="stable")  # donors in ascending order; the later donor wins
+        order = np.argsort(
+            d, kind="stable"
+        )  # donors in ascending order; the later donor wins
         d, h = d[order], h[order]
         donor_h[h] = True
         assoc[h] = d
@@ -747,12 +889,16 @@ def hbond(
         if atoms.bonds is not None:
             dh_mask, assoc = _bonded_h(atoms, donor_mask)
         else:
-            dh_mask, assoc = _bonded_h_via_distance(atoms, donor_mask, None if box is None else box[0], same_residue)
+            dh_mask, assoc = _bonded_h_via_distance(
+                atoms, donor_mask, None if box is None else box[0], same_residue
+            )
         dh = np.flatnonzero(dh_mask)
         acc = np.flatnonzero(acceptor_mask)
         if len(dh) == 0 or len(acc) == 0:
             return np.zeros((0, 3), np.int64)
-        trip, _ = _hbond_core(coord, dh, assoc[dh], acc, box, cutoff_dist, cutoff_angle, nt)
+        trip, _ = _hbond_core(
+            coord, dh, assoc[dh], acc, box, cutoff_dist, cutoff_angle, nt
+        )
         return trip
 
     if selection1_type == "both":
@@ -803,7 +949,9 @@ def copy_generated_coordinates(
     coordinates, ``case`` per token, ``extra_mask`` per input atom and ``missing`` the list of
     ``(token_id, generated_atom_indices)`` for case-3 tokens (one entry per missing atom name).
     """
-    if set(np.unique(input_array.token_id).tolist()) != set(np.unique(generated.token_id).tolist()):
+    if set(np.unique(input_array.token_id).tolist()) != set(
+        np.unique(generated.token_id).tolist()
+    ):
         message = "Input and generated atom arrays must have the same tokens"
         raise AssertionError(message)
     gen_tok = np.ascontiguousarray(generated.token_id, np.int64)
@@ -855,7 +1003,13 @@ def molecule_labels(bonds: object, atom_count: int | None = None) -> np.ndarray:
     n = int(atom_count if atom_count is not None else bonds.get_atom_count())
     arr = np.ascontiguousarray(arr, np.int64)
     label = np.empty(n, np.int32)
-    code = _lib().fjg_components(n, _p(arr), arr.shape[1] if arr.ndim == 2 and arr.size else 2, len(arr), _p(label))
+    code = _lib().fjg_components(
+        n,
+        _p(arr),
+        arr.shape[1] if arr.ndim == 2 and arr.size else 2,
+        len(arr),
+        _p(label),
+    )
     if code < 0:
         message = "bond index out of range"
         raise IndexError(message)
@@ -864,7 +1018,11 @@ def molecule_labels(bonds: object, atom_count: int | None = None) -> np.ndarray:
 
 def get_molecule_indices(array: object) -> list[np.ndarray]:
     """Sorted atom indices of every molecule, molecules ordered by lowest atom index."""
-    bonds = array if hasattr(array, "as_array") and not hasattr(array, "coord") else getattr(array, "bonds", None)
+    bonds = (
+        array
+        if hasattr(array, "as_array") and not hasattr(array, "coord")
+        else getattr(array, "bonds", None)
+    )
     if bonds is None:
         message = "An associated BondList is required"
         raise ValueError(message)

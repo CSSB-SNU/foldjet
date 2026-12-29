@@ -33,9 +33,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from foldjet.config import get_config
-from foldjet.utils import seed as seeding
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.residues import ONE_TO_THREE, atom37_columns
+from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -67,9 +67,9 @@ def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
     (:mod:`foldjet.design.hallucination.handoff`) are made from, so they cannot differ. ``decimals``: round
     the coordinates as the file's text holds them (:func:`foldjet.design.fused.as_written`).
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
-    from foldjet.structure import build_atom_table  # noqa: PLC0415
+    from foldjet.structure import build_atom_table
 
     positions = np.asarray(payload["positions"])
     mask = np.asarray(payload["atom_mask"]) > 0.5
@@ -77,7 +77,10 @@ def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
     target_len = int(payload["target_len"])
     # ColabDesign's protocols fold other layouts (one chain, copies of a chain, ...):
     # the loop says where each chain starts, otherwise it is target then binder
-    lengths = [int(n) for n in payload.get("chain_lengths") or (target_len, len(aatype) - target_len)]
+    lengths = [
+        int(n)
+        for n in payload.get("chain_lengths") or (target_len, len(aatype) - target_len)
+    ]
     starts = np.cumsum([0, *lengths])
     names = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     residues = np.arange(len(aatype))
@@ -91,7 +94,7 @@ def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
     )
     coords = atoms["coord"]
     if decimals is not None:
-        from foldjet.design.fused import as_written  # noqa: PLC0415
+        from foldjet.design.fused import as_written
 
         coords = as_written(coords, decimals)
     return build_atom_table(
@@ -108,14 +111,14 @@ def _pdb_text(payload: dict[str, Any]) -> str:
 
     Neither it nor this module needs torch or the AF2 package.
     """
-    from foldjet.structure import pdb_bytes  # noqa: PLC0415
+    from foldjet.structure import pdb_bytes
 
     return pdb_bytes(atom_table(payload)).decode()
 
 
 def _serve(queue: Any, out: str, conn: Any) -> None:
     """The writer process: files for each design, then the summary and a verification."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     root = Path(out)
     root.mkdir(parents=True, exist_ok=True)
@@ -192,7 +195,11 @@ class DesignWriter:
     def close(self) -> dict[str, Any]:
         """Finish the files, wait for the writer, and return its verification."""
         self._queue.put(None)
-        report = self._report.recv() if self._process.is_alive() or self._report.poll(5) else {}
+        report = (
+            self._report.recv()
+            if self._process.is_alive() or self._report.poll(5)
+            else {}
+        )
         self._process.join()
         if self._process.exitcode:
             report.setdefault("bad", []).append(f"writer exit {self._process.exitcode}")
@@ -249,7 +256,7 @@ def run_lockstep(
     launch order is fixed (loop 0, loop 1, ... per step), so a run is reproducible for a
     given number of lanes.
     """
-    import torch  # noqa: PLC0415
+    import torch
 
     device = loops[0].params.device
     main = torch.cuda.current_stream(device)
@@ -354,7 +361,9 @@ def run_designs(
             if len(wave) == 1:
                 trajectories = [every[0][0].run(stages)]
             else:
-                trajectories = run_lockstep([every[s][0] for s in range(len(wave))], stages)
+                trajectories = run_lockstep(
+                    [every[s][0] for s in range(len(wave))], stages
+                )
         t_run = time.perf_counter()
         for slot, i in enumerate(wave):
             owner = every[slot][0]
@@ -379,7 +388,9 @@ def run_designs(
                     alphabet_complex=target_sequence,
                 )
             t_payload = time.perf_counter()
-            if sequence is not None:  # the hook keeps accepted designs only (handoff.sequence_handoff)
+            if (
+                sequence is not None
+            ):  # the hook keeps accepted designs only (handoff.sequence_handoff)
                 with phase("design.sequence"):
                     sequence(i, row)
             with phase("design.submit"):

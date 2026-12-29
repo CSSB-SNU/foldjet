@@ -1,4 +1,4 @@
-# ruff: noqa: E501, D401, D205, D102, D209, ARG002, FBT003, C901, TC003
+# ruff: noqa: D209
 """Caliby's network and the Potts model it writes, natively on the engine's MPNN modules.
 
 Caliby (R. Shuai et al., Generate Biomedicines' Chroma Potts layers with an atom-level MPNN in front; github.com/ProteinDesignLab/caliby,
@@ -117,7 +117,22 @@ class _Opaque:
         return self
 
 
-_PLAIN_BUILTINS = {"set", "frozenset", "dict", "list", "tuple", "int", "float", "str", "bytes", "object", "slice", "complex", "bool", "range"}
+_PLAIN_BUILTINS = {
+    "set",
+    "frozenset",
+    "dict",
+    "list",
+    "tuple",
+    "int",
+    "float",
+    "str",
+    "bytes",
+    "object",
+    "slice",
+    "complex",
+    "bool",
+    "range",
+}
 _TENSOR_GLOBALS = {
     ("collections", "OrderedDict"),
     ("torch._utils", "_rebuild_tensor_v2"),
@@ -138,9 +153,20 @@ class _TensorsOnly(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> object:
         if module == "builtins" and name in _PLAIN_BUILTINS:
             return super().find_class(module, name)
-        if (module, name) in _TENSOR_GLOBALS or (module == "torch" and name.endswith("Storage")):
+        if (module, name) in _TENSOR_GLOBALS or (
+            module == "torch" and name.endswith("Storage")
+        ):
             return super().find_class(module, name)
-        if module == "torch" and name in {"float32", "float64", "bfloat16", "float16", "int64", "int32", "bool", "uint8"}:
+        if module == "torch" and name in {
+            "float32",
+            "float64",
+            "bfloat16",
+            "float16",
+            "int64",
+            "int32",
+            "bool",
+            "uint8",
+        }:
             return super().find_class(module, name)
         return _Opaque
 
@@ -152,11 +178,15 @@ def _restricted_pickle() -> types.ModuleType:
             setattr(module, attribute, getattr(pickle, attribute))
     module.Unpickler = _TensorsOnly
     module.load = lambda file, **kwargs: _TensorsOnly(file, **kwargs).load()
-    module.loads = lambda data, **kwargs: _TensorsOnly(io.BytesIO(data), **kwargs).load()
+    module.loads = lambda data, **kwargs: _TensorsOnly(
+        io.BytesIO(data), **kwargs
+    ).load()
     return module
 
 
-_PREFIX = re.compile(r"^(?:model\.)?(?:_orig_mod\.)?(?:denoiser\.)?(?:atom_mpnn|mpnn)\.")
+_PREFIX = re.compile(
+    r"^(?:model\.)?(?:_orig_mod\.)?(?:denoiser\.)?(?:atom_mpnn|mpnn)\."
+)
 
 
 def read_state(checkpoint: str | Path) -> dict[str, torch.Tensor]:
@@ -165,14 +195,21 @@ def read_state(checkpoint: str | Path) -> dict[str, torch.Tensor]:
     ``checkpoint`` is a Lightning ``.ckpt`` (the released ``caliby.ckpt``; the optimiser state, the run's configuration and every other
     pickled object are skipped, see :class:`_TensorsOnly`) or a plain ``torch.save`` of the state dict.
     """
-    loaded = torch.load(checkpoint, map_location="cpu", weights_only=False, pickle_module=_restricted_pickle())
+    loaded = torch.load(
+        checkpoint,
+        map_location="cpu",
+        weights_only=False,
+        pickle_module=_restricted_pickle(),
+    )
     state = loaded.get("state_dict", loaded) if isinstance(loaded, dict) else loaded
     out = {}
     for key, value in state.items():
         if isinstance(value, torch.Tensor) and _PREFIX.match(key):
             out[_PREFIX.sub("", key)] = value
     if "decoder_S_potts.W_h.weight" not in out:
-        message = f"{checkpoint}: not a Caliby checkpoint (no Potts head in its state dict)"
+        message = (
+            f"{checkpoint}: not a Caliby checkpoint (no Potts head in its state dict)"
+        )
         raise ValueError(message)
     return out
 
@@ -217,30 +254,47 @@ class DecoderLayer(nn.Module):
 
     def __init__(self) -> None:
         super().__init__()
-        self.node_message = NodeMessageUpdate(nn.Linear(WIDTH + EDGE_WIDTH, WIDTH), WIDTH, WIDTH, 0.0)
+        self.node_message = NodeMessageUpdate(
+            nn.Linear(WIDTH + EDGE_WIDTH, WIDTH), WIDTH, WIDTH, 0.0
+        )
         self.node_transition = ResidualTransition(WIDTH, 0.0)
-        self.edge_message = EdgeMessageUpdate(nn.Linear(2 * WIDTH + EDGE_WIDTH, WIDTH), WIDTH, EDGE_WIDTH, 0.0)
+        self.edge_message = EdgeMessageUpdate(
+            nn.Linear(2 * WIDTH + EDGE_WIDTH, WIDTH), WIDTH, EDGE_WIDTH, 0.0
+        )
 
     def forward(
-        self, nodes: torch.Tensor, edges: torch.Tensor, residue_mask: torch.Tensor, neighbor_indices: torch.Tensor, every_edge: torch.Tensor
+        self,
+        nodes: torch.Tensor,
+        edges: torch.Tensor,
+        residue_mask: torch.Tensor,
+        neighbor_indices: torch.Tensor,
+        every_edge: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         k = edges.shape[-2]
-        pre = self.node_message.input_projection(torch.cat([nodes.unsqueeze(-2).expand(-1, -1, k, -1), edges], -1))
+        pre = self.node_message.input_projection(
+            torch.cat([nodes.unsqueeze(-2).expand(-1, -1, k, -1), edges], -1)
+        )
         nodes = self.node_message(nodes, pre, every_edge, _NEIGHBOR_SCALE)
         nodes = self.node_transition(nodes, residue_mask)
         neighbors = gather_nodes(nodes, neighbor_indices)
-        pre = self.edge_message.input_projection(torch.cat([nodes.unsqueeze(-2).expand(-1, -1, k, -1), edges, neighbors], -1))
+        pre = self.edge_message.input_projection(
+            torch.cat([nodes.unsqueeze(-2).expand(-1, -1, k, -1), edges, neighbors], -1)
+        )
         return nodes, self.edge_message(edges, pre)
 
 
 def gather_nodes(nodes: torch.Tensor, neighbor_indices: torch.Tensor) -> torch.Tensor:
     """``[B, L, C]`` at ``[B, L, K]`` -> ``[B, L, K, C]``."""
     batch, length, k = neighbor_indices.shape
-    flat = neighbor_indices.reshape(batch, length * k, 1).expand(-1, -1, nodes.shape[-1])
+    flat = neighbor_indices.reshape(batch, length * k, 1).expand(
+        -1, -1, nodes.shape[-1]
+    )
     return torch.gather(nodes, 1, flat).view(batch, length, k, -1)
 
 
-def transpose_edges(neighbor_indices: torch.Tensor, edge_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def transpose_edges(
+    neighbor_indices: torch.Tensor, edge_mask: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Flat index of the reversed edge ``j -> i`` at every edge ``i -> j``, and the mask of the edges whose reverse exists.
 
     Chroma's ``transpose_edge_idx``: ``ij_to_ji [B, L * K]`` indexes ``[B, L * K, ...]`` features, ``mask_ji [B, L, K]``.
@@ -252,7 +306,9 @@ def transpose_edges(neighbor_indices: torch.Tensor, edge_mask: torch.Tensor) -> 
     match = (of_neighbors == own).to(edge_mask.dtype)
     back, back_index = torch.max(match, -1)
     ij_to_ji = (neighbor_indices * k + back_index).reshape(batch, -1)
-    mask_ji = torch.gather(edge_mask.reshape(batch, -1), -1, ij_to_ji).reshape(batch, length, k)
+    mask_ji = torch.gather(edge_mask.reshape(batch, -1), -1, ij_to_ji).reshape(
+        batch, length, k
+    )
     return ij_to_ji, edge_mask * back * mask_ji
 
 
@@ -272,12 +328,23 @@ class PottsHead(nn.Module):
         self.W_J_right = nn.Linear(EDGE_WIDTH, N_TOKENS * N_TOKENS)
 
     def forward(
-        self, nodes: torch.Tensor, edges: torch.Tensor, neighbor_indices: torch.Tensor, node_mask: torch.Tensor, edge_mask: torch.Tensor
+        self,
+        nodes: torch.Tensor,
+        edges: torch.Tensor,
+        neighbor_indices: torch.Tensor,
+        node_mask: torch.Tensor,
+        edge_mask: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         batch, length, k = neighbor_indices.shape
-        not_self = (neighbor_indices != torch.arange(length, device=nodes.device).view(1, -1, 1)).to(nodes.dtype)
-        neighbor_present = gather_nodes(node_mask.unsqueeze(-1), neighbor_indices).squeeze(-1)
-        coupling_mask = edge_mask * not_self * node_mask.unsqueeze(-1) * neighbor_present
+        not_self = (
+            neighbor_indices != torch.arange(length, device=nodes.device).view(1, -1, 1)
+        ).to(nodes.dtype)
+        neighbor_present = gather_nodes(
+            node_mask.unsqueeze(-1), neighbor_indices
+        ).squeeze(-1)
+        coupling_mask = (
+            edge_mask * not_self * node_mask.unsqueeze(-1) * neighbor_present
+        )
         scale = torch.exp(self.log_scale)
         field = scale * node_mask.unsqueeze(-1) * self.W_h(nodes)
         coupling_scale = (scale * coupling_mask).unsqueeze(-1)
@@ -286,14 +353,21 @@ class PottsHead(nn.Module):
         right = (coupling_scale * self.W_J_right(edges)).view(shape)
         coupling = torch.matmul(left, right)
         field = field - field.mean(-1, keepdim=True)
-        coupling = coupling - coupling.mean(-1, keepdim=True) - coupling.mean(-2, keepdim=True) + coupling.mean((-1, -2), keepdim=True)
+        coupling = (
+            coupling
+            - coupling.mean(-1, keepdim=True)
+            - coupling.mean(-2, keepdim=True)
+            + coupling.mean((-1, -2), keepdim=True)
+        )
         keep = _potts_keep(nodes.device)
         field = field.index_select(-1, keep)
         coupling = coupling.index_select(-2, keep).index_select(-1, keep)
         # symmetrise: J_ij(a, b) <- (J_ij(a, b) + J_ji(b, a)) / 2 where the reverse edge exists
         ij_to_ji, mask_ji = transpose_edges(neighbor_indices, edge_mask)
         flat = coupling.reshape(batch, length * k, N_STATES * N_STATES)
-        reverse = torch.gather(flat, 1, ij_to_ji.unsqueeze(-1).expand(-1, -1, flat.shape[-1])).reshape(batch, length, k, N_STATES, N_STATES)
+        reverse = torch.gather(
+            flat, 1, ij_to_ji.unsqueeze(-1).expand(-1, -1, flat.shape[-1])
+        ).reshape(batch, length, k, N_STATES, N_STATES)
         reverse = mask_ji[..., None, None] * reverse.transpose(-2, -1)
         symmetric = 0.5 * mask_ji[..., None, None] * (coupling + reverse)
         return field, symmetric.transpose(-2, -1).contiguous()
@@ -317,20 +391,33 @@ class PottsParameters:
 class CalibyNetwork(nn.Module):
     """The released Caliby network (``CalibyMPNN``, ``model_version`` 0, 3.9 M parameters), backbone-only inputs, evaluation only."""
 
-    def __init__(self, *, k_neighbors: int = K_NEIGHBORS, backend: str = "pytorch") -> None:
+    def __init__(
+        self, *, k_neighbors: int = K_NEIGHBORS, backend: str = "pytorch"
+    ) -> None:
         super().__init__()
         self.k_neighbors = k_neighbors
         self.position = nn.Linear(2 * _POSITION_BINS + 2, 16)
         # [position 16 | the 16 distinct backbone-atom pairs x 16 RBF bins]; the released matrix has 8481 columns (see the module docstring)
-        self.edge_embedding = nn.Linear(16 + _BACKBONE * _BACKBONE * RBF_BINS, WIDTH, bias=False)
+        self.edge_embedding = nn.Linear(
+            16 + _BACKBONE * _BACKBONE * RBF_BINS, WIDTH, bias=False
+        )
         self.norm_edges = nn.LayerNorm(WIDTH)
         self.W_e = nn.Linear(WIDTH, WIDTH, bias=False)
         self.W_s = nn.Linear(N_TOKENS, WIDTH, bias=False)
-        config = ProteinMPNNConfig(k_neighbors=k_neighbors, neighbor_scale=_NEIGHBOR_SCALE, dropout=0.0, coordinate_noise=0.0)
+        config = ProteinMPNNConfig(
+            k_neighbors=k_neighbors,
+            neighbor_scale=_NEIGHBOR_SCALE,
+            dropout=0.0,
+            coordinate_noise=0.0,
+        )
         self.encoder = MPNNEncoder(config)
-        self.decoder_layers = nn.ModuleList([DecoderLayer() for _ in range(config.decoder_depth)])
+        self.decoder_layers = nn.ModuleList(
+            [DecoderLayer() for _ in range(config.decoder_depth)]
+        )
         self.decoder_S_potts = PottsHead()
-        self.register_buffer("rbf_centers", torch.linspace(2.0, 22.0, RBF_BINS), persistent=False)
+        self.register_buffer(
+            "rbf_centers", torch.linspace(2.0, 22.0, RBF_BINS), persistent=False
+        )
         self.set_backend(backend)
         self.eval().requires_grad_(False)
 
@@ -342,7 +429,9 @@ class CalibyNetwork(nn.Module):
         self.backend = backend
         for module in self.encoder.modules():
             if module is not self.encoder and isinstance(module, BackendModule):
-                module.set_backend(backend if module.has_backend(backend) else "pytorch")
+                module.set_backend(
+                    backend if module.has_backend(backend) else "pytorch"
+                )
         return self
 
     # -- weights ---------------------------------------------------------------------------------------------------------------------
@@ -368,7 +457,11 @@ class CalibyNetwork(nn.Module):
                 if leaf not in LAYER_LEAVES:
                     message = f"unmapped released tensor {source}"
                     raise KeyError(message)
-                name = f"encoder.layers.{index}.{LAYER_LEAVES[leaf]}" if kind == "encoder_layers" else f"decoder_layers.{index}.{LAYER_LEAVES[leaf]}"
+                name = (
+                    f"encoder.layers.{index}.{LAYER_LEAVES[leaf]}"
+                    if kind == "encoder_layers"
+                    else f"decoder_layers.{index}.{LAYER_LEAVES[leaf]}"
+                )
                 put(name, value)
             elif source.startswith("decoder_S_potts."):
                 put(source, value)
@@ -385,13 +478,17 @@ class CalibyNetwork(nn.Module):
             # W_out (the per-residue logits of the unused head) is not part of Potts sampling
         missing = set(own) - taken
         if missing:
-            message = f"parameters the released model did not provide: {sorted(missing)}"
+            message = (
+                f"parameters the released model did not provide: {sorted(missing)}"
+            )
             raise KeyError(message)
         return self
 
     # -- forward ---------------------------------------------------------------------------------------------------------------------
 
-    def neighbor_graph(self, backbone: torch.Tensor, residue_mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def neighbor_graph(
+        self, backbone: torch.Tensor, residue_mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """The ``K`` nearest residues by C-alpha distance (self included, nearest first) and their distances.
 
         A residue that is masked is placed at the row's largest distance, as the original does (it never outranks a real neighbour while the
@@ -399,32 +496,50 @@ class CalibyNetwork(nn.Module):
         """
         ca = backbone[:, :, 1]
         pair = residue_mask.unsqueeze(1) * residue_mask.unsqueeze(2)
-        distance = pair * torch.sqrt(((ca.unsqueeze(1) - ca.unsqueeze(2)) ** 2).sum(-1) + _EPS)
+        distance = pair * torch.sqrt(
+            ((ca.unsqueeze(1) - ca.unsqueeze(2)) ** 2).sum(-1) + _EPS
+        )
         adjusted = distance + (1.0 - pair) * distance.amax(-1, keepdim=True)
-        nearest, indices = torch.topk(adjusted, min(self.k_neighbors, ca.shape[1]), dim=-1, largest=False, sorted=True)
+        nearest, indices = torch.topk(
+            adjusted,
+            min(self.k_neighbors, ca.shape[1]),
+            dim=-1,
+            largest=False,
+            sorted=True,
+        )
         return nearest, indices
 
     def edge_features(
-        self, backbone: torch.Tensor, neighbor_indices: torch.Tensor, residue_index: torch.Tensor, chain_index: torch.Tensor
+        self,
+        backbone: torch.Tensor,
+        neighbor_indices: torch.Tensor,
+        residue_index: torch.Tensor,
+        chain_index: torch.Tensor,
     ) -> torch.Tensor:
         """The input of the edge embedding: the position code and the RBFs of the 16 backbone-atom distances of each edge, ``[B, L, K, 272]``."""
         batch, length, k = neighbor_indices.shape
         neighbor_atoms = torch.gather(
-            backbone.reshape(batch, length, -1), 1, neighbor_indices.reshape(batch, -1, 1).expand(-1, -1, 12)
+            backbone.reshape(batch, length, -1),
+            1,
+            neighbor_indices.reshape(batch, -1, 1).expand(-1, -1, 12),
         ).reshape(batch, length, k, _BACKBONE, 3)
         own = backbone.unsqueeze(2).unsqueeze(4)  # [B, L, 1, 4, 1, 3]
         other = neighbor_atoms.unsqueeze(3)  # [B, L, K, 1, 4, 3]
         distance = torch.sqrt(((own - other) ** 2).sum(-1) + _EPS)  # [B, L, K, 4, 4]
         centers = self.rbf_centers.to(distance.dtype)
         sigma = 20.0 / RBF_BINS
-        rbf = torch.exp(-(((distance.unsqueeze(-1) - centers) / sigma) ** 2)).reshape(batch, length, k, -1)
+        rbf = torch.exp(-(((distance.unsqueeze(-1) - centers) / sigma) ** 2)).reshape(
+            batch, length, k, -1
+        )
         # the relative position of the residues: chains are a whole span apart, so a cross-chain pair clips to the same bin
         span = residue_index.amax(dim=1, keepdim=True) + 101
         shifted = residue_index + chain_index * span
         offset = gather_nodes(shifted.unsqueeze(-1), neighbor_indices).squeeze(-1)
         offset = shifted.unsqueeze(-1) - offset
         bins = torch.clamp(offset + _POSITION_BINS, 0, 2 * _POSITION_BINS)
-        table = (self.position.weight[:, : 2 * _POSITION_BINS + 1].t() + self.position.bias).to(distance.dtype)
+        table = (
+            self.position.weight[:, : 2 * _POSITION_BINS + 1].t() + self.position.bias
+        ).to(distance.dtype)
         return torch.cat([table[bins], rbf], -1)
 
     def potts_parameters(
@@ -445,25 +560,51 @@ class CalibyNetwork(nn.Module):
         dtype = self.W_e.weight.dtype
         backbone, residue_mask = backbone.to(dtype), residue_mask.to(dtype)
         _, neighbor_indices = self.neighbor_graph(backbone, residue_mask)
-        features = self.edge_features(backbone, neighbor_indices, residue_index, chain_index)
+        features = self.edge_features(
+            backbone, neighbor_indices, residue_index, chain_index
+        )
         edges = self.W_e(self.norm_edges(self.edge_embedding(features)))
-        tokens = torch.where(conditioned.bool(), sequence, torch.full_like(sequence, GAP))
-        embedded = self.W_s.weight.t()[tokens]  # [B, L, 128]: the one-hot product, a lookup
-        edge_mask = residue_mask.unsqueeze(-1) * gather_nodes(residue_mask.unsqueeze(-1), neighbor_indices).squeeze(-1)
+        tokens = torch.where(
+            conditioned.bool(), sequence, torch.full_like(sequence, GAP)
+        )
+        embedded = self.W_s.weight.t()[
+            tokens
+        ]  # [B, L, 128]: the one-hot product, a lookup
+        edge_mask = residue_mask.unsqueeze(-1) * gather_nodes(
+            residue_mask.unsqueeze(-1), neighbor_indices
+        ).squeeze(-1)
 
         nodes = embedded
         low = self.backend != "pytorch"
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=low and nodes.is_cuda):
+        with torch.autocast(
+            "cuda", dtype=torch.bfloat16, enabled=low and nodes.is_cuda
+        ):
             enc_nodes, enc_edges = self.encoder(
-                nodes, edges.to(torch.bfloat16) if low else edges, neighbor_indices, residue_mask, edge_mask,
-                training_messages=False, checkpoint_layers=False,
+                nodes,
+                edges.to(torch.bfloat16) if low else edges,
+                neighbor_indices,
+                residue_mask,
+                edge_mask,
+                training_messages=False,
+                checkpoint_layers=False,
             )
         enc_nodes, enc_edges = enc_nodes.to(dtype), enc_edges.to(dtype)
-        wide = torch.cat([enc_edges, gather_nodes(embedded, neighbor_indices), gather_nodes(enc_nodes, neighbor_indices)], -1)
+        wide = torch.cat(
+            [
+                enc_edges,
+                gather_nodes(embedded, neighbor_indices),
+                gather_nodes(enc_nodes, neighbor_indices),
+            ],
+            -1,
+        )
         every_edge = torch.ones_like(edge_mask)
         for layer in self.decoder_layers:
-            enc_nodes, wide = layer(enc_nodes, wide, residue_mask, neighbor_indices, every_edge)
-        field, coupling_t = self.decoder_S_potts(enc_nodes, wide, neighbor_indices, residue_mask, edge_mask)
+            enc_nodes, wide = layer(
+                enc_nodes, wide, residue_mask, neighbor_indices, every_edge
+            )
+        field, coupling_t = self.decoder_S_potts(
+            enc_nodes, wide, neighbor_indices, residue_mask, edge_mask
+        )
         return PottsParameters(
             field=field * residue_mask.unsqueeze(-1),
             coupling_t=coupling_t * edge_mask[..., None, None],
@@ -481,14 +622,24 @@ def fold_edge_embedding(weight: torch.Tensor) -> torch.Tensor:
     token-bond feature, zero for a protein) is dropped.
     """
     width = weight.shape[0]
-    pairs = weight[:, 16 : 16 + N_SLOTS * N_SLOTS * RBF_BINS].reshape(width, N_SLOTS, N_SLOTS, RBF_BINS)
-    slot = torch.tensor([0, 1, 2, 3] + [1] * (N_SLOTS - _BACKBONE), device=weight.device)
-    rows = weight.new_zeros(width, _BACKBONE, N_SLOTS, RBF_BINS).index_add_(1, slot, pairs)
-    folded = weight.new_zeros(width, _BACKBONE, _BACKBONE, RBF_BINS).index_add_(2, slot, rows)
+    pairs = weight[:, 16 : 16 + N_SLOTS * N_SLOTS * RBF_BINS].reshape(
+        width, N_SLOTS, N_SLOTS, RBF_BINS
+    )
+    slot = torch.tensor(
+        [0, 1, 2, 3] + [1] * (N_SLOTS - _BACKBONE), device=weight.device
+    )
+    rows = weight.new_zeros(width, _BACKBONE, N_SLOTS, RBF_BINS).index_add_(
+        1, slot, pairs
+    )
+    folded = weight.new_zeros(width, _BACKBONE, _BACKBONE, RBF_BINS).index_add_(
+        2, slot, rows
+    )
     return torch.cat([weight[:, :16], folded.reshape(width, -1)], -1)
 
 
-def random_released_state(seed: int = 0, *, dtype: torch.dtype = torch.float32) -> dict[str, torch.Tensor]:
+def random_released_state(
+    seed: int = 0, *, dtype: torch.dtype = torch.float32
+) -> dict[str, torch.Tensor]:
     """A state dict with the released tensors' names and shapes and random values: what the tests and a weights-free run use.
 
     The couplings are given a scale at which the Potts model is neither flat nor a hard constraint. Not a trained model.
@@ -496,32 +647,51 @@ def random_released_state(seed: int = 0, *, dtype: torch.dtype = torch.float32) 
     generator = seeds.sample_generator(seed, 0)
 
     def normal(*shape: int, scale: float) -> torch.Tensor:
-        return (torch.randn(*shape, generator=generator, dtype=torch.float64) * scale).to(dtype)
+        return (
+            torch.randn(*shape, generator=generator, dtype=torch.float64) * scale
+        ).to(dtype)
 
-    def layer(num_in: int, edge_out: int | None, *, edge_in: int | None = None) -> dict[str, torch.Tensor]:
+    def layer(
+        num_in: int, edge_out: int | None, *, edge_in: int | None = None
+    ) -> dict[str, torch.Tensor]:
         out = {
-            "norm1.weight": 1 + normal(WIDTH, scale=0.1), "norm1.bias": normal(WIDTH, scale=0.1),
-            "norm2.weight": 1 + normal(WIDTH, scale=0.1), "norm2.bias": normal(WIDTH, scale=0.1),
-            "W1.weight": normal(WIDTH, WIDTH + num_in, scale=0.05), "W1.bias": normal(WIDTH, scale=0.05),
-            "W2.weight": normal(WIDTH, WIDTH, scale=0.08), "W2.bias": normal(WIDTH, scale=0.05),
-            "W3.weight": normal(WIDTH, WIDTH, scale=0.08), "W3.bias": normal(WIDTH, scale=0.05),
-            "dense.W_in.weight": normal(4 * WIDTH, WIDTH, scale=0.08), "dense.W_in.bias": normal(4 * WIDTH, scale=0.05),
-            "dense.W_out.weight": normal(WIDTH, 4 * WIDTH, scale=0.04), "dense.W_out.bias": normal(WIDTH, scale=0.05),
+            "norm1.weight": 1 + normal(WIDTH, scale=0.1),
+            "norm1.bias": normal(WIDTH, scale=0.1),
+            "norm2.weight": 1 + normal(WIDTH, scale=0.1),
+            "norm2.bias": normal(WIDTH, scale=0.1),
+            "W1.weight": normal(WIDTH, WIDTH + num_in, scale=0.05),
+            "W1.bias": normal(WIDTH, scale=0.05),
+            "W2.weight": normal(WIDTH, WIDTH, scale=0.08),
+            "W2.bias": normal(WIDTH, scale=0.05),
+            "W3.weight": normal(WIDTH, WIDTH, scale=0.08),
+            "W3.bias": normal(WIDTH, scale=0.05),
+            "dense.W_in.weight": normal(4 * WIDTH, WIDTH, scale=0.08),
+            "dense.W_in.bias": normal(4 * WIDTH, scale=0.05),
+            "dense.W_out.weight": normal(WIDTH, 4 * WIDTH, scale=0.04),
+            "dense.W_out.bias": normal(WIDTH, scale=0.05),
         }
         if edge_out is not None:
             edge_in = edge_in or WIDTH + num_in
             out |= {
-                "W11.weight": normal(WIDTH, edge_in, scale=0.05), "W11.bias": normal(WIDTH, scale=0.05),
-                "W12.weight": normal(WIDTH, WIDTH, scale=0.08), "W12.bias": normal(WIDTH, scale=0.05),
-                "W13.weight": normal(edge_out, WIDTH, scale=0.08), "W13.bias": normal(edge_out, scale=0.05),
-                "norm3.weight": 1 + normal(edge_out, scale=0.1), "norm3.bias": normal(edge_out, scale=0.1),
+                "W11.weight": normal(WIDTH, edge_in, scale=0.05),
+                "W11.bias": normal(WIDTH, scale=0.05),
+                "W12.weight": normal(WIDTH, WIDTH, scale=0.08),
+                "W12.bias": normal(WIDTH, scale=0.05),
+                "W13.weight": normal(edge_out, WIDTH, scale=0.08),
+                "W13.bias": normal(edge_out, scale=0.05),
+                "norm3.weight": 1 + normal(edge_out, scale=0.1),
+                "norm3.bias": normal(edge_out, scale=0.1),
             }
         return out
 
     state = {
-        "token_features.embeddings.linear.weight": normal(16, 2 * _POSITION_BINS + 2, scale=0.3),
+        "token_features.embeddings.linear.weight": normal(
+            16, 2 * _POSITION_BINS + 2, scale=0.3
+        ),
         "token_features.embeddings.linear.bias": normal(16, scale=0.1),
-        "token_features.edge_embedding.weight": normal(WIDTH, 16 + N_SLOTS * N_SLOTS * RBF_BINS + 1, scale=0.02),
+        "token_features.edge_embedding.weight": normal(
+            WIDTH, 16 + N_SLOTS * N_SLOTS * RBF_BINS + 1, scale=0.02
+        ),
         "token_features.norm_edges.weight": 1 + normal(WIDTH, scale=0.1),
         "token_features.norm_edges.bias": normal(WIDTH, scale=0.1),
         "W_e.weight": normal(WIDTH, WIDTH, scale=0.1),
@@ -529,9 +699,13 @@ def random_released_state(seed: int = 0, *, dtype: torch.dtype = torch.float32) 
         "decoder_S_potts.log_scale": torch.full((1,), math.log(0.1), dtype=dtype),
         "decoder_S_potts.W_h.weight": normal(N_TOKENS, WIDTH, scale=0.1),
         "decoder_S_potts.W_h.bias": normal(N_TOKENS, scale=0.1),
-        "decoder_S_potts.W_J_left.weight": normal(N_TOKENS * N_TOKENS, EDGE_WIDTH, scale=0.05),
+        "decoder_S_potts.W_J_left.weight": normal(
+            N_TOKENS * N_TOKENS, EDGE_WIDTH, scale=0.05
+        ),
         "decoder_S_potts.W_J_left.bias": normal(N_TOKENS * N_TOKENS, scale=0.1),
-        "decoder_S_potts.W_J_right.weight": normal(N_TOKENS * N_TOKENS, EDGE_WIDTH, scale=0.05),
+        "decoder_S_potts.W_J_right.weight": normal(
+            N_TOKENS * N_TOKENS, EDGE_WIDTH, scale=0.05
+        ),
         "decoder_S_potts.W_J_right.bias": normal(N_TOKENS * N_TOKENS, scale=0.1),
         "W_out.weight": normal(N_TOKENS, WIDTH, scale=0.1),
         "W_out.bias": normal(N_TOKENS, scale=0.1),
@@ -539,6 +713,8 @@ def random_released_state(seed: int = 0, *, dtype: torch.dtype = torch.float32) 
     for index in range(3):
         for leaf, value in layer(2 * WIDTH, WIDTH).items():
             state[f"encoder_layers.{index}.{leaf}"] = value
-        for leaf, value in layer(EDGE_WIDTH, EDGE_WIDTH, edge_in=2 * WIDTH + EDGE_WIDTH).items():
+        for leaf, value in layer(
+            EDGE_WIDTH, EDGE_WIDTH, edge_in=2 * WIDTH + EDGE_WIDTH
+        ).items():
             state[f"decoder_layers.{index}.{leaf}"] = value
     return state

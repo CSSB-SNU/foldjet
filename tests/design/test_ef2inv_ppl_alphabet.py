@@ -18,13 +18,19 @@ VOCAB, MASK = 64, 32
 
 def _term():
     embed = torch.nn.Embedding(VOCAB, 8)
-    model = SimpleNamespace(config=SimpleNamespace(vocab_size=VOCAB, mask_token_id=MASK), esmc=SimpleNamespace(embed=embed), lm_head=None)
+    model = SimpleNamespace(
+        config=SimpleNamespace(vocab_size=VOCAB, mask_token_id=MASK),
+        esmc=SimpleNamespace(embed=embed),
+        lm_head=None,
+    )
     return ef2inv.pseudo_perplexity_gradient(model, passes=4, mask_fraction=0.25)
 
 
 def test_the_matrix_is_a_permutation_onto_esmc_ids_4_to_24():
     matrix = ef2inv.design_to_lm_matrix(torch.device("cpu"))
-    assert torch.equal(matrix.sum(0), torch.ones(20)) and torch.equal(matrix.sum(1), torch.ones(20))
+    assert torch.equal(matrix.sum(0), torch.ones(20)) and torch.equal(
+        matrix.sum(1), torch.ones(20)
+    )
     for column, letter in enumerate(AA_ALPHABET):
         assert int(matrix[column].argmax()) + 4 == ESMC_VOCAB.index(letter)
 
@@ -34,8 +40,8 @@ def test_a_known_sequence_reaches_esmc_as_the_tokenizer_path_writes_it():
     columns = torch.tensor([AA_ALPHABET.index(c) for c in SEQUENCE])
     params = torch.nn.functional.one_hot(columns, 20).float() * 30.0
     params.requires_grad_()
-    loop = SimpleNamespace(sequence=lambda p, v: {"soft": torch.softmax(p, -1)})  # noqa: ARG005
-    design, copies, rows, cols = term.inputs(loop, params, None)
+    loop = SimpleNamespace(sequence=lambda p, v: {"soft": torch.softmax(p, -1)})
+    design, copies, _rows, cols = term.inputs(loop, params, None)
     tokenizer_ids = torch.tensor([ESMC_VOCAB.index(c) for c in SEQUENCE])
     # the scored target is the sequence in ESM-C's columns
     assert torch.equal(design[0].argmax(-1) + 4, tokenizer_ids)

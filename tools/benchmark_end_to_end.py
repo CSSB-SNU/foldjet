@@ -48,7 +48,7 @@ LEGACY_MODES = {
 }
 
 
-def main() -> int:  # noqa: PLR0912 - complete benchmark scenario matrix
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--model",
@@ -185,7 +185,7 @@ def main() -> int:  # noqa: PLR0912 - complete benchmark scenario matrix
                 if previous is not None and previous["status"] != 0:
                     stopped.add(mode)
                 if mode in stopped:
-                    print("SKIP beyond first failure", label, flush=True)  # noqa: T201 - CLI output contract
+                    print("SKIP beyond first failure", label, flush=True)
                     continue
             output = args.root / "e2e" / label
             output.mkdir(parents=True, exist_ok=True)
@@ -209,7 +209,7 @@ def main() -> int:  # noqa: PLR0912 - complete benchmark scenario matrix
                 if previous["config"] != config or previous.get("input_spec") != spec:
                     msg = f"Resume inputs/config changed for {label}; use another root"
                     raise ValueError(msg)
-                print("SKIP completed", label, flush=True)  # noqa: T201 - CLI output contract
+                print("SKIP completed", label, flush=True)
                 continue
             config_path = output / "benchmark-config.yaml"
             config_path.write_text(yaml.safe_dump(config))
@@ -228,7 +228,7 @@ def main() -> int:  # noqa: PLR0912 - complete benchmark scenario matrix
                 "--out",
                 str(output),
             ]
-            print("START", label, flush=True)  # noqa: T201 - CLI output contract
+            print("START", label, flush=True)
             start = time.perf_counter()
             error = None
             if previous is not None:
@@ -339,7 +339,7 @@ def main() -> int:  # noqa: PLR0912 - complete benchmark scenario matrix
             (args.root / f"e2e-{args.model}.json").write_text(
                 json.dumps(rows, indent=2) + "\n"
             )
-            print("FINISH", label, row["status"], round(elapsed, 3), flush=True)  # noqa: T201 - CLI output contract
+            print("FINISH", label, row["status"], round(elapsed, 3), flush=True)
             if row["status"]:
                 stopped.add(mode)
     return int(any(row["status"] for row in rows))

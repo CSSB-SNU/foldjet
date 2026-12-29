@@ -137,7 +137,7 @@ class DecoupledXPredScheduler(DiffusionScheduler):
           - sigma_rotation / sigma_translation stay near zero
           - sigma_y decreases to sigma_y_min for high-resolution refinement
         """
-        eps_mask = sigma <= 1e-8  # noqa: PLR2004 - zero-noise threshold
+        eps_mask = sigma <= 1e-8
         sigma_y_max, sigma_y_min, sigma_y_phase_1_end, sigma_y_phase_2_end = (
             self._sigma_y_phase_boundaries()
         )
@@ -206,7 +206,7 @@ class DecoupledXPredScheduler(DiffusionScheduler):
     def sample_noise(
         self,
         batch_size: int,
-        uniform: bool = False,  # noqa: FBT001, FBT002 - public signature
+        uniform: bool = False,
     ) -> tuple[
         Float[torch.Tensor, ...],
         Float[torch.Tensor, ...],

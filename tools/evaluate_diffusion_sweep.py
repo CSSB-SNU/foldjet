@@ -53,7 +53,7 @@ def ca_tm(sample: dict, target: dict) -> float | None:
 def all_atom_rmsd(sample: dict, target: dict) -> float | None:
     """Kabsch RMSD over every matched heavy atom, not only CA."""
     keys = sorted(sample.keys() & target.keys())
-    if len(keys) < 3:  # noqa: PLR2004 - a rigid fit needs three points
+    if len(keys) < 3:
         return None
     x = np.array([sample[k][0] for k in keys])
     y = np.array([target[k][0] for k in keys])
@@ -255,7 +255,7 @@ def main() -> int:
             )
         lines.append("")
     (args.root / "sweep_results.md").write_text("\n".join(lines))
-    print(args.root / "sweep_results.md")  # noqa: T201 - CLI output contract
+    print(args.root / "sweep_results.md")
     return 0
 
 

@@ -34,7 +34,7 @@ _BOND_TYPES = {
 
 def ccd_components_path() -> str:
     """Locate ``components.cif`` via FoldJetConfig or default cache paths."""
-    from foldjet import paths  # noqa: PLC0415
+    from foldjet import paths
 
     candidates = [
         str(get_config().paths.ccd_cif) if get_config().paths.ccd_cif else "",
@@ -44,13 +44,17 @@ def ccd_components_path() -> str:
     for c in candidates:
         if c and Path(c).exists():
             return c
-    message = "no CCD components.cif found (tried: " + ", ".join(c for c in candidates if c) + ")"
+    message = (
+        "no CCD components.cif found (tried: "
+        + ", ".join(c for c in candidates if c)
+        + ")"
+    )
     raise FileNotFoundError(message)
 
 
 @functools.lru_cache(maxsize=1)
-def _ccd():  # noqa: ANN202
-    from foldjet.structure.ccd import CcdIndex  # noqa: PLC0415
+def _ccd():
+    from foldjet.structure.ccd import CcdIndex
 
     return CcdIndex(ccd_components_path())
 
@@ -82,7 +86,10 @@ def bonds_in_residue(res_name: str) -> dict[tuple[str, str], BondType]:
     a2 = block.strings("chem_comp_bond", "atom_id_2").tolist()
     order = block.strings("chem_comp_bond", "value_order").tolist()
     arom = block.strings("chem_comp_bond", "pdbx_aromatic_flag").tolist()
-    return {(x, y): _BOND_TYPES[(o, f)] for x, y, o, f in zip(a1, a2, order, arom, strict=True)}
+    return {
+        (x, y): _BOND_TYPES[(o, f)]
+        for x, y, o, f in zip(a1, a2, order, arom, strict=True)
+    }
 
 
 @functools.lru_cache(maxsize=4096)
@@ -122,7 +129,9 @@ def _calculate_protor_radii(res_name: str) -> dict[str, float | None]:
             if elements[other] in ("H", "D"):
                 group[2] += 1  # type: ignore[index]
             groups[main] = group
-    return {atom: bg_tables.PROTOR_RADII.get(tuple(group)) for atom, group in groups.items()}  # type: ignore[arg-type]
+    return {
+        atom: bg_tables.PROTOR_RADII.get(tuple(group)) for atom, group in groups.items()
+    }  # type: ignore[arg-type]
 
 
 def vdw_radius_protor(res_name: str, atom_name: str) -> float | None:

@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-class GroupedUnsupported(RuntimeError):  # noqa: N818 - public name callers catch
+class GroupedUnsupported(RuntimeError):
     """The grouped denoiser cannot serve this model / shape.
 
     Sample the folds separately.
@@ -42,8 +42,8 @@ class GroupedSampler:
     """Sample NT retained trunks in ONE sampler run (see the module docstring)."""
 
     def __init__(self, net: Any, *, atoms_grouped: bool = True) -> None:
-        import foldjet.modules.dense.atom_cross_attention as aca  # noqa: PLC0415 - dense modules load with the model
-        import foldjet.modules.dense.diffusion_head as dh  # noqa: PLC0415 - dense modules load with the model
+        import foldjet.modules.dense.atom_cross_attention as aca
+        import foldjet.modules.dense.diffusion_head as dh
 
         self.net, self.aca, self.dh, self.atoms_grouped = net, aca, dh, atoms_grouped
         head = getattr(net, "diffusion_head", None)
@@ -84,10 +84,10 @@ class GroupedSampler:
 
     # ---- per-fold conditioning, made once per fold -----------------------------------
     def _conditioned(self, tr: Any) -> dict[str, Any]:
-        sb, pc, lite, epoch, km, atom = self.head._conditioned(  # noqa: SLF001 - the grouped sampler drives the head's own steps
+        sb, pc, lite, epoch, km, atom = self.head._conditioned(
             tr.diffusion.batch,
             tr.diffusion.embeddings,
-            True,  # noqa: FBT003 - the head's positional flag, called as the head calls it
+            True,
         )
         return {
             "batch": tr.diffusion.batch,
@@ -105,9 +105,9 @@ class GroupedSampler:
         per_pass = max(1, dh.MAX_TABLE_ROWS // max(1, base.numel() // base.shape[-1]))
         rows = []
         for lv in levels.split(per_pass):
-            term = head._noise_term(lv)  # noqa: SLF001 - the grouped sampler drives the head's own steps
+            term = head._noise_term(lv)
             term = term.reshape(term.shape[0], *(1,) * (base.ndim - 1), term.shape[-1])
-            rows.append(head._finish_single_conditioning(base[None] + term))  # noqa: SLF001 - the grouped sampler drives the head's own steps
+            rows.append(head._finish_single_conditioning(base[None] + term))
         return rows[0] if len(rows) == 1 else torch.cat(rows)
 
     def _prep(self, cs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -152,7 +152,7 @@ class GroupedSampler:
         )
         queries_act = self.enc_mod.atom_positions_to_features(queries_act)
         if self.enc_mod.spec.atom_chiral_features:
-            queries_act = queries_act + self.enc_mod._chiral_features(  # noqa: SLF001 - copy of the encoder's own step
+            queries_act = queries_act + self.enc_mod._chiral_features(
                 c["batch"], token_atoms_act
             )
         queries_act *= st.queries_mask[..., None]
@@ -167,7 +167,7 @@ class GroupedSampler:
         queries_act *= st.queries_mask[..., None]
         skip = queries_act.clone()
         queries_act = self.enc_mod.project_atom_features_for_aggr(queries_act)
-        token_act = aca._pool_engine(  # noqa: SLF001 - copy of the encoder's own step
+        token_act = aca._pool_engine(
             queries_act,
             batch_b.atom_cross_att.queries_to_token_atoms,
             batch_b.predicted_structure_info.atom_mask,
@@ -249,7 +249,7 @@ class GroupedSampler:
         noise_level: torch.Tensor,
         batch: Any = None,
         embeddings: Any = None,
-        use_conditioning: bool = True,  # noqa: ARG002, FBT001, FBT002 - mirrors the head's forward it replaces
+        use_conditioning: bool = True,
         single_cond: torch.Tensor | None = None,
     ) -> torch.Tensor:
         dh, head, nt = self.dh, self.head, self.nt
@@ -312,8 +312,8 @@ class GroupedSampler:
 
     def _table(
         self,
-        batch: Any,  # noqa: ARG002 - mirrors the head's conditioning_table it replaces
-        embeddings: Any,  # noqa: ARG002 - mirrors the head's conditioning_table it replaces
+        batch: Any,
+        embeddings: Any,
         levels: torch.Tensor,
     ) -> torch.Tensor:
         # the result is [steps, NT, L, 384]
@@ -368,13 +368,13 @@ class GroupedSampler:
         # the sampler graph keeps this state in static buffers (fold_tree / bind_fold)
         net.foldjet_fold_extra = self
         try:
-            out = net._sample_diffusion(  # noqa: SLF001 - the production sampler, run with the grouped head
+            out = net._sample_diffusion(
                 trunks[0].diffusion.batch, trunks[0].diffusion.embeddings
             )
         finally:
             net.num_samples = saved
             net.foldjet_fold_extra = None
             del head.forward, head.conditioning_table
-            head._fold = None  # noqa: SLF001 - drops the head's per-fold cache as the head does
+            head._fold = None
             self.state.clear()
         return out["atom_positions"]

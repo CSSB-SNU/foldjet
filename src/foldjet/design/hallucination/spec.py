@@ -208,7 +208,7 @@ def _remaining(ramp: str, frac: float) -> float:
     if ramp == "linear":
         return 1 - frac
     if ramp == "cosine":
-        import math  # noqa: PLC0415 -- one call, on a cold path
+        import math
 
         return 0.5 * (1 + math.cos(math.pi * frac))
     msg = f"unknown temperature ramp {ramp!r}; expected quadratic, linear or cosine"
@@ -548,7 +548,13 @@ _BINDCRAFT2_STAGES = (
     Stage("screen", 50, soft=0.0, end_soft=0.9, clear_best=True, resume_best=True),
     Stage("refine", 25, soft=0.9, end_soft=1.0, clear_best=True, resume_best=True),
     Stage(
-        "anneal", 45, soft=1.0, temp=1.0, end_temp=1e-2, clear_best=True, resume_best=True
+        "anneal",
+        45,
+        soft=1.0,
+        temp=1.0,
+        end_temp=1e-2,
+        clear_best=True,
+        resume_best=True,
     ),
     Stage(
         "harden",
@@ -649,8 +655,7 @@ MOSAIC = replace(
 
 #: Every hallucination program, by name.
 SPECS = {
-    spec.model: spec
-    for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV, BINDCRAFT2, MOSAIC)
+    spec.model: spec for spec in (BINDCRAFT, BOLTZDESIGN1, EF2INV, BINDCRAFT2, MOSAIC)
 }
 
 #: The names :func:`spec_for` takes, for a CLI's ``--help``.
@@ -660,7 +665,9 @@ MODELS = (*SPECS, "colabdesign")
 def spec_for(model: str) -> HallucinationSpec:
     """The spec of ``model``, one of :data:`MODELS`."""
     if model == "colabdesign":
-        from foldjet.design.hallucination.colabdesign import COLABDESIGN  # noqa: PLC0415 -- circular
+        from foldjet.design.hallucination.colabdesign import (
+            COLABDESIGN,
+        )
 
         return COLABDESIGN
     try:

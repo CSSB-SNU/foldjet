@@ -1,6 +1,6 @@
-# ruff: noqa: E501, T201
 """g3_ab.py [B] [L] [modes]: Genie 3 pair-stack precision modes, same process: accuracy of the denoiser output against float64 at states of a real trajectory,
 the final structures (same noise) against each other and float64, and an alternating CUDA-graph A/B of the whole sample (>= 7 reps, cold + 2nd dropped)."""
+
 import statistics
 import sys
 import time
@@ -24,12 +24,19 @@ draws = torch.randn(cfg.steps + 1, B, N, 3, device=dev, generator=g)
 draws[:, :, L:] = 0
 
 models = {m: load_model(W, dev, precision=m[:4])[0] for m in modes}
-for m in modes:  # suffix u: unfused stream; g: reference glue (mask multiply, sliced latent pair)
+for m in (
+    modes
+):  # suffix u: unfused stream; g: reference glue (mask multiply, sliced latent pair)
     models[m].engine.fused_stream = "u" not in m[4:]
-    models[m].engine.fused_prologue = "p" not in m[4:]  # suffix p: the unfused pair prologue
+    models[m].engine.fused_prologue = (
+        "p" not in m[4:]
+    )  # suffix p: the unfused pair prologue
     models[m].engine.fused_input = "i" not in m[4:]  # suffix i: the unfused pair input
     models[m].engine.reference_glue = "g" in m[4:]
-runs = {m: Run(models[m], build_static(models[m], [L] * B, N, dev), cfg, graph=True) for m in modes}
+runs = {
+    m: Run(models[m], build_static(models[m], [L] * B, N, dev), cfg, graph=True)
+    for m in modes
+}
 for r in runs.values():
     r.set_direction_scale([0.8] * B)
 
@@ -70,14 +77,18 @@ for m in modes:
             o = models[m](st, x, t).double()
             d = (o - outs64[k])[mask]
             errs.append((d.square().mean().sqrt().item(), d.abs().max().item()))
-    print(f"ACC {m}: denoiser output vs fp64 (rms/max in A) at steps 0/25/50/75/99: " + " ".join(f"{a:.2e}/{b:.2e}" for a, b in errs), flush=True)
+    print(
+        f"ACC {m}: denoiser output vs fp64 (rms/max in A) at steps 0/25/50/75/99: "
+        + " ".join(f"{a:.2e}/{b:.2e}" for a, b in errs),
+        flush=True,
+    )
 
 finals = {}
 for m in modes:
     finals[m] = runs[m].sample(draws[0], draws[1:]).clone()
 
 
-def geom(x):  # noqa: ANN001, ANN202
+def geom(x):
     xs = x[:, :L]
     bond = (xs[:, 1:] - xs[:, :-1]).norm(dim=-1)
     dm = torch.cdist(xs, xs) + 1e4 * torch.eye(L, device=dev)
@@ -87,17 +98,27 @@ def geom(x):  # noqa: ANN001, ANN202
         near[:, idx, idx + off] = 1e4
         near[:, idx + off, idx] = 1e4
     rg = (xs - xs.mean(1, keepdim=True)).square().sum(-1).mean(1).sqrt()
-    return bond.mean().item(), bond.std().item(), near.amin(dim=(1, 2)).mean().item(), rg.mean().item()
+    return (
+        bond.mean().item(),
+        bond.std().item(),
+        near.amin(dim=(1, 2)).mean().item(),
+        rg.mean().item(),
+    )
 
 
-def rms(a, b):  # noqa: ANN001, ANN202
+def rms(a, b):
     return (a[:, :L] - b[:, :L]).square().sum(-1).mean().sqrt().item()
 
 
-print(f"GEOM fp64: bond mean/std {geom(x64)[0]:.3f}/{geom(x64)[1]:.3f} min nonbonded {geom(x64)[2]:.2f} Rg {geom(x64)[3]:.2f}")
+print(
+    f"GEOM fp64: bond mean/std {geom(x64)[0]:.3f}/{geom(x64)[1]:.3f} min nonbonded {geom(x64)[2]:.2f} Rg {geom(x64)[3]:.2f}"
+)
 for m in modes:
     gm = geom(finals[m])
-    print(f"FINAL {m}: rms to fp64 {rms(finals[m], x64):.3f} A, to {modes[0]} {rms(finals[m], finals[modes[0]]):.3f} A; bond mean/std {gm[0]:.3f}/{gm[1]:.3f} min nonbonded {gm[2]:.2f} Rg {gm[3]:.2f}", flush=True)
+    print(
+        f"FINAL {m}: rms to fp64 {rms(finals[m], x64):.3f} A, to {modes[0]} {rms(finals[m], finals[modes[0]]):.3f} A; bond mean/std {gm[0]:.3f}/{gm[1]:.3f} min nonbonded {gm[2]:.2f} Rg {gm[3]:.2f}",
+        flush=True,
+    )
 
 times = {m: [] for m in modes}
 for _ in range(8):
@@ -109,4 +130,7 @@ for _ in range(8):
         times[m].append(time.perf_counter() - t0)
 for m in modes:
     w = times[m][2:]
-    print(f"AB {m}: warm median {statistics.median(w):.3f} s (min {min(w):.3f} max {max(w):.3f}, {len(w)} reps)  ratio vs {modes[0]} {statistics.median(times[modes[0]][2:]) / statistics.median(w):.3f}x", flush=True)
+    print(
+        f"AB {m}: warm median {statistics.median(w):.3f} s (min {min(w):.3f} max {max(w):.3f}, {len(w)} reps)  ratio vs {modes[0]} {statistics.median(times[modes[0]][2:]) / statistics.median(w):.3f}x",
+        flush=True,
+    )

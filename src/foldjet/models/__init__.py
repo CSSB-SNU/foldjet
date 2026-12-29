@@ -1,4 +1,3 @@
-# ruff: noqa: PLC0415 - registry listing must not import Torch
 """Predictor metadata and one lazy checkpoint-loading entry point."""
 
 from __future__ import annotations

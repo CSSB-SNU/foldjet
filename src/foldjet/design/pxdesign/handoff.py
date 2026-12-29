@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """``generate pxdesign --mpnn``: PXDesign's sampled complexes into the sequence stage, from the arrays its dumper holds.
 
 PXDesign's own pipeline hands a design to PXDesignBench's ProteinMPNN through files (a CIF per sample, converted to PDB, a JSON job, a
@@ -29,30 +28,50 @@ DECIMALS = None
 @contextlib.contextmanager
 def sequence_handoff(stage: Any) -> Iterator[None]:
     """Enter once PXDesign's package can be imported (the driver does, after connecting the engine)."""
-    from pxdesign.runner import dumper  # noqa: PLC0415
+    from pxdesign.runner import dumper
 
-    from foldjet.design import fused  # noqa: PLC0415
-    from foldjet.design.inputs import Options  # noqa: PLC0415
+    from foldjet.design import fused
+    from foldjet.design.inputs import Options
 
-    written = dumper.DataDumper._save_structure  # noqa: SLF001
+    written = dumper.DataDumper._save_structure
 
-    def save(self: Any, pred_coordinates: Any, prediction_save_dir: Any, sample_name: Any, atom_array: Any, entity_poly_type: Any = None) -> None:
-        written(self, pred_coordinates, prediction_save_dir, sample_name, atom_array, entity_poly_type)
+    def save(
+        self: Any,
+        pred_coordinates: Any,
+        prediction_save_dir: Any,
+        sample_name: Any,
+        atom_array: Any,
+        entity_poly_type: Any = None,
+    ) -> None:
+        written(
+            self,
+            pred_coordinates,
+            prediction_save_dir,
+            sample_name,
+            atom_array,
+            entity_poly_type,
+        )
         coordinates = pred_coordinates.detach().cpu().numpy()
         chain = np.asarray(atom_array.chain_id)
         binder = str(chain[-1])
         columns = {
             "chain_id": chain, "res_id": atom_array.res_id, "res_name": atom_array.res_name, "atom_name": atom_array.atom_name,
             "element": atom_array.element, "hetero": atom_array.hetero,
-            "occupancy": atom_array.occupancy if "occupancy" in atom_array._annot else 1.0,  # noqa: SLF001
+            "occupancy": atom_array.occupancy if "occupancy" in atom_array._annot else 1.0,
         }  # fmt: skip
         for index in range(coordinates.shape[0]):
             name = f"{sample_name}_sample_{index}"
             stage.paths[name] = f"{prediction_save_dir}/{name}.cif"
-            stage.offer(name, fused.structure_from_columns(coordinates[index], decimals=DECIMALS, **columns), Options(chains=(binder,)))
+            stage.offer(
+                name,
+                fused.structure_from_columns(
+                    coordinates[index], decimals=DECIMALS, **columns
+                ),
+                Options(chains=(binder,)),
+            )
 
-    dumper.DataDumper._save_structure = save  # noqa: SLF001
+    dumper.DataDumper._save_structure = save
     try:
         yield
     finally:
-        dumper.DataDumper._save_structure = written  # noqa: SLF001
+        dumper.DataDumper._save_structure = written

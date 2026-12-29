@@ -19,7 +19,12 @@ from typing import Any, Literal
 import numpy as np
 from scipy.spatial import cKDTree
 
-from foldjet.structure._aw_constants import METAL_ELEMENTS, STANDARD_DNA, STANDARD_POLYMER_RESIDUES, STANDARD_RNA
+from foldjet.structure._aw_constants import (
+    METAL_ELEMENTS,
+    STANDARD_DNA,
+    STANDARD_POLYMER_RESIDUES,
+    STANDARD_RNA,
+)
 from foldjet.structure.atomarray import AtomArray
 from foldjet.structure.aw_metrics import safe_scatter
 from foldjet.structure.plus import AnnotationList2D, AtomArrayPlus
@@ -33,12 +38,14 @@ def angle_between_vectors(v1: np.ndarray, v2: np.ndarray) -> float:
     return float(np.degrees(np.arccos(np.clip(cos, -1, 1))))
 
 
-def dihedral_angle(p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray) -> float:
+def dihedral_angle(
+    p0: np.ndarray, p1: np.ndarray, p2: np.ndarray, p3: np.ndarray
+) -> float:
     """The angle (degrees) between planes ``(p0, p1, p2)`` and ``(p1, p2, p3)``."""
     b1, b2, b3 = p1 - p0, p2 - p1, p3 - p2
     n1, n2 = np.cross(b1, b2), np.cross(b2, b3)
     norm1, norm2 = np.linalg.norm(n1), np.linalg.norm(n2)
-    if norm1 < 1e-12 or norm2 < 1e-12:  # noqa: PLR2004
+    if norm1 < 1e-12 or norm2 < 1e-12:
         return 0.0
     return float(np.degrees(np.arccos(np.clip(np.dot(n1 / norm1, n2 / norm2), -1, 1))))
 
@@ -47,10 +54,12 @@ def plane_normal(points: np.ndarray) -> np.ndarray:
     """The unit normal of the plane through the first three of ``points``."""
     n = np.cross(points[1] - points[0], points[2] - points[0])
     norm = np.linalg.norm(n)
-    return n / norm if norm > 1e-12 else np.array([0.0, 0.0, 1.0])  # noqa: PLR2004
+    return n / norm if norm > 1e-12 else np.array([0.0, 0.0, 1.0])
 
 
-def in_plane_offset(normal: np.ndarray, plane_origin: np.ndarray, point: np.ndarray) -> float:
+def in_plane_offset(
+    normal: np.ndarray, plane_origin: np.ndarray, point: np.ndarray
+) -> float:
     """The distance between ``point`` projected onto the plane and ``plane_origin``."""
     proj = point - np.dot(point - plane_origin, normal) * normal
     return float(np.linalg.norm(proj - plane_origin))
@@ -66,6 +75,7 @@ def is_planar(points: np.ndarray, max_dev: float = 5.0) -> bool:
     Args:
         points: Point coordinates ``(n, 3)``.
         max_dev: Max allowed deviation between local normals (degrees).
+
     """
     if len(points) < 3:
         return False
@@ -203,7 +213,10 @@ _ACCEPTOR_TABLE_AA: frozenset[tuple[str, str]] = frozenset(
 _AROMATIC_RINGS: dict[str, list[list[str]]] = {
     "PHE": [["CG", "CD1", "CD2", "CE1", "CE2", "CZ"]],
     "TYR": [["CG", "CD1", "CD2", "CE1", "CE2", "CZ"]],
-    "TRP": [["CG", "CD1", "NE1", "CE2", "CD2"], ["CD2", "CE2", "CE3", "CZ2", "CZ3", "CH2"]],
+    "TRP": [
+        ["CG", "CD1", "NE1", "CE2", "CD2"],
+        ["CD2", "CE2", "CE3", "CZ2", "CZ3", "CH2"],
+    ],
     "HIS": [["CG", "ND1", "CD2", "CE1", "NE2"]],
     "DA": [["N9", "C8", "N7", "C5", "C4"], ["C4", "C5", "C6", "N1", "C2", "N3"]],
     "DG": [["N9", "C8", "N7", "C5", "C4"], ["C4", "C5", "C6", "N1", "C2", "N3"]],
@@ -253,7 +266,9 @@ _SP2_ACCEPTORS: frozenset[tuple[str, str]] = frozenset(
 )
 
 
-def _build_na_tables() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
+def _build_na_tables() -> tuple[
+    frozenset[tuple[str, str]], frozenset[tuple[str, str]], frozenset[tuple[str, str]]
+]:
     """Build donor/acceptor/negative-charge sets extended with DNA/RNA entries."""
     donor: set[tuple[str, str]] = set(_DONOR_ATOMS_AA)
     acceptor: set[tuple[str, str]] = set(_ACCEPTOR_TABLE_AA)
@@ -266,7 +281,9 @@ def _build_na_tables() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str,
         "U": ("O2", "O4"),
     }
     for na_res in (*STANDARD_DNA, *STANDARD_RNA):
-        acceptor.update((na_res, atom) for atom in base_acceptors[na_res.removeprefix("D")])
+        acceptor.update(
+            (na_res, atom) for atom in base_acceptors[na_res.removeprefix("D")]
+        )
         for oa in ("OP1", "OP2", "O3'", "O5'", "O4'", "O2'"):
             acceptor.add((na_res, oa))
         negative.add((na_res, "OP1"))
@@ -326,6 +343,7 @@ class AtomTyping:
         acceptor_base: ``{acceptor_idx: base_heavy_neighbor_idx}``.
         xb_acceptor_base: ``{acceptor_idx: Y_neighbor_idx}`` for halogen
             acceptor angle check (Y-A...X).
+
     """
 
     hba: np.ndarray
@@ -362,6 +380,7 @@ def _build_adjacency(bond_arr: np.ndarray) -> dict[int, list[int]]:
 
     Returns:
         Dict mapping each atom index to a list of bonded neighbor indices.
+
     """
     adj: dict[int, list[int]] = defaultdict(list)
     for row in bond_arr:
@@ -411,6 +430,7 @@ def _type_atoms_lookup(atom_array: AtomArray) -> AtomTyping:
 
     Returns:
         Populated ``AtomTyping`` dataclass.
+
     """
     n = len(atom_array)
     res_names = atom_array.res_name
@@ -542,7 +562,12 @@ def _type_atoms_lookup(atom_array: AtomArray) -> AtomTyping:
                     hbd_heavy[i] = True
                     hbd_h[partner] = True
                     donor_h_map.setdefault(i, []).append(partner)
-        if el == "C" and not hydrophobic[i] and adj and all(elements[p] in ("C", "H") for p in adj.get(i, [])):
+        if (
+            el == "C"
+            and not hydrophobic[i]
+            and adj
+            and all(elements[p] in ("C", "H") for p in adj.get(i, []))
+        ):
             hydrophobic[i] = True
 
     if "charge" in atom_array.get_annotation_categories():
@@ -566,13 +591,23 @@ def _type_atoms_lookup(atom_array: AtomArray) -> AtomTyping:
         xb_acceptor &= valid
         metal &= valid
         sp2_acceptor &= valid
-        donor_h_map = {k: [h for h in v if valid[h]] for k, v in donor_h_map.items() if valid[k]}
+        donor_h_map = {
+            k: [h for h in v if valid[h]] for k, v in donor_h_map.items() if valid[k]
+        }
         donor_h_map = {k: v for k, v in donor_h_map.items() if v}
-        acceptor_base = {k: v for k, v in acceptor_base.items() if valid[k] and valid[v]}
-        xb_acceptor_base = {k: v for k, v in xb_acceptor_base.items() if valid[k] and valid[v]}
+        acceptor_base = {
+            k: v for k, v in acceptor_base.items() if valid[k] and valid[v]
+        }
+        xb_acceptor_base = {
+            k: v for k, v in xb_acceptor_base.items() if valid[k] and valid[v]
+        }
         valid_ring_mask = [valid[r].all() for r in aromatic_rings]
-        aromatic_rings = [r for r, v in zip(aromatic_rings, valid_ring_mask, strict=False) if v]
-        ring_res_idx = [ri for ri, v in zip(ring_res_idx, valid_ring_mask, strict=False) if v]
+        aromatic_rings = [
+            r for r, v in zip(aromatic_rings, valid_ring_mask, strict=False) if v
+        ]
+        ring_res_idx = [
+            ri for ri, v in zip(ring_res_idx, valid_ring_mask, strict=False) if v
+        ]
 
     return AtomTyping(
         hba=hba,
@@ -628,6 +663,7 @@ def _find_hbonds_rosetta(
 
     Returns:
         List of ``(donor_heavy_idx, acceptor_idx)`` pairs.
+
     """
     donor_heavy_idx = np.where(typing.hbd_heavy)[0]
     acceptor_idx = np.where(typing.hba)[0]
@@ -644,7 +680,10 @@ def _find_hbonds_rosetta(
                 a_idx = acceptor_idx[j]
                 if a_idx in (d_heavy, h_idx):
                     continue
-                if inter_chain_only and typing.chain_idx[d_heavy] == typing.chain_idx[a_idx]:
+                if (
+                    inter_chain_only
+                    and typing.chain_idx[d_heavy] == typing.chain_idx[a_idx]
+                ):
                     continue
 
                 a_pos, d_pos = coords[a_idx], coords[d_heavy]
@@ -654,7 +693,10 @@ def _find_hbonds_rosetta(
                 base_idx = typing.acceptor_base.get(a_idx)
                 if base_idx is not None:
                     b_pos = coords[base_idx]
-                    if angle_between_vectors(b_pos - a_pos, h_pos - a_pos) < bah_angle_min:
+                    if (
+                        angle_between_vectors(b_pos - a_pos, h_pos - a_pos)
+                        < bah_angle_min
+                    ):
                         continue
                     if typing.sp2_acceptor[a_idx]:
                         torsion = dihedral_angle(b_pos, a_pos, h_pos, d_pos)
@@ -690,6 +732,7 @@ def _find_hbonds_plip(
 
     Returns:
         List of ``(donor_heavy_idx, acceptor_idx)`` pairs.
+
     """
     donor_heavy_idx = np.where(typing.hbd_heavy)[0]
     acceptor_idx = np.where(typing.hba)[0]
@@ -708,10 +751,16 @@ def _find_hbonds_plip(
             da_dist = float(np.linalg.norm(coords[d_heavy] - coords[a_idx]))
             if da_dist < dist_min:
                 continue
-            if inter_chain_only and typing.chain_idx[d_heavy] == typing.chain_idx[a_idx]:
+            if (
+                inter_chain_only
+                and typing.chain_idx[d_heavy] == typing.chain_idx[a_idx]
+            ):
                 continue
             if h_list and any(
-                angle_between_vectors(coords[d_heavy] - coords[h], coords[a_idx] - coords[h]) >= dha_angle_min
+                angle_between_vectors(
+                    coords[d_heavy] - coords[h], coords[a_idx] - coords[h]
+                )
+                >= dha_angle_min
                 for h in h_list
             ):
                 results.append((d_heavy, a_idx))
@@ -746,6 +795,7 @@ def _refine_hbonds(
 
     Returns:
         Refined list of ``(donor_heavy, acceptor)`` pairs.
+
     """
     if not hbonds:
         return hbonds
@@ -766,7 +816,9 @@ def _refine_hbonds(
         h_list = typing.donor_h_map.get(d, [])
         if h_list:
             for h in h_list:
-                angle = angle_between_vectors(coords[d] - coords[h], coords[a] - coords[h])
+                angle = angle_between_vectors(
+                    coords[d] - coords[h], coords[a] - coords[h]
+                )
                 key = (d, h)
                 if key not in best_per_h or angle > best_per_h[key][0]:
                     best_per_h[key] = (angle, d, a)
@@ -803,6 +855,7 @@ def _find_hydrophobic(
 
     Returns:
         List of ``(atom_i, atom_j)`` pairs.
+
     """
     hp_idx = np.where(typing.hydrophobic)[0]
     if len(hp_idx) < 2:
@@ -839,12 +892,17 @@ def _refine_hydrophobic(
 
     Returns:
         Reduced list of hydrophobic pairs.
+
     """
     if not hydrophobic:
         return hydrophobic
 
     # Step 1: exclude pairs overlapping with pi-stacking rings
-    filtered = [(a, b) for a, b in hydrophobic if not (a in pistacking_atoms and b in pistacking_atoms)]
+    filtered = [
+        (a, b)
+        for a, b in hydrophobic
+        if not (a in pistacking_atoms and b in pistacking_atoms)
+    ]
 
     # Step 2: per-residue-pair, keep only closest
     best: dict[tuple[int, int], tuple[float, int, int]] = {}
@@ -884,6 +942,7 @@ def _find_pistacking(
     Returns:
         List of ``(atom_a, atom_b, InteractionType)`` tuples, one per pair of
         atoms across the two interacting rings (full cross-product).
+
     """
     rings = typing.aromatic_rings
     if len(rings) < 2:
@@ -898,7 +957,10 @@ def _find_pistacking(
         ri_a, ri_b = typing.ring_res_idx[i], typing.ring_res_idx[j]
         if ri_a == ri_b:
             continue
-        if inter_chain_only and typing.chain_idx[rings[i][0]] == typing.chain_idx[rings[j][0]]:
+        if (
+            inter_chain_only
+            and typing.chain_idx[rings[i][0]] == typing.chain_idx[rings[j][0]]
+        ):
             continue
 
         normal_angle = angle_between_vectors(normals[i], normals[j])
@@ -948,6 +1010,7 @@ def _find_pication(
 
     Returns:
         List of ``(ring_atom, cation_atom)`` pairs, one per ring atom.
+
     """
     cat_idx = np.where(typing.cation)[0]
     rings = typing.aromatic_rings
@@ -992,6 +1055,7 @@ def _find_saltbridges(
 
     Returns:
         List of ``(cation_atom, anion_atom)`` pairs.
+
     """
     cat_idx = np.where(typing.cation)[0]
     ani_idx = np.where(typing.anion)[0]
@@ -1039,6 +1103,7 @@ def _find_halogen(
 
     Returns:
         List of ``(halogen_idx, acceptor_idx)`` pairs.
+
     """
     xb_d = np.where(typing.xb_donor)[0]
     xb_a = np.where(typing.xb_acceptor)[0]
@@ -1065,13 +1130,17 @@ def _find_halogen(
             if inter_chain_only and typing.chain_idx[xi] == typing.chain_idx[ai]:
                 continue
             # Donor angle: C-X...A
-            don_angle = angle_between_vectors(coords[c_idx] - coords[xi], coords[ai] - coords[xi])
+            don_angle = angle_between_vectors(
+                coords[c_idx] - coords[xi], coords[ai] - coords[xi]
+            )
             if abs(don_angle - don_angle_center) > don_angle_dev:
                 continue
             # Acceptor angle: Y-A...X (Y is the heavy neighbor of A)
             y_idx = typing.xb_acceptor_base.get(int(ai))
             if y_idx is not None:
-                acc_angle = angle_between_vectors(coords[y_idx] - coords[ai], coords[xi] - coords[ai])
+                acc_angle = angle_between_vectors(
+                    coords[y_idx] - coords[ai], coords[xi] - coords[ai]
+                )
                 if abs(acc_angle - acc_angle_center) > acc_angle_dev:
                     continue
             results.append((int(xi), int(ai)))
@@ -1099,13 +1168,16 @@ def _find_metal_coordination(
 
     Returns:
         List of ``(metal_idx, coordinating_idx)`` pairs.
+
     """
     metal_idx = np.where(typing.metal)[0]
     if len(metal_idx) == 0:
         return []
 
     has_valid_coords = ~np.isnan(coords).any(axis=-1)
-    coord_mask = np.isin(typing.elements, ["N", "O", "S"]) & ~typing.metal & has_valid_coords
+    coord_mask = (
+        np.isin(typing.elements, ["N", "O", "S"]) & ~typing.metal & has_valid_coords
+    )
     coord_idx = np.where(coord_mask)[0]
     if len(coord_idx) == 0:
         return []
@@ -1139,6 +1211,7 @@ def _derive_1d_roles(
 
     Returns:
         Dict mapping annotation names to arrays of length ``len(atom_array)``.
+
     """
     n = len(atom_array)
 
@@ -1240,6 +1313,7 @@ def annotate_interactions(
         Dict mapping interaction name to list of ``(idx_a, idx_b)`` pairs.
         Indices refer to *atom_array*.  A special ``"_pistacking_types"``
         key holds the ``InteractionType`` code for each pi-stack pair.
+
     """
     typing = _type_atoms_lookup(atom_array)
     coords = atom_array.coord
@@ -1270,7 +1344,9 @@ def annotate_interactions(
         for a, b in results.get("pistacking", []):
             pistack_atoms.add(a)
             pistack_atoms.add(b)
-        results["hydrophobic"] = _refine_hydrophobic(raw_hp, pistack_atoms, typing, coords)
+        results["hydrophobic"] = _refine_hydrophobic(
+            raw_hp, pistack_atoms, typing, coords
+        )
 
     if "pication" in interaction_types:
         results["pication"] = _find_pication(coords, typing, inter_chain_only)
@@ -1284,25 +1360,34 @@ def annotate_interactions(
     return results
 
 
-
-def _chain_identifier(atom_array: Any) -> np.ndarray:  # noqa: ANN401
+def _chain_identifier(atom_array: Any) -> np.ndarray:
     """``chain_iid`` where present, else ``chain_id``."""
-    return atom_array.chain_iid if "chain_iid" in atom_array.get_annotation_categories() else atom_array.chain_id
+    return (
+        atom_array.chain_iid
+        if "chain_iid" in atom_array.get_annotation_categories()
+        else atom_array.chain_id
+    )
 
 
-def _transfer_interaction_annotations(src: Any, dst: Any) -> None:  # noqa: ANN401
+def _transfer_interaction_annotations(src: Any, dst: Any) -> None:
     """Copy the interaction annotations from ``src`` to ``dst``, matching atoms by (chain, res_id, atom_name)."""
     lookup: dict[tuple, int] = {}
-    for i, k in enumerate(zip(_chain_identifier(dst), dst.res_id, dst.atom_name, strict=False)):
+    for i, k in enumerate(
+        zip(_chain_identifier(dst), dst.res_id, dst.atom_name, strict=False)
+    ):
         lookup.setdefault(k, i)
     idx = np.full(len(src), -1, dtype=np.intp)
-    for i, k in enumerate(zip(_chain_identifier(src), src.res_id, src.atom_name, strict=False)):
+    for i, k in enumerate(
+        zip(_chain_identifier(src), src.res_id, src.atom_name, strict=False)
+    ):
         if k in lookup:
             idx[i] = lookup[k]
     for name in _INTERACTION_1D:
         if name in src.get_annotation_categories():
             values = src.get_annotation(name)
-            dst.set_annotation(name, safe_scatter(values, idx, np.zeros(len(dst), dtype=values.dtype)))
+            dst.set_annotation(
+                name, safe_scatter(values, idx, np.zeros(len(dst), dtype=values.dtype))
+            )
     present = src.get_annotation_categories(n_body=2)
     for name in _ANNOTATION_NAMES_2D.values():
         if name not in present:
@@ -1311,25 +1396,43 @@ def _transfer_interaction_annotations(src: Any, dst: Any) -> None:  # noqa: ANN4
         keep = np.zeros(len(annotation.pairs), dtype=bool)
         mapped = np.empty((0, 2), dtype=np.int32)
         if len(annotation.pairs):
-            a_mapped, b_mapped = idx[annotation.pairs[:, 0]], idx[annotation.pairs[:, 1]]
+            a_mapped, b_mapped = (
+                idx[annotation.pairs[:, 0]],
+                idx[annotation.pairs[:, 1]],
+            )
             keep = (a_mapped >= 0) & (b_mapped >= 0)
             mapped = np.column_stack([a_mapped[keep], b_mapped[keep]]).astype(np.int32)
         if keep.any():
-            dst.set_annotation(name, AnnotationList2D(len(dst), mapped, annotation.values[keep]), n_body=2)
+            dst.set_annotation(
+                name,
+                AnnotationList2D(len(dst), mapped, annotation.values[keep]),
+                n_body=2,
+            )
         else:
-            dst.set_annotation(name, AnnotationList2D(len(dst), _EMPTY_PAIRS, _EMPTY_VALUES), n_body=2)
+            dst.set_annotation(
+                name, AnnotationList2D(len(dst), _EMPTY_PAIRS, _EMPTY_VALUES), n_body=2
+            )
 
 
 class AnnotateInteractions:
     """Annotate non-covalent interactions on an ``AtomArrayPlus``: hydrogens are added, interactions detected, the
-    annotations written on the array with hydrogens, the hydrogens stripped and the annotations copied back."""
+    annotations written on the array with hydrogens, the hydrogens stripped and the annotations copied back.
+    """
 
     def __init__(
         self,
-        interaction_types: tuple[str, ...] = ("hbond", "hydrophobic", "pistacking", "pication", "saltbridge", "halogen", "metal"),
+        interaction_types: tuple[str, ...] = (
+            "hbond",
+            "hydrophobic",
+            "pistacking",
+            "pication",
+            "saltbridge",
+            "halogen",
+            "metal",
+        ),
         hbond_model: Literal["rosetta", "plip"] = "rosetta",
-        inter_chain_only: bool = True,  # noqa: FBT001, FBT002
-        silence_rdkit_warnings: bool = False,  # noqa: FBT001, FBT002
+        inter_chain_only: bool = True,
+        silence_rdkit_warnings: bool = False,
     ) -> None:
         self.interaction_types = interaction_types
         self.hbond_model = hbond_model
@@ -1340,7 +1443,7 @@ class AnnotateInteractions:
         return self.forward(data)
 
     def forward(self, data: dict[str, Any]) -> dict[str, Any]:
-        from foldjet.structure.aw_protonate import add_hydrogens  # noqa: PLC0415
+        from foldjet.structure.aw_protonate import add_hydrogens
 
         aap = data["atom_array"]
         if not isinstance(aap, AtomArrayPlus):
@@ -1353,7 +1456,10 @@ class AnnotateInteractions:
         aap_h = add_hydrogens(aap)
         added_h = len(aap_h) > len(aap)
         results = annotate_interactions(
-            aap_h, interaction_types=self.interaction_types, hbond_model=self.hbond_model, inter_chain_only=self.inter_chain_only
+            aap_h,
+            interaction_types=self.interaction_types,
+            hbond_model=self.hbond_model,
+            inter_chain_only=self.inter_chain_only,
         )
         pistack_types = results.pop("_pistacking_types", [])
         results.pop("_aromatic_rings", None)
@@ -1361,10 +1467,20 @@ class AnnotateInteractions:
             annot_name = _ANNOTATION_NAMES_2D[int_type]
             if pairs_list:
                 pairs = np.array(pairs_list, dtype=np.int32)
-                values = np.array(pistack_types, dtype=np.int32) if int_type == "pistacking" and pistack_types else np.ones(len(pairs_list), dtype=np.int32)
-                aap_h.set_annotation(annot_name, AnnotationList2D(len(aap_h), pairs, values), n_body=2)
+                values = (
+                    np.array(pistack_types, dtype=np.int32)
+                    if int_type == "pistacking" and pistack_types
+                    else np.ones(len(pairs_list), dtype=np.int32)
+                )
+                aap_h.set_annotation(
+                    annot_name, AnnotationList2D(len(aap_h), pairs, values), n_body=2
+                )
             else:
-                aap_h.set_annotation(annot_name, AnnotationList2D(len(aap_h), _EMPTY_PAIRS, _EMPTY_VALUES), n_body=2)
+                aap_h.set_annotation(
+                    annot_name,
+                    AnnotationList2D(len(aap_h), _EMPTY_PAIRS, _EMPTY_VALUES),
+                    n_body=2,
+                )
         for annot_name, annot_values in _derive_1d_roles(aap_h, results).items():
             aap_h.set_annotation(annot_name, annot_values)
         if added_h:

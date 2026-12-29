@@ -71,7 +71,7 @@ def input_images(
 def _template_images(
     mask: np.ndarray | None, token_mask: np.ndarray | None
 ) -> dict[str, Any]:
-    if mask is None or mask.ndim != 3:  # noqa: PLR2004
+    if mask is None or mask.ndim != 3:
         return {}
     coverage = mask.astype(bool).any(axis=-1)
     if token_mask is not None:
@@ -86,7 +86,7 @@ def _msa_images(
     token_mask: np.ndarray | None,
     gap_id: int,
 ) -> dict[str, Any]:
-    if msa is None or msa.ndim != 2 or not msa.size:  # noqa: PLR2004
+    if msa is None or msa.ndim != 2 or not msa.size:
         return {}
     valid = np.ones_like(msa, dtype=bool) if valid is None else valid.astype(bool)
     if token_mask is not None:
@@ -120,8 +120,8 @@ class Plot:
 
 def _render(plot: Plot, path: Path) -> None:
     # Import only on opt-in: headless figures do not consume model RNG state.
-    from matplotlib.backends.backend_agg import FigureCanvasAgg  # noqa: PLC0415
-    from matplotlib.figure import Figure  # noqa: PLC0415
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
 
     figure = Figure(figsize=(8, 6), layout="constrained")
     FigureCanvasAgg(figure)
@@ -156,7 +156,7 @@ def _prediction_plots(result: Decoded, name: str) -> list[tuple[str, Plot]]:
             logits = result.prediction.distogram_logits
         if logits is None:
             return []
-        if logits.ndim != 3 or logits.shape[0] != logits.shape[1]:  # noqa: PLR2004
+        if logits.ndim != 3 or logits.shape[0] != logits.shape[1]:
             message = "Distogram image requires (tokens, tokens, bins) logits"
             raise ValueError(message)
         finite = (
@@ -209,7 +209,7 @@ def write_images(
     result: Decoded, directory: Path, selected: tuple[str, ...]
 ) -> dict[str, Any]:
     """Save requested plots and enumerate unavailable heads/inputs in JSON."""
-    from foldjet.models.config.runtime import IMAGE_KINDS  # noqa: PLC0415
+    from foldjet.models.config.runtime import IMAGE_KINDS
 
     requested = IMAGE_KINDS if "all" in selected else tuple(dict.fromkeys(selected))
     if set(requested) - set(IMAGE_KINDS):

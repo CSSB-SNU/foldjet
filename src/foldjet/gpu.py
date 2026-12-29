@@ -253,7 +253,7 @@ def _kernel_wheel(arch: str) -> bool:
     try:
         # the engine keeps its wheel table in this module; the fallback below covers
         # a release that moves it
-        from foldjet_engine.kernels import _kernel_wheels as wheels  # noqa: PLC0415
+        from foldjet_engine.kernels import _kernel_wheels as wheels
 
         bundle = wheels.BUNDLES[arch]
         return all(
@@ -310,7 +310,7 @@ def detect(*, driver_info: bool = True) -> Report:
     ``driver_info=False`` asks nvidia-smi (a subprocess, ~0.3 s) only when torch
     reaches no GPU, which is when the driver version is needed for the message.
     """
-    import torch  # noqa: PLC0415 - `foldjet models` and help stay torch-free
+    import torch
 
     driver = driver_cuda = None
     if driver_info or torch.version.cuda is None or not torch.cuda.is_available():
@@ -389,7 +389,7 @@ def warn_if_untested(report: Report, gpu: Gpu) -> bool:
     """Print the untested-card warning, boxed and in red, on stderr; True if shown."""
     if developed(gpu):
         return False
-    import click  # noqa: PLC0415 - only the CLI prints
+    import click
 
     rule = "!" * 78
     text = untested_warning(gpu, report.kernels(gpu))

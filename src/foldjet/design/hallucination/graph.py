@@ -168,7 +168,9 @@ class CapturedStep:
             self.snapshot = sibling.snapshot
             self.values = sibling.values
         else:
-            self.params = loop.params.detach().clone().requires_grad_(requires_grad=True)
+            self.params = (
+                loop.params.detach().clone().requires_grad_(requires_grad=True)
+            )
             #: The parameters the replay's loss was computed from: the update is in place,
             #: so the row would otherwise be filed against the next step's sequence.
             self.snapshot = loop.params.detach().clone()
@@ -192,7 +194,9 @@ class CapturedStep:
         # parameters in place; none of them is a step of the trajectory, so the
         # sequence the capture started from is put back before the first replay
         start = self.params.detach().clone()
-        start_previous = None if loop.previous is None else loop.previous.detach().clone()
+        start_previous = (
+            None if loop.previous is None else loop.previous.detach().clone()
+        )
         try:
             if loop.swap_models:
                 loop.select_models(loop.model_numbers())
@@ -218,13 +222,13 @@ class CapturedStep:
             if loop.swap_models:
                 # the weights change between replays: the engine's packs of them are built
                 # in the graph and rebuilt by every replay, not served from the eager caches
-                from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+                from foldjet_engine.capture import mutable_weights
 
                 weights = mutable_weights()
             elif loop.frozen_weights:
                 # the weights never change in this run: the capture is served the packs (casts, layouts, folds) of the eager warm-up, and a
                 # replay runs none of the packing kernels
-                from foldjet_engine.capture import static_weights  # noqa: PLC0415
+                from foldjet_engine.capture import static_weights
 
                 weights = static_weights()
             pool = None
@@ -275,7 +279,7 @@ class CapturedStep:
         if self.multi:
             # several parameter sets in one step: each is selected (a device copy, captured)
             # and folded in turn, and the gradients are averaged, as in the eager step
-            output, losses, total, grad = loop._descend(  # noqa: SLF001
+            output, losses, total, grad = loop._descend(
                 params, seq, self._step_values(), models
             )
         else:
@@ -284,7 +288,9 @@ class CapturedStep:
             # the capture's
             with loop.grad_scope():
                 prepare = getattr(loop.extra_gradients, "prepare", None)
-                if prepare is not None:  # a term that shares a batch with the fold's inputs (ef2inv: the masked language-model copies and the fold's ESM-C pair)
+                if (
+                    prepare is not None
+                ):  # a term that shares a batch with the fold's inputs (ef2inv: the masked language-model copies and the fold's ESM-C pair)
                     prepare(loop, params, self._step_values())
                 output = loop.forward(
                     seq["pseudo"],
@@ -340,7 +346,7 @@ class CapturedStep:
 
     def _step_values(self) -> StepValues:
         """Give this step's options, the ramped four as the tensors a replay writes."""
-        from foldjet.design.hallucination.spec import StepValues  # noqa: PLC0415
+        from foldjet.design.hallucination.spec import StepValues
 
         step = float(self.loop.step_index)
         return StepValues(step=step, **self.values)  # type: ignore[arg-type]
@@ -427,7 +433,9 @@ class CapturedPredict:
     clones what it keeps) before the next :meth:`run`.
     """
 
-    def __init__(self, loop: Hallucination, sibling: CapturedStep, *, warmup: int = 0) -> None:
+    def __init__(
+        self, loop: Hallucination, sibling: CapturedStep, *, warmup: int = 0
+    ) -> None:
         # warmup 0: the sibling's eager warm-up step already built what the trunk makes
         # lazily; two more eager folds at L=512 are seconds of host work with the card idle
         self.loop = loop
@@ -442,19 +450,22 @@ class CapturedPredict:
                 loop.select_models(loop.model_numbers())
             weights = contextlib.nullcontext()
             if loop.swap_models:
-                from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+                from foldjet_engine.capture import mutable_weights
 
                 weights = mutable_weights()
             self.graph, self.body = capture_one_graph(
-                self._run, warmup=warmup, stream=side, around=weights, synchronize=False, static=None
+                self._run,
+                warmup=warmup,
+                stream=side,
+                around=weights,
+                synchronize=False,
+                static=None,
             )
         finally:
             loop.dropout = saved
 
     def _run(self) -> dict[str, Any]:
-        return self.loop._predict_eager(  # noqa: SLF001
-            self.index, select=not self.loop.swap_models
-        )
+        return self.loop._predict_eager(self.index, select=not self.loop.swap_models)
 
     def run(self, index: Tensor, models: Sequence[int]) -> dict[str, Any]:
         """Fold ``index`` with parameter set ``models``; the values are the graph's own buffers."""

@@ -20,12 +20,16 @@ from typing import Any, ClassVar
 import numpy as np
 
 from foldjet.structure.atomarray import AtomArray
-from foldjet.structure.tokens import apply_segment_wise, get_token_starts, spread_segment_wise
+from foldjet.structure.tokens import (
+    apply_segment_wise,
+    get_token_starts,
+    spread_segment_wise,
+)
 
 __all__ = [
+    "STANDARD_ANNOTATIONS",
     "AtomArrayPlus",
     "Level",
-    "STANDARD_ANNOTATIONS",
     "StandardAnnotationBase",
     "as_atom_array_plus",
     "get_annotation",
@@ -41,7 +45,7 @@ class Level(StrEnum):
     """Where an annotation applies."""
 
     ATOM = "atom"
-    TOKEN = "token"
+    TOKEN = "token"  # noqa: S105 - the marker's own name, not a credential
     RESIDUE = "residue"
     CHAIN = "chain"
     MOLECULE = "molecule"
@@ -56,7 +60,11 @@ class Level(StrEnum):
         if self == Level.RESIDUE:
             return "segment", array.get_residue_starts(add_exclusive_stop=True)
         if self == Level.CHAIN:
-            key = "chain_iid" if "chain_iid" in array.get_annotation_categories() else "chain_id"
+            key = (
+                "chain_iid"
+                if "chain_iid" in array.get_annotation_categories()
+                else "chain_id"
+            )
             return "group", array.get_annotation(key)
         if self == Level.MOLECULE:
             return "group", array.get_annotation("molecule_id")
@@ -77,18 +85,24 @@ class Level(StrEnum):
         _, inverse = np.unique(grouping, return_inverse=True)
         return np.asarray(data)[inverse.reshape(-1)]
 
-    def apply_and_spread(self, array: AtomArray, data: np.ndarray, func: Callable) -> np.ndarray:
+    def apply_and_spread(
+        self, array: AtomArray, data: np.ndarray, func: Callable
+    ) -> np.ndarray:
         """:meth:`apply` and spread the result back."""
         kind, grouping = self._grouping(array)
         if kind == "segment":
-            return spread_segment_wise(grouping, apply_segment_wise(grouping, data, func))
+            return spread_segment_wise(
+                grouping, apply_segment_wise(grouping, data, func)
+            )
         uniq, inverse = np.unique(grouping, return_inverse=True)
         inverse = inverse.reshape(-1)
         values = [func(np.asarray(data)[inverse == k]) for k in range(len(uniq))]
         return np.asarray(values)[inverse]
 
 
-def _apply_group_wise(groups: np.ndarray, data: np.ndarray, func: Callable) -> np.ndarray:
+def _apply_group_wise(
+    groups: np.ndarray, data: np.ndarray, func: Callable
+) -> np.ndarray:
     uniq, inverse = np.unique(groups, return_inverse=True)
     inverse = inverse.reshape(-1)
     return np.asarray([func(np.asarray(data)[inverse == k]) for k in range(len(uniq))])
@@ -112,7 +126,11 @@ class AnnotationList2D:
         new[kept] = np.arange(len(kept))
         a, b = new[self.pairs[:, 0]], new[self.pairs[:, 1]]
         keep = (a >= 0) & (b >= 0)
-        return AnnotationList2D(n_atoms, np.column_stack([a[keep], b[keep]]).astype(self.pairs.dtype), self.values[keep])
+        return AnnotationList2D(
+            n_atoms,
+            np.column_stack([a[keep], b[keep]]).astype(self.pairs.dtype),
+            self.values[keep],
+        )
 
 
 class AtomArrayPlus(AtomArray):
@@ -128,11 +146,16 @@ class AtomArrayPlus(AtomArray):
         base = super().copy()
         out = AtomArrayPlus(len(base))
         object.__setattr__(out, "coord", base.coord)
-        out._annot.clear()  # noqa: SLF001
-        out._annot.update(base._annot)  # noqa: SLF001
+        out._annot.clear()
+        out._annot.update(base._annot)
         object.__setattr__(out, "bonds", base.bonds)
         object.__setattr__(out, "box", base.box)
-        out._annot2d.update({k: AnnotationList2D(v.n_atoms, v.pairs.copy(), v.values.copy()) for k, v in self._annot2d.items()})
+        out._annot2d.update(
+            {
+                k: AnnotationList2D(v.n_atoms, v.pairs.copy(), v.values.copy())
+                for k, v in self._annot2d.items()
+            }
+        )
         out._system.update({k: np.array(v, copy=True) for k, v in self._system.items()})
         return out
 
@@ -144,7 +167,9 @@ class AtomArrayPlus(AtomArray):
         out._annot.update(base._annot)
         object.__setattr__(out, "bonds", base.bonds)
         object.__setattr__(out, "box", base.box)
-        out._annot2d.update({k: v.remap(index, len(base)) for k, v in self._annot2d.items()})
+        out._annot2d.update(
+            {k: v.remap(index, len(base)) for k, v in self._annot2d.items()}
+        )
         out._system.update({k: np.array(v, copy=True) for k, v in self._system.items()})
         return out
 
@@ -172,7 +197,9 @@ class AtomArrayPlus(AtomArray):
         message = f"{n_body}-body annotations are not implemented"
         raise NotImplementedError(message)
 
-    def set_annotation(self, name: str, values: object, n_body: int | None = None) -> None:  # type: ignore[override]
+    def set_annotation(
+        self, name: str, values: object, n_body: int | None = None
+    ) -> None:  # type: ignore[override]
         """Set a column (``n_body=0``: a system value)."""
         if n_body == 0:
             self._system[name] = np.asarray(values)
@@ -206,8 +233,8 @@ def as_atom_array_plus(array: AtomArray) -> AtomArrayPlus:
         return array
     out = AtomArrayPlus(len(array))
     object.__setattr__(out, "coord", array.coord)
-    out._annot.clear()  # noqa: SLF001
-    out._annot.update(array._annot)  # noqa: SLF001
+    out._annot.clear()
+    out._annot.update(array._annot)
     object.__setattr__(out, "bonds", array.bonds)
     object.__setattr__(out, "box", array.box)
     return out
@@ -222,7 +249,7 @@ def get_annotation(array: AtomArray, name: str, n_body: int = 1) -> np.ndarray |
     if n_body != 1:
         message = f"{n_body}-body annotations are not implemented"
         raise NotImplementedError(message)
-    return array._annot.get(name)  # noqa: SLF001
+    return array._annot.get(name)
 
 
 def has_annotation(array: AtomArray, name: str, n_body: int | str = 1) -> bool:
@@ -235,18 +262,28 @@ def has_annotation(array: AtomArray, name: str, n_body: int | str = 1) -> bool:
 class _Registry(type):
     registry: ClassVar[dict[str, type]] = {}
 
-    def __new__(mcs, name, bases, namespace):  # noqa: ANN001, ANN204, N804
+    def __new__(mcs, name, bases, namespace):
         cls = super().__new__(mcs, name, bases, namespace)
         key = namespace.get("name")
         if key:
             if "_" in key:
-                message = "StandardAnnotations must not contain underscores in their names"
+                message = (
+                    "StandardAnnotations must not contain underscores in their names"
+                )
                 raise AssertionError(message)
             cls.level = Level(cls.level)
             cls.aliases = tuple(namespace.get("aliases", ()))
             cls.full_name = cls.get_full_name()
-            cls.enum = cls.dtype if isinstance(cls.dtype, type) and issubclass(cls.dtype, Enum) else None
-            claimed = {n for c in mcs.registry.values() for n in (c.name, c.full_name, *c.aliases)}
+            cls.enum = (
+                cls.dtype
+                if isinstance(cls.dtype, type) and issubclass(cls.dtype, Enum)
+                else None
+            )
+            claimed = {
+                n
+                for c in mcs.registry.values()
+                for n in (c.name, c.full_name, *c.aliases)
+            }
             for candidate in (key, cls.full_name, *cls.aliases):
                 if candidate in claimed:
                     message = f"StandardAnnotation name or alias {candidate!r} is already registered"
@@ -264,7 +301,9 @@ class StandardAnnotationBase(metaclass=_Registry):
     default_value: ClassVar[Any] = NO_DEFAULT
 
     def __init__(self) -> None:
-        message = f"{type(self).__name__} is a definitional class; use its class methods"
+        message = (
+            f"{type(self).__name__} is a definitional class; use its class methods"
+        )
         raise RuntimeError(message)
 
     @classmethod
@@ -285,11 +324,17 @@ class StandardAnnotationBase(metaclass=_Registry):
     @classmethod
     def has_annotation(cls, array: AtomArray) -> bool:
         """Whether the value (or an alias) is on the array."""
-        return any(has_annotation(array, n, cls.n_body) for n in (cls.full_name, *cls.aliases))
+        return any(
+            has_annotation(array, n, cls.n_body) for n in (cls.full_name, *cls.aliases)
+        )
 
     @classmethod
     def _read_existing(cls, array: AtomArray) -> np.ndarray | None:
-        found = [(n, v) for n in (cls.full_name, *cls.aliases) if (v := get_annotation(array, n, cls.n_body)) is not None]
+        found = [
+            (n, v)
+            for n in (cls.full_name, *cls.aliases)
+            if (v := get_annotation(array, n, cls.n_body)) is not None
+        ]
         if not found:
             return None
         first_name, first = found[0]
@@ -303,7 +348,9 @@ class StandardAnnotationBase(metaclass=_Registry):
     def default_annotation(cls, array: AtomArray) -> np.ndarray:
         """A uniform fill, or an override for structure-dependent defaults."""
         if cls.default_value is NO_DEFAULT or cls.n_body not in (0, 1):
-            message = f"StandardAnnotation `{cls.name}` must implement default_annotation()."
+            message = (
+                f"StandardAnnotation `{cls.name}` must implement default_annotation()."
+            )
             raise NotImplementedError(message)
         shape = () if cls.n_body == 0 else (array.array_length(), *cls.value_shape)
         dtype = cls.storage_dtype()
@@ -316,11 +363,13 @@ class StandardAnnotationBase(metaclass=_Registry):
         """The mask a value annotation implies."""
         if np.issubdtype(cls.storage_dtype(), np.bool_):
             return annotation
-        message = f"StandardAnnotation `{cls.name}` does not define mask_from_annotation()."
+        message = (
+            f"StandardAnnotation `{cls.name}` does not define mask_from_annotation()."
+        )
         raise NotImplementedError(message)
 
     @classmethod
-    def mask(cls, array: AtomArray, default: Any = "generate") -> np.ndarray:  # noqa: ANN401
+    def mask(cls, array: AtomArray, default: Any = "generate") -> np.ndarray:
         """The mask of the stored or generated annotation."""
         annotation = cls._read_existing(array)
         if annotation is None:
@@ -334,7 +383,7 @@ class StandardAnnotationBase(metaclass=_Registry):
         return cls.mask_from_annotation(annotation)
 
     @classmethod
-    def annotation(cls, array: AtomArray, default: Any = "generate") -> np.ndarray:  # noqa: ANN401
+    def annotation(cls, array: AtomArray, default: Any = "generate") -> np.ndarray:
         """The stored annotation, else the generated default (or ``default``)."""
         annotation = cls._read_existing(array)
         if annotation is None:
@@ -348,23 +397,37 @@ class StandardAnnotationBase(metaclass=_Registry):
         return annotation
 
     @classmethod
-    def annotation_and_mask_at_declared_level(cls, array: AtomArray) -> tuple[np.ndarray, np.ndarray]:
+    def annotation_and_mask_at_declared_level(
+        cls, array: AtomArray
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Annotation and mask with one entry per element of the declared level (per residue for residue-level ones)."""
         annotation, mask = cls.annotation(array), cls.mask(array)
         if cls.n_body == 0:
-            return np.asarray(annotation).reshape(1), np.asarray(mask, dtype=bool).reshape(1)
+            return np.asarray(annotation).reshape(1), np.asarray(
+                mask, dtype=bool
+            ).reshape(1)
         n = array.array_length()
-        idx = np.arange(n) if cls.level == Level.ATOM or n == 0 else cls.level.apply(array, np.arange(n), lambda v: v[0])
+        idx = (
+            np.arange(n)
+            if cls.level == Level.ATOM or n == 0
+            else cls.level.apply(array, np.arange(n), lambda v: v[0])
+        )
         return np.asarray(annotation)[idx], np.asarray(mask, dtype=bool)[idx]
 
     @classmethod
-    def set_annotation(cls, array: AtomArray, values: object, *, pairs: object = None) -> None:
+    def set_annotation(
+        cls, array: AtomArray, values: object, *, pairs: object = None
+    ) -> None:
         """Store the value under the canonical name; an alias already on the array is replaced too."""
         if cls.n_body == 2:
             if isinstance(values, AnnotationList2D):
                 ann = values
             else:
-                p = np.zeros((0, 2), dtype=np.int64) if pairs is None else np.asarray(pairs, dtype=np.int64)
+                p = (
+                    np.zeros((0, 2), dtype=np.int64)
+                    if pairs is None
+                    else np.asarray(pairs, dtype=np.int64)
+                )
                 v = np.asarray(values, dtype=cls.storage_dtype())
                 ann = AnnotationList2D(len(array), p, v)
             array.set_annotation(cls.full_name, ann, n_body=2)
@@ -394,9 +457,12 @@ class _ConditionBase(StandardAnnotationBase):
     _prefix = "condition"
     has_ground_truth: ClassVar[bool] = False
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:  # noqa: ANN401
+    def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        cls.has_ground_truth = cls.ground_truth_value.__func__ is not _ConditionBase.ground_truth_value.__func__
+        cls.has_ground_truth = (
+            cls.ground_truth_value.__func__
+            is not _ConditionBase.ground_truth_value.__func__
+        )
 
     @classmethod
     def ground_truth_value(cls, array: AtomArray) -> np.ndarray | None:
@@ -404,10 +470,14 @@ class _ConditionBase(StandardAnnotationBase):
         return None
 
     @classmethod
-    def set_annotation_from_ground_truth(cls, array: AtomArray, mask: np.ndarray) -> None:
+    def set_annotation_from_ground_truth(
+        cls, array: AtomArray, mask: np.ndarray
+    ) -> None:
         """Set the structure-derived value at the masked atoms and the default everywhere else."""
         if cls.n_body != 1 or not cls.has_ground_truth:
-            message = f"{cls.name} must be a one-body condition with a ground-truth value."
+            message = (
+                f"{cls.name} must be a one-body condition with a ground-truth value."
+            )
             raise ValueError(message)
         mask = np.asarray(mask)
         if mask.dtype != np.bool_ or mask.shape != (array.array_length(),):
@@ -517,9 +587,11 @@ class Atomize(StandardAnnotationBase):
 
     @classmethod
     def default_annotation(cls, array: AtomArray) -> np.ndarray:
-        from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+        from foldjet.structure.aw_annotator import ensure_annotations
 
-        ensure_annotations(array, "is_polymer", "is_standard_aa", "is_standard_rna", "is_standard_dna")
+        ensure_annotations(
+            array, "is_polymer", "is_standard_aa", "is_standard_rna", "is_standard_dna"
+        )
         standard = array.is_polymer & (
             array.is_standard_aa
             | array.is_standard_rna
@@ -538,10 +610,18 @@ class NTerminus(_ConditionBase):
 
     @classmethod
     def default_annotation(cls, array: AtomArray) -> np.ndarray:
-        from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+        from foldjet.structure.aw_annotator import ensure_annotations
 
-        ensure_annotations(array, "is_polymer", "is_chain_start", "is_res_start", "within_chain_res_idx")
-        hit = array.is_polymer & (array.within_chain_res_idx == 0) & array.is_chain_start
+        ensure_annotations(
+            array,
+            "is_polymer",
+            "is_chain_start",
+            "is_res_start",
+            "within_chain_res_idx",
+        )
+        hit = (
+            array.is_polymer & (array.within_chain_res_idx == 0) & array.is_chain_start
+        )
         seg = array.get_residue_starts(add_exclusive_stop=True)
         return spread_segment_wise(seg, apply_segment_wise(seg, hit, np.any))
 
@@ -555,17 +635,29 @@ class CTerminus(_ConditionBase):
 
     @classmethod
     def default_annotation(cls, array: AtomArray) -> np.ndarray:
-        from foldjet.structure.aw_annotator import ensure_annotations  # noqa: PLC0415
+        from foldjet.structure.aw_annotator import ensure_annotations
 
-        ensure_annotations(array, "is_polymer", "is_chain_start", "is_res_start", "within_chain_res_idx")
-        chains = array.chain_iid if "chain_iid" in array.get_annotation_categories() else array.chain_id
+        ensure_annotations(
+            array,
+            "is_polymer",
+            "is_chain_start",
+            "is_res_start",
+            "within_chain_res_idx",
+        )
+        chains = (
+            array.chain_iid
+            if "chain_iid" in array.get_annotation_categories()
+            else array.chain_id
+        )
         idx = array.get_annotation("within_chain_res_idx")
         last = np.zeros(len(array), bool)
         for chain in np.unique(chains):
             in_chain = chains == chain
             last |= in_chain & (idx == idx[in_chain].max())
         seg = array.get_residue_starts(add_exclusive_stop=True)
-        return spread_segment_wise(seg, apply_segment_wise(seg, last & array.is_polymer, np.any))
+        return spread_segment_wise(
+            seg, apply_segment_wise(seg, last & array.is_polymer, np.any)
+        )
 
 
 class _Registry2:
@@ -578,8 +670,10 @@ class _Registry2:
         reg = _Registry.registry
         cls = reg.get(name) or reg.get(name.replace("_", "-"))
         if cls is None:  # canonical full name or accepted alias
-            cls = next((c for c in reg.values() if name in (c.full_name, *c.aliases)), None)
-        if cls is None or (self._prefix is not None and cls._prefix != self._prefix):  # noqa: SLF001
+            cls = next(
+                (c for c in reg.values() if name in (c.full_name, *c.aliases)), None
+            )
+        if cls is None or (self._prefix is not None and cls._prefix != self._prefix):
             raise KeyError(name)
         return cls
 
@@ -598,10 +692,14 @@ class _Registry2:
             message = f"no StandardAnnotation named {name!r} is implemented"
             raise AttributeError(message) from None
 
-    def __iter__(self):  # noqa: ANN204
-        return iter(c for c in _Registry.registry.values() if self._prefix in (None, c._prefix))  # noqa: SLF001
+    def __iter__(self):
+        return iter(
+            c for c in _Registry.registry.values() if self._prefix in (None, c._prefix)
+        )
 
-    def get_field_names(self, n_body: int | str = "all", *, include_aliases: bool = False) -> list[str]:
+    def get_field_names(
+        self, n_body: int | str = "all", *, include_aliases: bool = False
+    ) -> list[str]:
         """Canonical (and alias) stored names."""
         names: list[str] = []
         for cls in _Registry.registry.values():
@@ -622,19 +720,30 @@ C_NTR, C_CTR = NTerminus, CTerminus
 
 # registration order of atomworks' own definitions (it fixes the order of saved CIF columns)
 _REG = _Registry.registry
-for _name in ("expsegmin", "expsegmax", "atomize", "sequence", "coordinate", "index", "n-terminus", "c-terminus"):
+for _name in (
+    "expsegmin",
+    "expsegmax",
+    "atomize",
+    "sequence",
+    "coordinate",
+    "index",
+    "n-terminus",
+    "c-terminus",
+):
     _REG[_name] = _REG.pop(_name)
 del _REG, _name
 
 
 def _standard_annotations(self: AtomArray) -> list:
     """The registered standard annotations present on the array, in registry order (what the CIF writer saves)."""
-    from foldjet.structure.cif_out import StandardAnnotationValue  # noqa: PLC0415
+    from foldjet.structure.cif_out import StandardAnnotationValue
 
     out = []
     for cls in _Registry.registry.values():
         if cls.n_body in (0, 1) and cls.has_annotation(self):
-            out.append(StandardAnnotationValue(cls.full_name, cls.n_body, cls.annotation(self)))
+            out.append(
+                StandardAnnotationValue(cls.full_name, cls.n_body, cls.annotation(self))
+            )
     return out
 
 

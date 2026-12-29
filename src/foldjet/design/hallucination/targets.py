@@ -29,9 +29,9 @@ import numpy as np
 import torch
 
 from foldjet.config import get_config
+from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination import bindcraft as bc
 from foldjet.design.hallucination import bindcraft2 as bc2
-from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.mpnn_backend import mpnn_backend
 from foldjet.design.residues import AA_ONE, ATOM37_ORDER, THREE_TO_ONE
@@ -69,6 +69,7 @@ def checkpoint_blocks(padded: int) -> int | None:
     """
     return 1 if padded > _NO_CHECKPOINT_RESIDUES else None
 
+
 __all__ = [
     "Setup",
     "ValidationFold",
@@ -100,7 +101,7 @@ class Setup:
 
 def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     """One protein chain of a structure file as AlphaFold atom37 arrays."""
-    from foldjet.design.structure import read_atoms  # noqa: PLC0415
+    from foldjet.design.structure import read_atoms
 
     atoms = read_atoms(path)
     atoms = atoms[(atoms.chain_id == chain) & ~atoms.hetero]
@@ -159,7 +160,7 @@ def bindcraft_setup(
     ``force_checkpointing``: activation checkpointing on whatever the length (several lanes: one backward per lane must
     fit next to the others).
     """
-    from foldjet.design.af2 import binder_features  # noqa: PLC0415
+    from foldjet.design.af2 import binder_features
 
     notes: list[str] = []
     if version == 2:
@@ -179,7 +180,11 @@ def bindcraft_setup(
     )
     notes.append(
         f"{len(params)} AlphaFold parameter set(s)"
-        + (", one drawn per step and swapped into the captured step's storage" if many else "")
+        + (
+            ", one drawn per step and swapped into the captured step's storage"
+            if many
+            else ""
+        )
     )
 
     chain_data = read_chain(target, chain)
@@ -244,9 +249,13 @@ def load_af2(
     whichever was drawn. Built here, before ``connect`` takes its row views of the fused
     projections. ``select`` is ``None`` with a single set.
     """
-    from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+    from concurrent.futures import ThreadPoolExecutor
 
-    from foldjet.design.af2 import AF2FlatBank, AF2Multimer, read_released_arrays  # noqa: PLC0415
+    from foldjet.design.af2 import (
+        AF2FlatBank,
+        AF2Multimer,
+        read_released_arrays,
+    )
 
     # BindCraft2 hands the template embedder intra-chain pairs only (its features carry
     # ``mask_template_interchain = True``); BindCraft runs ColabDesign's unrestricted one
@@ -254,7 +263,9 @@ def load_af2(
         "mask_template_interchain": bool(
             spec.predictor_gradient.get("mask_template_interchain", False)
         ),
-        "stop_rot_gradient": bool(spec.predictor_gradient.get("stop_rot_gradient", False)),
+        "stop_rot_gradient": bool(
+            spec.predictor_gradient.get("stop_rot_gradient", False)
+        ),
     }
     # the files are read side by side on threads (zip read and CRC release the GIL) while
     # this thread builds the network
@@ -268,15 +279,15 @@ def load_af2(
         # architecture) and copied out, not built as four more networks to have their state read
         for extra, read in zip(params[1:], reads[1:], strict=True):
             model.load_params(extra, _model_name(extra), arrays=read)
-            sets.append({k: v.detach().clone() for k, v in model.af.state_dict().items()})
+            sets.append(
+                {k: v.detach().clone() for k, v in model.af.state_dict().items()}
+            )
     if len(params) > 1:
         model.load_params(sets[0], _model_name(params[0]))
     # One contiguous buffer per set, the module's parameters views into one more: the
     # draw of a parameter set is then a single copy rather than a thousand of them.
     many = len(params) > 1
-    bank = (
-        AF2FlatBank(model, sets, [_model_name(p) for p in params]) if many else None
-    )
+    bank = AF2FlatBank(model, sets, [_model_name(p) for p in params]) if many else None
     del sets
     if bank is None:
         return model, None
@@ -306,18 +317,22 @@ def finish_af2(
     Activation checkpointing, the engine connector (``graph``: connected inside the
     capture) and the backend line -- one place for BindCraft, BindCraft2 and ColabDesign.
     """
-    from foldjet.design import report  # noqa: PLC0415
-    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
-    from foldjet.design.af2.connect import backend_modules as af2_connect_modules  # noqa: PLC0415
-    from foldjet.design.af2.features import padded_length  # noqa: PLC0415
-    from foldjet.design.connector import af2_extent  # noqa: PLC0415
+    from foldjet.design import report
+    from foldjet.design.af2 import connect as af2_connect
+    from foldjet.design.af2.connect import (
+        backend_modules as af2_connect_modules,
+    )
+    from foldjet.design.af2.features import padded_length
+    from foldjet.design.connector import af2_extent
 
     # activation checkpointing recomputes the trunk in the backward (about 11 % of a
     # step); a short enough complex fits one lane's whole backward in memory, so it is
     # off there. The size that decides is the PADDED one: a length bucket makes the
     # captured step run -- and allocate -- at the padded length.
     model.length_bucket = int(length_bucket)  # pad to a multiple of this (0 = exact)
-    padded = padded_length(total_len, af2_extent(model.length_bucket))  # the extent the step really runs at (16 rows on an H100), which also decides the checkpointing
+    padded = padded_length(
+        total_len, af2_extent(model.length_bucket)
+    )  # the extent the step really runs at (16 rows on an H100), which also decides the checkpointing
     blocks = checkpoint_blocks(padded)
     if force_checkpointing:
         blocks = 1
@@ -347,6 +362,7 @@ def finish_af2(
         )
 
     if graph:
+
         def connect() -> Any:
             ctx = af2_connect(model, backend="auto", report=taken)
             return _Announce(ctx, say_backends)
@@ -397,15 +413,43 @@ def _model_name(path: Path) -> str:
 
 
 _STANDARD_CCD_CODES = (
-    "ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE",
-    "LEU", "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL",
-    "UNK", "A", "C", "G", "U", "DA", "DC", "DG", "DT", "N", "DN",
+    "ALA",
+    "ARG",
+    "ASN",
+    "ASP",
+    "CYS",
+    "GLN",
+    "GLU",
+    "GLY",
+    "HIS",
+    "ILE",
+    "LEU",
+    "LYS",
+    "MET",
+    "PHE",
+    "PRO",
+    "SER",
+    "THR",
+    "TRP",
+    "TYR",
+    "VAL",
+    "UNK",
+    "A",
+    "C",
+    "G",
+    "U",
+    "DA",
+    "DC",
+    "DG",
+    "DT",
+    "N",
+    "DN",
 )
 
 
 def _load_native_ccd() -> Any:
     """Open FoldJet's local BioMol LMDB CCD database."""
-    from foldjet.data.ccd.database import CCDDatabase  # noqa: PLC0415
+    from foldjet.data.ccd.database import CCDDatabase
 
     for cand in (
         Path.home() / ".cache" / "foldjet" / "ccd",
@@ -429,34 +473,47 @@ def _native_featurise_chains(
     bucket: int | None = None,
 ) -> dict[str, torch.Tensor]:
     """Featurise protein chains natively via ``foldjet.data.featurise`` (no boltz/esm)."""
-    from foldjet.data.featurise.pipeline import featurise  # noqa: PLC0415
-    from foldjet.data.featurise.query import FoldInput, ProteinChain  # noqa: PLC0415
+    from foldjet.data.featurise.pipeline import featurise
+    from foldjet.data.featurise.query import FoldInput, ProteinChain
 
     chains = tuple(
         ProteinChain(
-            id=cid, raw_sequence=seq, ptms=(), unpaired_msa="", paired_msa="", templates=()
+            id=cid,
+            raw_sequence=seq,
+            ptms=(),
+            unpaired_msa="",
+            paired_msa="",
+            templates=(),
         )
         for cid, seq in sequences
     )
     query = FoldInput(name="hallucination", chains=chains, rng_seeds=(seed,))
     ccd = _load_native_ccd()
-    from foldjet.design.connector import BUCKET, fine_bucket  # noqa: PLC0415
-    from foldjet.models.bucketing import design_token_bucket  # noqa: PLC0415
+    from foldjet.design.connector import BUCKET, fine_bucket
+    from foldjet.models.bucketing import design_token_bucket
 
     total_toks = sum(len(s) for _, s in sequences)
-    if bucket is None and fine_bucket() != BUCKET:  # FJE_TRIATTN_FINE=1: the engine's granule-16 triangle attention takes the extent
+    if (
+        bucket is None and fine_bucket() != BUCKET
+    ):  # FJE_TRIATTN_FINE=1: the engine's granule-16 triangle attention takes the extent
         bucket = fine_bucket()
-    padded = design_token_bucket(total_toks) if bucket is None else -(-total_toks // bucket) * bucket
+    padded = (
+        design_token_bucket(total_toks)
+        if bucket is None
+        else -(-total_toks // bucket) * bucket
+    )
     example = featurise(query, ccd, buckets=(padded,))[0].example
     if spec is not None:
         # the family's own input conventions, as a prediction applies them (``models/io/dense_atoms.py``): the release's reference
         # conformers, no terminal OXT, the self-MSA once, the atom key window
-        from foldjet.data.features import dense_conventions  # noqa: PLC0415
+        from foldjet.data.features import dense_conventions
 
         example = dense_conventions.apply(example, spec)
         example = dense_conventions.apply_after_bucketing(example, spec)
     elif atom_keys_subset != 128:
-        from foldjet.data.features.dense_conventions import widen_key_subset  # noqa: PLC0415
+        from foldjet.data.features.dense_conventions import (
+            widen_key_subset,
+        )
 
         widen_key_subset(example, atom_keys_subset)
     return {
@@ -466,11 +523,15 @@ def _native_featurise_chains(
     }
 
 
-def _ssm_state(model: torch.nn.Module, num_res: int, device: torch.device) -> torch.Tensor:
-    return model._ssm_state(num_res, device)  # noqa: SLF001
+def _ssm_state(
+    model: torch.nn.Module, num_res: int, device: torch.device
+) -> torch.Tensor:
+    return model._ssm_state(num_res, device)
 
 
-def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.device) -> torch.Tensor:
+def _ssm_state_in_graph(
+    model: torch.nn.Module, num_res: int, device: torch.device
+) -> torch.Tensor:
     """``AlphaFold3._ssm_state`` as a CUDA graph can run it: the same truncated normal, drawn by inverse CDF.
 
     ``torch.nn.init.trunc_normal_`` resamples out-of-range entries in a loop that reads the device on the host
@@ -484,7 +545,9 @@ def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.devi
     std = (2.0 / (5.0 * model.evoformer_pair_channel)) ** 0.5
     low = 0.5 * (1.0 + torch.erf(torch.tensor(-3.0 / 2**0.5)).item())
     high = 0.5 * (1.0 + torch.erf(torch.tensor(3.0 / 2**0.5)).item())
-    out = torch.empty(shape, device=device, dtype=torch.float32).uniform_(2 * low - 1, 2 * high - 1)
+    out = torch.empty(shape, device=device, dtype=torch.float32).uniform_(
+        2 * low - 1, 2 * high - 1
+    )
     return out.erfinv_().mul_(std * 2**0.5).clamp_(-3 * std, 3 * std)
 
 
@@ -497,21 +560,34 @@ def _ssm_state_in_graph(model: torch.nn.Module, num_res: int, device: torch.devi
 #: share of the free device memory the kept activations may take.
 
 
-def trunk_kept_blocks(num_res: int, blocks: int, free_bytes: int, passes: int = 1) -> int:
+def trunk_kept_blocks(
+    num_res: int, blocks: int, free_bytes: int, passes: int = 1
+) -> int:
     """How many of ``blocks`` pair-track blocks of a ``num_res``-token fold keep their activations for the backward (the others are
-    checkpointed: their forward runs again in the backward) within ``activation_share`` of ``free_bytes``."""
+    checkpointed: their forward runs again in the backward) within ``activation_share`` of ``free_bytes``.
+    """
     hallucination = get_config().design.hallucination
-    per_block = hallucination.saved_bytes_per_pair_entry * num_res * num_res * passes  # a recycle pass keeps its own copy
-    return int(max(0, min(blocks, hallucination.activation_share * free_bytes // per_block)))
+    per_block = (
+        hallucination.saved_bytes_per_pair_entry * num_res * num_res * passes
+    )  # a recycle pass keeps its own copy
+    return int(
+        max(0, min(blocks, hallucination.activation_share * free_bytes // per_block))
+    )
 
 
-def trunk_plan(model: torch.nn.Module, num_res: int, blocks: int, passes: int = 1) -> tuple[int, bool]:
+def trunk_plan(
+    model: torch.nn.Module, num_res: int, blocks: int, passes: int = 1
+) -> tuple[int, bool]:
     """(the first this-many blocks keep their activations, the rest are checkpointed; run the pair track alone) of a distogram fold."""
     hallucination = get_config().design.hallucination
-    pair_only = hallucination.pair_only and not model.evoformer.spec.msa_single_from_recycle
+    pair_only = (
+        hallucination.pair_only and not model.evoformer.spec.msa_single_from_recycle
+    )
     if hallucination.trunk_ckpt in ("always", "never"):
         return (0 if hallucination.trunk_ckpt == "always" else blocks), pair_only
-    return trunk_kept_blocks(num_res, blocks, torch.cuda.mem_get_info()[0], passes), pair_only
+    return trunk_kept_blocks(
+        num_res, blocks, torch.cuda.mem_get_info()[0], passes
+    ), pair_only
 
 
 def _native_af3_distogram_fold(
@@ -534,8 +610,8 @@ def _native_af3_distogram_fold(
     64-bucket the features are padded to (the pair is cut before the first block, zero-padded after the last; the padded tokens are
     masked either way, so the real block is the same). The engine TriMul's row-padded plane and the transition serve those rows.
     """
-    from foldjet.design.readout import Prediction  # noqa: PLC0415
-    from foldjet.data.features import dense_batch as feat_batch  # noqa: PLC0415
+    from foldjet.data.features import dense_batch as feat_batch
+    from foldjet.design.readout import Prediction
 
     total_len = target_len + binder_len
     cached_batch: dict[int, Any] = {}
@@ -543,9 +619,9 @@ def _native_af3_distogram_fold(
     @contextlib.contextmanager
     def sequence_hooks(soft_sequence: torch.Tensor) -> Iterator[None]:
         """Replace the binder's residue inputs by ``soft_sequence``'s rows, in the family's own layout."""
-        import torch.nn.functional as F  # noqa: PLC0415
+        import torch.nn.functional as F
 
-        from foldjet.data.constants import residue_names  # noqa: PLC0415
+        from foldjet.data.constants import residue_names
 
         classes = residue_names.POLYMER_TYPES_NUM_WITH_UNKNOWN_AND_GAP
         first, last = target_len, total_len
@@ -556,17 +632,31 @@ def _native_af3_distogram_fold(
             new = F.pad(binder, (0, columns - binder.shape[-1])).to(rows.dtype)
             return torch.cat([rows[:first], new, rows[last:]], dim=0)
 
-        def embedder(res_type: torch.Tensor, profile: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        def embedder(
+            res_type: torch.Tensor, profile: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor]:
             # profile = [31 classes | mean deletion]: the profile classes follow the residue type,
             # the deletion column is the featuriser's
             keep = profile[first:last, classes:]
-            mixed = torch.cat([F.pad(binder, (0, classes - binder.shape[-1])).to(profile.dtype), keep], dim=-1)
-            return put(res_type, classes), torch.cat([profile[:first], mixed, profile[last:]], dim=0)
+            mixed = torch.cat(
+                [
+                    F.pad(binder, (0, classes - binder.shape[-1])).to(profile.dtype),
+                    keep,
+                ],
+                dim=-1,
+            )
+            return put(res_type, classes), torch.cat(
+                [profile[:first], mixed, profile[last:]], dim=0
+            )
 
         def msa_rows(rows: torch.Tensor) -> torch.Tensor:
-            width = classes + 1  # the residue classes of ``create_msa_feat`` and the mask class
+            width = (
+                classes + 1
+            )  # the residue classes of ``create_msa_feat`` and the mask class
             query = F.pad(binder, (0, width - binder.shape[-1])).to(rows.dtype)
-            head = torch.cat([rows[0, :first, :width], query, rows[0, last:, :width]], dim=0)
+            head = torch.cat(
+                [rows[0, :first, :width], query, rows[0, last:, :width]], dim=0
+            )
             row0 = torch.cat([head, rows[0, :, width:]], dim=-1)
             return torch.cat([row0[None], rows[1:]], dim=0)
 
@@ -598,8 +688,20 @@ def _native_af3_distogram_fold(
                 cached_batch[fid] = batch_data
         # Inject differentiable soft_sequence into token target_feat via straight-through
         model.num_recycles = num_recycles + 1
-        hooks = sequence_hooks(soft_sequence) if sequence_inputs else contextlib.nullcontext()
-        with torch.set_grad_enabled(True), torch.autocast("cuda", dtype=torch.bfloat16, enabled=model.activation_dtype == torch.bfloat16), hooks:
+        hooks = (
+            sequence_hooks(soft_sequence)
+            if sequence_inputs
+            else contextlib.nullcontext()
+        )
+        with (
+            torch.set_grad_enabled(True),
+            torch.autocast(
+                "cuda",
+                dtype=torch.bfloat16,
+                enabled=model.activation_dtype == torch.bfloat16,
+            ),
+            hooks,
+        ):
             target_feat, structure_feat = model.create_target_feat_embedding(batch_data)
             if sequence_inputs:
                 seq_pad = target_feat
@@ -607,15 +709,16 @@ def _native_af3_distogram_fold(
                 # Blend differentiable sequence gradient onto the restype slice of target_feat
                 width = min(soft_sequence.shape[-1], target_feat.shape[-1])
                 seq_pad = target_feat.clone()
-                seq_pad[:total_len, :width] = (
-                    soft_sequence[:total_len, :width].to(target_feat.dtype)
-                    + (
-                        target_feat[:total_len, :width]
-                        - soft_sequence[:total_len, :width].detach().to(target_feat.dtype)
-                    )
+                seq_pad[:total_len, :width] = soft_sequence[:total_len, :width].to(
+                    target_feat.dtype
+                ) + (
+                    target_feat[:total_len, :width]
+                    - soft_sequence[:total_len, :width].detach().to(target_feat.dtype)
                 )
             embeddings = {
-                "pair": (_ssm_state_in_graph if fresh_batches else _ssm_state)(model, batch_data.num_res, seq_pad.device),
+                "pair": (_ssm_state_in_graph if fresh_batches else _ssm_state)(
+                    model, batch_data.num_res, seq_pad.device
+                ),
                 "single": torch.zeros(
                     [batch_data.num_res, model.evoformer_seq_channel],
                     dtype=torch.float32,
@@ -625,40 +728,72 @@ def _native_af3_distogram_fold(
                 "structure_target_feat": structure_feat,
             }
             passes = num_recycles + 1
-            from torch.utils.checkpoint import checkpoint as _ckpt  # noqa: PLC0415
+            from torch.utils.checkpoint import checkpoint as _ckpt
 
             orig_blocks = list(model.evoformer.trunk_pairformer)
             try:
-                kept, pair_only = trunk_plan(model, batch_data.num_res, len(orig_blocks), passes)
+                kept, pair_only = trunk_plan(
+                    model, batch_data.num_res, len(orig_blocks), passes
+                )
                 rows = -(-total_len // ragged_rows) * ragged_rows if ragged_rows else 0
                 for index, blk in enumerate(orig_blocks):
                     orig_fwd = blk.forward
 
-                    def _make_block(fn: Any, blk: Any = blk, checkpointed: bool = index >= kept, last: bool = index == len(orig_blocks) - 1) -> Any:
+                    def _make_block(
+                        fn: Any,
+                        blk: Any = blk,
+                        checkpointed: bool = index >= kept,
+                        last: bool = index == len(orig_blocks) - 1,
+                    ) -> Any:
                         def _wrapped(*a: Any, **kw: Any) -> Any:
-                            ragged = bool(ragged_rows) and len(a) >= 2 and not kw and a[0].ndim == 4
-                            if ragged and a[0].shape[1] > rows:  # the first block: the pair is cut to the real tokens
+                            ragged = (
+                                bool(ragged_rows)
+                                and len(a) >= 2
+                                and not kw
+                                and a[0].ndim == 4
+                            )
+                            if (
+                                ragged and a[0].shape[1] > rows
+                            ):  # the first block: the pair is cut to the real tokens
                                 a = (a[0][:, :rows, :rows], *a[1:])
-                            if ragged and a[1].shape[-1] > rows:  # every block is handed the full key mask
+                            if (
+                                ragged and a[1].shape[-1] > rows
+                            ):  # every block is handed the full key mask
                                 a = (a[0], a[1][..., :rows], *a[2:])
                             out = _run(*a, **kw)
-                            if ragged and last and out.ndim == 4 and out.shape[1] == rows:
-                                import torch.nn.functional as F  # noqa: PLC0415
+                            if (
+                                ragged
+                                and last
+                                and out.ndim == 4
+                                and out.shape[1] == rows
+                            ):
+                                import torch.nn.functional as F
 
                                 pad = batch_data.num_res - rows
                                 out = F.pad(out, (0, 0, 0, pad, 0, pad))
                             return out
 
                         def _run(*a: Any, **kw: Any) -> Any:
-                            if pair_only and hasattr(blk, "pair_track") and len(a) >= 2 and not kw:
+                            if (
+                                pair_only
+                                and hasattr(blk, "pair_track")
+                                and len(a) >= 2
+                                and not kw
+                            ):
                                 # the distogram reads the pair, which the single track never feeds: run the pair track alone
                                 # (the single stays what it was; nothing reads it)
-                                pair = _ckpt(blk.pair_track, *a[:2], use_reentrant=False) if checkpointed else blk.pair_track(*a[:2])
+                                pair = (
+                                    _ckpt(blk.pair_track, *a[:2], use_reentrant=False)
+                                    if checkpointed
+                                    else blk.pair_track(*a[:2])
+                                )
                                 return (pair, *a[2:3]) if len(a) > 2 else pair
                             if not checkpointed:
                                 return fn(*a, **kw)
                             if kw:
-                                return _ckpt(lambda *x: fn(*x, **kw), *a, use_reentrant=False)
+                                return _ckpt(
+                                    lambda *x: fn(*x, **kw), *a, use_reentrant=False
+                                )
                             return _ckpt(fn, *a, use_reentrant=False)
 
                         return _wrapped
@@ -719,7 +854,7 @@ def boltzdesign1_setup(
 
 def _boltz_yaml_chains(target: Path) -> tuple[list[tuple[str, str]], list[str]]:
     """The protein chains of a Boltz yaml as ``(id, sequence)`` and every chain id it names."""
-    import yaml  # noqa: PLC0415
+    import yaml
 
     data = yaml.safe_load(target.read_text())
     seq_entries: list[tuple[str, str]] = []
@@ -765,8 +900,8 @@ def _boltz_distogram_setup(
     ``tight``: run the 16-row extent of an H100 (:func:`foldjet.design.connector.boltz_extent`) instead of the 64 bucket, the granule-16 triangle attention and the D128
     row-padded triangle multiplication on for the capture (:func:`~foldjet.design.connector.boltz_fine_kernels`; a graph run only); Mosaic and BoltzDesign1 (a multiple of 64 keeps the bucket: no rows to save).
     """
-    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
-    from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
+    from foldjet.design.hallucination.spec import AA_ALPHABET
+    from foldjet.models.loading import load_checkpoint
 
     tag = {"boltzdesign1": "bd1"}.get(model_name, model_name)
     notes = [f"native FoldJet Boltz distogram, {recycles} recycles, engine trunk"]
@@ -775,15 +910,25 @@ def _boltz_distogram_setup(
     seq_entries = [*seq_entries, (binder_id, placeholder * binder_length)]
     _mark(f"{tag}.yaml")
 
-    from foldjet.design import connector  # noqa: PLC0415
+    from foldjet.design import connector
 
-    extent = connector.boltz_extent(connector.BUCKET) if tight and graph and bucket is None else connector.BUCKET
+    extent = (
+        connector.boltz_extent(connector.BUCKET)
+        if tight and graph and bucket is None
+        else connector.BUCKET
+    )
     n_tokens = len(target_seq) + binder_length
-    if extent != connector.BUCKET and -(-n_tokens // extent) * extent >= -(-n_tokens // connector.BUCKET) * connector.BUCKET:
+    if (
+        extent != connector.BUCKET
+        and -(-n_tokens // extent) * extent
+        >= -(-n_tokens // connector.BUCKET) * connector.BUCKET
+    ):
         extent = connector.BUCKET  # no rows saved (a multiple of 64): the 64-bucket kernels are the faster route there (the same extent: nothing to gain, and no second kernel set to capture)
     if extent != connector.BUCKET:
         bucket = extent
-    feats = _native_featurise_chains(seq_entries, device=device, seed=seed, bucket=bucket)
+    feats = _native_featurise_chains(
+        seq_entries, device=device, seed=seed, bucket=bucket
+    )
     _mark(f"{tag}.featurised")
     aa_to_idx = {c: i for i, c in enumerate(AA_ALPHABET)}
     target_aatype = torch.tensor(
@@ -801,7 +946,11 @@ def _boltz_distogram_setup(
     )
     model.eval()
     _mark(f"{tag}.model_loaded")
-    _say_engine_backends(model_name, "Boltz trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected", model)
+    _say_engine_backends(
+        model_name,
+        "Boltz trunk on engine modules via FoldJet AlphaFold3; no Triton kernel is connected",
+        model,
+    )
     spec = dataclasses.replace(spec_for(model_name), num_recycles=recycles)
     stages = [s for s in spec.stages if s.kind != "semigreedy"]
     notes.append("native FoldJet model (zero boltz package dependency)")
@@ -823,7 +972,11 @@ def _boltz_distogram_setup(
         device=device,
         dtype=torch.float32,
     )
-    scope = (lambda: connector.boltz_fine_kernels(connector.BUCKET)) if extent != connector.BUCKET else None  # entered inside the capture
+    scope = (
+        (lambda: connector.boltz_fine_kernels(connector.BUCKET))
+        if extent != connector.BUCKET
+        else None
+    )  # entered inside the capture
     return Setup(loop, stages, scope, None, None, graph, notes, keep=[model])
 
 
@@ -908,16 +1061,20 @@ def ef2inv_setup(
     graph: bool = True,
 ) -> Setup:
     """ef2inv on FoldJet's native ESMFold2 + vendored ESM-C (zero ``esm`` package)."""
-    from foldjet.design.hallucination import ef2inv  # noqa: PLC0415
-    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
-    from foldjet.models.loading import load_checkpoint  # noqa: PLC0415
+    from foldjet.design.hallucination import ef2inv
+    from foldjet.design.hallucination.spec import AA_ALPHABET
+    from foldjet.models.loading import load_checkpoint
 
     del ccd
-    notes = [f"{len(models)} native FoldJet ESMFold2 replicate(s), engine trunk (zero esm pkg)"]
+    notes = [
+        f"{len(models)} native FoldJet ESMFold2 replicate(s), engine trunk (zero esm pkg)"
+    ]
     chain_data = read_chain(target, chain)
     target_sequence = str(chain_data["sequence"])
     target_len = len(target_sequence)
-    on_device = graph and len(models) == 1 and esmc is not None  # one CUDA graph over the whole step (ef2inv_device)
+    on_device = (
+        graph and len(models) == 1 and esmc is not None
+    )  # one CUDA graph over the whole step (ef2inv_device)
     complex_ = None
 
     nets = []
@@ -925,7 +1082,7 @@ def ef2inv_setup(
     lm = None
     if esmc is not None:
         # the released weights through the native loader (`from_pretrained(path)` leaves every `esmc.*` key at random init)
-        from foldjet.modules.language_model import load_esmc_masked_lm  # noqa: PLC0415
+        from foldjet.modules.language_model import load_esmc_masked_lm
 
         lm = load_esmc_masked_lm(str(esmc), device=device, dtype=torch.bfloat16)
         _mark("ef2.esmc_loaded")
@@ -943,7 +1100,11 @@ def ef2inv_setup(
         nets.append(net)
         folds.append(
             _native_af3_distogram_fold(
-                net, target_len=target_len, binder_len=binder_length, fresh_batches=on_device, ragged_rows=int(get_config().design.hallucination.ragged_rows)
+                net,
+                target_len=target_len,
+                binder_len=binder_length,
+                fresh_batches=on_device,
+                ragged_rows=int(get_config().design.hallucination.ragged_rows),
             )
         )
         _mark(f"ef2.model{len(nets)}_loaded")
@@ -954,10 +1115,10 @@ def ef2inv_setup(
     if lm is not None:
         # the folding tower and the masked LM are the same release: build the tower on
         # the LM's storage instead of reading 12.7 GB twice
-        from foldjet.design.generation.driver import switched_off  # noqa: PLC0415
-        from foldjet.models import checkpoints  # noqa: PLC0415
-        from foldjet.models.io.language import _install_plan  # noqa: PLC0415
-        from foldjet.modules import language_model as _lm_mod  # noqa: PLC0415
+        from foldjet.design.generation.driver import switched_off
+        from foldjet.models import checkpoints
+        from foldjet.models.io.language import _install_plan
+        from foldjet.modules import language_model as _lm_mod
 
         try:
             same = _lm_mod.same_esmc_weights(esmc, checkpoints.resolve("esmc-6b"))
@@ -987,9 +1148,13 @@ def ef2inv_setup(
             )
             # ESMFold2 folds from ESM-C's pair read through the release's shim (`<model>.lm.npz` beside the blob); a fold
             # without it is refused by the model. The pair is the one of the current (argmax) binder sequence.
-            language_model = getattr(getattr(nets[0], "spec", None), "language_model", None)
+            language_model = getattr(
+                getattr(nets[0], "spec", None), "language_model", None
+            )
             if language_model is not None:
-                from foldjet.models.io.dense_atoms import _language_features  # noqa: PLC0415
+                from foldjet.models.io.dense_atoms import (
+                    _language_features,
+                )
 
                 got.update(
                     _language_features(
@@ -1016,10 +1181,12 @@ def ef2inv_setup(
 
     if on_device:
         # the binder's features and ESM-C pair from the device argmax: no host read, no host featurisation, one CUDA graph
-        from foldjet.design.hallucination.ef2inv_device import DeviceComplex  # noqa: PLC0415
-        from foldjet.models.io import language  # noqa: PLC0415
+        from foldjet.design.hallucination.ef2inv_device import (
+            DeviceComplex,
+        )
+        from foldjet.models.io import language
 
-        complex_ = DeviceComplex(  # noqa: F841
+        complex_ = DeviceComplex(
             target_sequence=target_sequence,
             binder_length=binder_length,
             letters=AA_ALPHABET,
@@ -1041,20 +1208,34 @@ def ef2inv_setup(
         )
         _mark("ef2.device_features")
 
-        def fold(feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1) -> Any:  # noqa: F811
+        def fold(
+            feats: Any, *, soft_sequence: torch.Tensor, num_recycles: int = 1
+        ) -> Any:
             del feats
             index = soft_sequence[target_len:].detach().argmax(-1)
             on_device_feats = complex_.features(index)
-            pair = extra_grad.take_pair(torch.bfloat16) if extra_grad is not None else None
-            on_device_feats["lm_pair"] = pair if pair is not None else complex_.lm_pair(index, tower=tower, shim=shim, dtype=torch.bfloat16)
-            return folds[0](on_device_feats, soft_sequence=soft_sequence, num_recycles=num_recycles)
+            pair = (
+                extra_grad.take_pair(torch.bfloat16) if extra_grad is not None else None
+            )
+            on_device_feats["lm_pair"] = (
+                pair
+                if pair is not None
+                else complex_.lm_pair(
+                    index, tower=tower, shim=shim, dtype=torch.bfloat16
+                )
+            )
+            return folds[0](
+                on_device_feats, soft_sequence=soft_sequence, num_recycles=num_recycles
+            )
 
         notes.append(
             "whole step is one CUDA graph: binder features and ESM-C pair built on the device from the argmax (ef2inv_device)"
         )
     _say_engine_backends(
-        "ef2inv", "ESMFold2 trunk and ESM-C tower on engine modules; no Triton kernel is connected",
-        nets[0], lm_cache.get("tower"),
+        "ef2inv",
+        "ESMFold2 trunk and ESM-C tower on engine modules; no Triton kernel is connected",
+        nets[0],
+        lm_cache.get("tower"),
     )
 
     def select(chosen: list[int]) -> None:
@@ -1067,11 +1248,17 @@ def ef2inv_setup(
     bins = spec_for("ef2inv").bins
     if int(breaks.numel()) + 1 != bins.bins:
         first, last = float(breaks[0]), float(breaks[-1])
-        if not torch.allclose(breaks, torch.linspace(first, last, int(breaks.numel())), atol=1e-3):
+        if not torch.allclose(
+            breaks, torch.linspace(first, last, int(breaks.numel())), atol=1e-3
+        ):
             msg = "the distogram head's edges are not evenly spaced; ef2inv's bin ladder does not describe them"
             raise ValueError(msg)
-        bins = dataclasses.replace(bins, bins=int(breaks.numel()) + 1, first=first, last=last, above=last + 5.0)
-        notes.append(f"distogram head: {bins.bins} bins {first:.2f}-{last:.2f} A (read off the checkpoint)")
+        bins = dataclasses.replace(
+            bins, bins=int(breaks.numel()) + 1, first=first, last=last, above=last + 5.0
+        )
+        notes.append(
+            f"distogram head: {bins.bins} bins {first:.2f}-{last:.2f} A (read off the checkpoint)"
+        )
     spec = dataclasses.replace(
         spec_for("ef2inv"),
         bins=bins,
@@ -1080,7 +1267,11 @@ def ef2inv_setup(
         sample_models=len(models) > 1,
     )
     extra_grad = ef2inv.pseudo_perplexity_gradient(lm) if lm is not None else None
-    if extra_grad is not None and complex_ is not None and not switched_off("ef2jointlm"):
+    if (
+        extra_grad is not None
+        and complex_ is not None
+        and not switched_off("ef2jointlm")
+    ):
         extra_grad.attach(tower, complex_, shim)
     loop = Hallucination(
         fold,
@@ -1093,7 +1284,9 @@ def ef2inv_setup(
         dtype=torch.float32,
         extra_gradients=extra_grad,
         select_models=select,
-        frozen_weights=on_device and len(models) == 1 and not switched_off("ef2staticw"),
+        frozen_weights=on_device
+        and len(models) == 1
+        and not switched_off("ef2staticw"),
     )
     return Setup(
         loop,
@@ -1107,9 +1300,11 @@ def ef2inv_setup(
     )
 
 
-def _say_engine_backends(model: str, detail: str, net: torch.nn.Module, tower: torch.nn.Module | None = None) -> None:
+def _say_engine_backends(
+    model: str, detail: str, net: torch.nn.Module, tower: torch.nn.Module | None = None
+) -> None:
     """Print the unified backend line (design/report.py): the engine module classes of the folding network (and ESM-C tower), by backend."""
-    from foldjet.design import report  # noqa: PLC0415
+    from foldjet.design import report
 
     counts: dict[str, dict[str, int]] = {}
 
@@ -1118,10 +1313,17 @@ def _say_engine_backends(model: str, detail: str, net: torch.nn.Module, tower: t
             per = counts.setdefault(str(entry["op"]), {})
             per[str(entry["backend"])] = per.get(str(entry["backend"]), 0) + 1
 
-    add(getattr(net, "foldjet_load_report", {}).get("engine_backends", {}).get("modules", {}))
+    add(
+        getattr(net, "foldjet_load_report", {})
+        .get("engine_backends", {})
+        .get("modules", {})
+    )
     if tower is not None:
         add(getattr(tower, "foldjet_engine_report", {}))
-    modules = {op: ", ".join(f"{b} x{n}" for b, n in sorted(per.items())) for op, per in sorted(counts.items())}
+    modules = {
+        op: ", ".join(f"{b} x{n}" for b, n in sorted(per.items()))
+        for op, per in sorted(counts.items())
+    }
     report.say_backends(model, modules, detail=detail)
 
 
@@ -1135,7 +1337,7 @@ def _unwrap_checkpoints(model: torch.nn.Module) -> int:
     at design lengths the memory it saves is not needed here: the instance attribute is
     deleted and the class's own ``forward`` runs.
     """
-    import functools  # noqa: PLC0415
+    import functools
 
     removed = 0
     for module in model.modules():
@@ -1218,7 +1420,7 @@ class ValidationFold:
         if length not in self._blank:
             build = self._build_blank
             if build is None:
-                from foldjet.design.af2 import blank_features  # noqa: PLC0415
+                from foldjet.design.af2 import blank_features
 
                 def build(size: int) -> Mapping[str, torch.Tensor]:
                     return blank_features([size], device=self.device)
@@ -1277,13 +1479,13 @@ class ValidationFold:
 
     def _capture(self, *, alone: bool, recycles: int) -> Any:
         """Capture this shape, or remember that it was refused."""
-        from foldjet.design.graphs import capture_step  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step
 
         started = time.perf_counter()
         buffer = torch.zeros(self.binder_len, self.width, device=self.device)
         around = None
         if len(getattr(self.bank, "banks", ())) > 1:
-            from foldjet_engine.capture import mutable_weights  # noqa: PLC0415
+            from foldjet_engine.capture import mutable_weights
 
             around = mutable_weights()
         try:
@@ -1308,12 +1510,12 @@ class ValidationFold:
     def __call__(
         self,
         sequence: str,
-        alone: bool,  # noqa: FBT001 - the stage's own call signature
+        alone: bool,
         index: int,
         recycles: int,
     ) -> Any:
         """Fold ``sequence`` on held-out set ``index``, into its own tensors."""
-        from foldjet.design.hallucination import validate  # noqa: PLC0415
+        from foldjet.design.hallucination import validate
 
         with phase("validate.swap"):
             self.bank.activate(index)
@@ -1362,21 +1564,26 @@ def bindcraft2_validator(
     refolds run on a model of their own (the design's parameters live in the captured
     step's storage and are not to be swapped), connected to the engine like the design's.
     """
-    from foldjet.design.af2 import AF2FlatBank, AF2Multimer  # noqa: PLC0415
-    from foldjet.design.af2 import connect as af2_connect  # noqa: PLC0415
-    from foldjet.design.hallucination import validate  # noqa: PLC0415
+    from foldjet.design.af2 import AF2FlatBank, AF2Multimer
+    from foldjet.design.af2 import connect as af2_connect
+    from foldjet.design.hallucination import validate
 
     loaded = bc2.load_settings(settings)
     loop = setup.loop
     backend = mpnn_backend or _mpnn_backend(device)
     net = validate.load_mpnn(mpnn, backend=backend, device=device)
     model = AF2Multimer.from_released_params(
-        validation[0], _model_name(validation[0]), mask_template_interchain=True, stop_rot_gradient=False
+        validation[0],
+        _model_name(validation[0]),
+        mask_template_interchain=True,
+        stop_rot_gradient=False,
     ).to(device)
     sets = [{k: v.detach().clone() for k, v in model.af.state_dict().items()}]
     for extra in validation[1:]:
         other = AF2Multimer.from_released_params(extra, _model_name(extra))
-        sets.append({k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()})
+        sets.append(
+            {k: v.detach().clone().to(device) for k, v in other.af.state_dict().items()}
+        )
         del other
     model.set_activation_checkpointing(None)
     # the held-out sets live in one flat bank, so drawing one is a single copy into the

@@ -37,7 +37,7 @@ def _inputs(dtype=torch.float32) -> tuple[torch.Tensor, ...]:
     )
 
 
-def test_fp32_inputs_are_cast_once_under_autocast_and_the_output_keeps_the_input_dtype():  # noqa: E501 - test name is a pass-token node id
+def test_fp32_inputs_are_cast_once_under_autocast_and_the_output_keeps_the_input_dtype():
     stack, calls = _stack()
     act, mask, single, pair = _inputs()
     with torch.autocast("cpu", dtype=torch.bfloat16):

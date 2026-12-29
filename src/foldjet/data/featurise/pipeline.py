@@ -302,7 +302,7 @@ def featurise(
     out = []
     for seed in query.rng_seeds:
         if verbose:
-            print(f"Featurising {query.name} with rng_seed {seed}.")  # noqa: T201 - CLI progress
+            print(f"Featurising {query.name} with rng_seed {seed}.")
         out.append(
             featurise_seed(
                 query,

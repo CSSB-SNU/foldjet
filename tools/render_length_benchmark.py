@@ -174,7 +174,7 @@ def compact_row(row: dict) -> dict:
     return row
 
 
-def model_table(model: str, targets: list[str], index: dict, cell) -> list[str]:  # noqa: ANN001 - local formatter
+def model_table(model: str, targets: list[str], index: dict, cell) -> list[str]:
     lines: list[str] = []
     lines += [
         f"### {MODELS[model]}",

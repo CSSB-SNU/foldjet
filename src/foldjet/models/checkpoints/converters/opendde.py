@@ -77,7 +77,7 @@ _TEMPLATE_COLUMNS = (
 
 def load(checkpoint: Path) -> dict[str, np.ndarray]:
     """Load the release's state dict as float32 arrays, ``module.`` dropped."""
-    import torch  # noqa: PLC0415 - only conversion reads a PyTorch release
+    import torch
 
     loaded = torch.load(Path(checkpoint).expanduser(), map_location="cpu")
     return numpy_state(strip_prefix(loaded["model"]))
@@ -97,7 +97,7 @@ class _Read(dict):
 
 def check(model: str, state: State) -> None:
     """Refuse a release whose widths or block counts are not ``model``'s spec."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     spec = SPECS[FAMILIES[model]]
     dims = protenix.dimensions(state)

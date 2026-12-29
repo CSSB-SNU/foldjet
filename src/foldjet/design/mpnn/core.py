@@ -79,11 +79,17 @@ def load_model(
     (``ligandmpnn_v_32_*.pt``) are told apart by their contents. The engine raises
     ``BackendUnsupported`` rather than falling back.
     """
-    if state is None and str(checkpoint).endswith(".npz"):  # BindCraft2's Haiku ProteinMPNN variants
-        from foldjet.design.mpnn.haiku import released_state  # noqa: PLC0415
+    if state is None and str(checkpoint).endswith(
+        ".npz"
+    ):  # BindCraft2's Haiku ProteinMPNN variants
+        from foldjet.design.mpnn.haiku import released_state
 
         state = released_state(str(checkpoint))
-    released = torch.load(checkpoint, map_location="cpu", weights_only=True) if state is None else state
+    released = (
+        torch.load(checkpoint, map_location="cpu", weights_only=True)
+        if state is None
+        else state
+    )
     if "model_state_dict" not in released or "num_edges" not in released:
         message = f"{checkpoint}: not a released ProteinMPNN / LigandMPNN checkpoint"
         raise ValueError(message)
@@ -93,7 +99,9 @@ def load_model(
         load_ligand_state_dict(model, released["model_state_dict"])
     else:
         config = ProteinMPNNConfig(
-            k_neighbors=int(released["num_edges"]), neighbor_scale=30, ca_only="W_v.weight" in released["model_state_dict"]
+            k_neighbors=int(released["num_edges"]),
+            neighbor_scale=30,
+            ca_only="W_v.weight" in released["model_state_dict"],
         )
         model = ProteinMPNN(config, backend=backend)
         load_dauparas_state_dict(model, released["model_state_dict"])
@@ -139,20 +147,31 @@ class _Orders:
         self.graph = None
 
     def _capture(self, tokens: torch.Tensor, order: torch.Tensor) -> None:
-        from foldjet.design.mpnn.generate import uncached_autocast  # noqa: PLC0415
-        from foldjet.design.graphs import capture_step  # noqa: PLC0415
+        from foldjet.design.graphs import capture_step
+        from foldjet.design.mpnn.generate import uncached_autocast
 
         self.order = order[0:1].clone()
         self.tokens = tokens.clone()
-        def warm(_index: int) -> None:  # the kernels compile and their configs are read here
+
+        def warm(
+            _index: int,
+        ) -> None:  # the kernels compile and their configs are read here
             self.total = torch.zeros_like(
-                log_probabilities(self.model, self.encoded, self.tokens, self.order, self.patch)
+                log_probabilities(
+                    self.model, self.encoded, self.tokens, self.order, self.patch
+                )
             )
 
         def body() -> None:
-            self.total.add_(log_probabilities(self.model, self.encoded, self.tokens, self.order, self.patch))
+            self.total.add_(
+                log_probabilities(
+                    self.model, self.encoded, self.tokens, self.order, self.patch
+                )
+            )
 
-        self.graph, _ = capture_step(body, warmup=3, warm=warm, around=uncached_autocast())
+        self.graph, _ = capture_step(
+            body, warmup=3, warm=warm, around=uncached_autocast()
+        )
 
     def __call__(self, tokens: torch.Tensor, order: torch.Tensor) -> torch.Tensor:
         """Sum the teacher-forced passes of ``tokens`` over every row of ``order``."""

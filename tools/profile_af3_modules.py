@@ -78,7 +78,7 @@ class StageTimer:
 
         # The sampler wrapper (seed binding) is an instance attribute, so time
         # the complete sampling loop around it: noise, augmentation and denoising.
-        sample = model._sample_diffusion  # noqa: SLF001 - profiling hook
+        sample = model._sample_diffusion
 
         def timed_sample(*args: Any, **kwargs: Any) -> Any:
             self._begin("sampling_loop")
@@ -87,7 +87,7 @@ class StageTimer:
             finally:
                 self._end("sampling_loop")
 
-        model._sample_diffusion = timed_sample  # noqa: SLF001 - profiling hook
+        model._sample_diffusion = timed_sample
 
         def begin_forward(*_: Any) -> None:
             self._reset()
@@ -228,7 +228,7 @@ def main() -> int:
     }
     (out / "profile.json").write_text(json.dumps(summary, indent=2) + "\n")
     (out / "profile.md").write_text(table + "\n")
-    print(table, flush=True)  # noqa: T201 - CLI output contract
+    print(table, flush=True)
     return 0
 
 

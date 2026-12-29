@@ -1,4 +1,3 @@
-# ruff: noqa: T201, PLC0415, INP001, PTH123
 """Per-step fingerprints of an RFD4 autoencoder training run, to find where two runs part.
 
 usage: FOLDJET_TRACE=out.jsonl [TRACE_BATCH=1] python ae_trace.py design train --model autoencoder ...   (the ``foldjet`` console, traced)
@@ -26,11 +25,19 @@ _PATCHED = ae_train.graph_training_step
 
 if os.environ.get("DETERMINISTIC"):
     # every PyTorch op without a deterministic implementation warns the first time it runs (which one is the finding)
-    torch.use_deterministic_algorithms(True, warn_only=True)  # noqa: FBT003
+    torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def _md5(tensor: torch.Tensor) -> str:
-    return hashlib.md5(tensor.detach().cpu().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()).hexdigest()  # noqa: S324
+    return hashlib.md5(
+        tensor.detach()
+        .cpu()
+        .contiguous()
+        .reshape(-1)
+        .view(torch.uint8)
+        .numpy()
+        .tobytes()
+    ).hexdigest()
 
 
 def _sums(tensors: list[torch.Tensor]) -> torch.Tensor:
@@ -38,7 +45,7 @@ def _sums(tensors: list[torch.Tensor]) -> torch.Tensor:
 
 
 @contextlib.contextmanager
-def _traced(**kwargs):  # noqa: ANN003, ANN202
+def _traced(**kwargs):
     from rfproteina.partial_autoencoder.autoencoder import AutoEncoder
 
     rows: list[dict] = []
@@ -46,20 +53,34 @@ def _traced(**kwargs):  # noqa: ANN003, ANN202
     with _PATCHED(**kwargs) as runners:
         inner = AutoEncoder.training_step
 
-        def step(self, batch, batch_idx):  # noqa: ANN001, ANN202
+        def step(self, batch, batch_idx):
             params = [p for p in self.parameters() if p.requires_grad]
-            row: dict = {"step": batch_idx, "global_step": int(self.global_step), "before": _sums([p.data for p in params])}
+            row: dict = {
+                "step": batch_idx,
+                "global_step": int(self.global_step),
+                "before": _sums([p.data for p in params]),
+            }
             names[:] = [n for n, p in self.named_parameters() if p.requires_grad]
             if os.environ.get("TRACE_BATCH"):
-                data = {k: _md5(v) for k, v in sorted(batch.items()) if isinstance(v, torch.Tensor)}
+                data = {
+                    k: _md5(v)
+                    for k, v in sorted(batch.items())
+                    if isinstance(v, torch.Tensor)
+                }
                 row["batch_parts"] = data
-                row["batch"] = hashlib.md5(json.dumps(data).encode()).hexdigest()  # noqa: S324
+                row["batch"] = hashlib.md5(json.dumps(data).encode()).hexdigest()
             result = inner(self, batch, batch_idx)
-            row["loss"] = result.detach().float().clone() if result is not None else None
+            row["loss"] = (
+                result.detach().float().clone() if result is not None else None
+            )
             grads = [p.grad for p in params if p.grad is not None]
             if grads:
                 row["grads"] = _sums(grads)
-                row["grad_norm"] = torch.stack([g.detach().double().pow(2).sum() for g in grads]).sum().sqrt()
+                row["grad_norm"] = (
+                    torch.stack([g.detach().double().pow(2).sum() for g in grads])
+                    .sum()
+                    .sqrt()
+                )
             rows.append(row)
             return result
 
@@ -71,14 +92,20 @@ def _traced(**kwargs):  # noqa: ANN003, ANN202
             torch.cuda.synchronize()
             with open(os.environ["FOLDJET_TRACE"], "w") as out:
                 for row in rows:
-                    record = {k: v for k, v in row.items() if not isinstance(v, torch.Tensor)}
-                    record["loss"] = float(row["loss"]).hex() if row["loss"] is not None else None
+                    record = {
+                        k: v for k, v in row.items() if not isinstance(v, torch.Tensor)
+                    }
+                    record["loss"] = (
+                        float(row["loss"]).hex() if row["loss"] is not None else None
+                    )
                     record["params_before"] = _md5(row["before"])
                     record["before_vec"] = [float(v).hex() for v in row["before"].cpu()]
                     record["names"] = names if row is rows[0] else None
                     if "grads" in row:
                         record["grad_md5"] = _md5(row["grads"])
-                        record["grad_vec"] = [float(v).hex() for v in row["grads"].cpu()]
+                        record["grad_vec"] = [
+                            float(v).hex() for v in row["grads"].cpu()
+                        ]
                         record["grad_norm"] = float(row["grad_norm"])
                     else:
                         record["grad_md5"] = None

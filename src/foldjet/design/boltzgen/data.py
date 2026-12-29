@@ -19,8 +19,6 @@ It is **not** a training set: a handful of structures, no MSAs, no clustering be
 cluster per chain. Its job is a valid input for upstream's ``TrainingDataModule``.
 """
 
-# ruff: noqa: PLC0415 - the upstream package is optional
-
 from __future__ import annotations
 
 import json
@@ -32,15 +30,44 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 #: Residues the featurizer loads for every run, whatever the structure holds.
-_CANONICAL = (
-    "ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL UNK "
-    "A C G U N DA DC DG DT DN"
-).split()
+_CANONICAL = [
+    "ALA",
+    "ARG",
+    "ASN",
+    "ASP",
+    "CYS",
+    "GLN",
+    "GLU",
+    "GLY",
+    "HIS",
+    "ILE",
+    "LEU",
+    "LYS",
+    "MET",
+    "PHE",
+    "PRO",
+    "SER",
+    "THR",
+    "TRP",
+    "TYR",
+    "VAL",
+    "UNK",
+    "A",
+    "C",
+    "G",
+    "U",
+    "N",
+    "DA",
+    "DC",
+    "DG",
+    "DT",
+    "DN",
+]
 
 
 def _components(cif: Path) -> set[str]:
     """The chemical component ids a mmCIF file mentions."""
-    from foldjet.structure import cifdict  # noqa: PLC0415
+    from foldjet.structure import cifdict
 
     block = cifdict.parse(cif.read_bytes())
     return {c.upper() for c in block.get("_chem_comp.id", [])}

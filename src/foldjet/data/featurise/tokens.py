@@ -85,7 +85,7 @@ class Tokens:
     standard_token_idxs: np.ndarray
 
 
-def tokenize(  # noqa: PLR0915 - one pass over residues, then token slots
+def tokenize(
     flat: AtomLayout,
     ccd: chem.ChemComps,
     max_atoms_per_token: int = MAX_ATOMS_PER_TOKEN,

@@ -76,7 +76,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, dims: Mapping[str, int]) -> None:
     """Refuse a checkpoint whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(
@@ -105,7 +105,7 @@ def convert(model: str, checkpoint: Path, output: Path) -> Path:
 def pairmixer_block(state: State, prefix: str) -> dict:
     """Map a PairMixer block: a pairformer block less its triangle attentions."""
     p = lambda leaf: f"{prefix}.{leaf}"
-    tri, under_ = NAMES.triangle, b._nest  # noqa: SLF001 - the package's own scope helper
+    tri, under_ = NAMES.triangle, b._nest
     return {
         **under_(
             "triangle_multiplication_outgoing",
@@ -139,7 +139,7 @@ def parameters(state: State) -> Params:
     n_mixer, n_former = dims["n_pairmixer"], dims["n_pairformer"]
     e = EVOFORMER
     params: Params = {
-        **protenix._embeddings(state),  # noqa: SLF001 - the family's own maps
+        **protenix._embeddings(state),
         **under(
             f"{e}/__layer_stack_no_per_layer/msa_stack",
             stacked_blocks(
@@ -163,11 +163,11 @@ def parameters(state: State) -> Params:
             ),
         ),
         **b.dense(state, ADAPTER_OUT, f"{e}/trunk_pair_up"),
-        **protenix._confidence(state, dims["n_confidence"]),  # noqa: SLF001
+        **protenix._confidence(state, dims["n_confidence"]),
         **b.dense_bias(
             state, "distogram_head.linear", "diffuser/distogram_head/half_logits"
         ),
-        **protenix._template(state, dims["n_template"]),  # noqa: SLF001
+        **protenix._template(state, dims["n_template"]),
     }
     encoder = "input_embedder.atom_attention_encoder"
     params.update(

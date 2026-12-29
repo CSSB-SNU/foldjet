@@ -1,4 +1,3 @@
-# ruff: noqa
 """static_ab.py ARGS...: the real command (``foldjet ARGS``, or ``script.py ARGS`` for a bench script); at the AB_NTH-th step capture made through
 ``foldjet.design.graphs.capture_step`` the SAME step is captured twice -- ``static="inputs"`` (the shared engine scopes, the shipped default) and
 ``static=None`` (before) -- and the two graphs are replayed alternating in this process: AB_ALT alternations (default 11) x AB_REPS replays (20),
@@ -22,13 +21,16 @@ orig = graphs.capture_step
 seen = [0]
 
 
-def ab(on, off) -> None:  # noqa: ANN001
+def ab(on, off) -> None:
     flush = torch.empty(256 << 20, dtype=torch.uint8, device="cuda")
 
-    def block(graph) -> float:  # noqa: ANN001
+    def block(graph) -> float:
         flush.fill_(1)
         torch.cuda.synchronize()
-        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        a, b = (
+            torch.cuda.Event(enable_timing=True),
+            torch.cuda.Event(enable_timing=True),
+        )
         a.record()
         for _ in range(REPS):
             graph.replay()
@@ -49,18 +51,24 @@ def ab(on, off) -> None:  # noqa: ANN001
     for key in t:
         kept = t[key][2:]
         out[key] = (statistics.median(kept), min(kept), max(kept))
-        print(f"AB {NAME} {key}: {out[key][0]:.1f} us/replay (min {out[key][1]:.1f}, max {out[key][2]:.1f}), n={len(kept)}", flush=True)
+        print(
+            f"AB {NAME} {key}: {out[key][0]:.1f} us/replay (min {out[key][1]:.1f}, max {out[key][2]:.1f}), n={len(kept)}",
+            flush=True,
+        )
     print(f"AB {NAME} off/on = {out['off'][0] / out['on'][0]:.4f}", flush=True)
 
 
-def capture_step(body, **kwargs):  # noqa: ANN001, ANN003
+def capture_step(body, **kwargs):
     kwargs.pop("static", None)
     model = kwargs.get("model", "")
     on_graph, on_out = orig(body, static=ON, **kwargs)
     off_graph, _ = orig(body, static=None, **kwargs)
     seen[0] += 1
     if seen[0] == int(os.environ.get("AB_NTH", "1")):
-        print(f"AB model={model!r} static_tables={getattr(on_graph, 'static_tables', None)!r}", flush=True)
+        print(
+            f"AB model={model!r} static_tables={getattr(on_graph, 'static_tables', None)!r}",
+            flush=True,
+        )
         ab(on_graph, off_graph)
         os._exit(0)
     return on_graph, on_out
@@ -74,6 +82,6 @@ if sys.argv[1].endswith(".py"):
     runpy.run_path(sys.argv[0], run_name="__main__")
     sys.exit(0)
 sys.argv = ["foldjet", *sys.argv[1:]]
-from foldjet.cli import console  # noqa: E402
+from foldjet.cli import console
 
 sys.exit(console())

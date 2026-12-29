@@ -1,4 +1,3 @@
-# ruff: noqa: E501, ANN202, S603
 """The seed contract of ``foldjet design`` (docs/guides/DESIGN_SEED.md), as far as it is code.
 
 CPU only, except the one test that proves a captured CUDA graph's random stream
@@ -214,7 +213,9 @@ def test_seeded_default_rng_makes_an_entropy_call_reproducible_and_restores():
         assert float(np.random.default_rng(None).random()) != runs[0][0]
         # a call that names its own seed is left alone
         assert float(np.random.default_rng(1).random()) == float(original(1).random())
-    assert float(np.random.default_rng(None).random()) != float(np.random.default_rng(None).random())
+    assert float(np.random.default_rng(None).random()) != float(
+        np.random.default_rng(None).random()
+    )
 
 
 def test_sample_generator_stream_is_the_one_sample_noise_reads():

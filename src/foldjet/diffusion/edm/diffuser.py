@@ -66,11 +66,11 @@ class EuclideanDiffuser(Diffuser, ABC):
         device, dtype = x0.device, self.dtype
         if x0.dtype != dtype:
             x0 = x0.to(device=device, dtype=dtype)
-        if len(x0.shape) == 3:  # noqa: PLR2004 - x0 : (B, L, 3)
+        if len(x0.shape) == 3:
             x0 = x0.expand(num_augment, *x0.shape[1:])
             if mask is not None:
                 mask = mask.expand(num_augment, *mask.shape[1:])
-        elif len(x0.shape) == 4:  # noqa: PLR2004 - x0 : (B, N_str, L, 3)
+        elif len(x0.shape) == 4:
             num_expand = num_augment // x0.shape[1]
             num_augment = num_expand * x0.shape[1]
             x0 = x0.reshape(-1, *x0.shape[2:])
@@ -175,7 +175,7 @@ class EuclideanDiffuser(Diffuser, ABC):
         # align x0 to x_pred
         mask = mask.expand(x_pred.shape[:-1])
         # Empty examples must not send a zero-total-weight covariance to Kabsch.
-        align_weight = torch.where(mask.any(dim=-1, keepdim=True), mask, True)  # noqa: FBT003 - torch.where scalar operand
+        align_weight = torch.where(mask.any(dim=-1, keepdim=True), mask, True)
         x0_safe = torch.where(mask.unsqueeze(-1), x0, 0.0)
         pred_safe = torch.where(mask.unsqueeze(-1), x_pred, 0.0)
         x0_aligned = weighted_align(x0_safe, pred_safe, weight=align_weight.to(dtype))

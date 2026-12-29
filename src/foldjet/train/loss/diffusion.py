@@ -48,10 +48,10 @@ def horn_rot(
 
     The top eigenvector of Horn's 4x4 matrix by repeated squaring.
     """
-    Sxx, Sxy, Sxz = H[:, 0, 0], H[:, 0, 1], H[:, 0, 2]  # noqa: N806 - math notation
-    Syx, Syy, Syz = H[:, 1, 0], H[:, 1, 1], H[:, 1, 2]  # noqa: N806 - math notation
-    Szx, Szy, Szz = H[:, 2, 0], H[:, 2, 1], H[:, 2, 2]  # noqa: N806 - math notation
-    N = torch.stack(  # noqa: N806 - math notation
+    Sxx, Sxy, Sxz = H[:, 0, 0], H[:, 0, 1], H[:, 0, 2]
+    Syx, Syy, Syz = H[:, 1, 0], H[:, 1, 1], H[:, 1, 2]
+    Szx, Szy, Szz = H[:, 2, 0], H[:, 2, 1], H[:, 2, 2]
+    N = torch.stack(
         [
             torch.stack([Sxx + Syy + Szz, Syz - Szy, Szx - Sxz, Sxy - Syx], -1),
             torch.stack([Syz - Szy, Sxx - Syy - Szz, Sxy + Syx, Szx + Sxz], -1),
@@ -62,11 +62,11 @@ def horn_rot(
     )
     nrm = N.flatten(-2).norm(dim=-1)[:, None, None].clamp_min(1e-12)
     # the eigenvalues then lie in [0, 2]
-    M = (N + nrm * torch.eye(4, device=H.device, dtype=H.dtype)) / nrm  # noqa: N806 - math notation
+    M = (N + nrm * torch.eye(4, device=H.device, dtype=H.dtype)) / nrm
     for _ in range(squarings):
         # M @ M in exact fp32 (no tensor cores)
-        M = (M.unsqueeze(-1) * M.unsqueeze(-3)).sum(-2)  # noqa: N806 - math notation
-        M = M / M.flatten(-2).norm(dim=-1)[:, None, None].clamp_min(1e-30)  # noqa: N806 - math notation
+        M = (M.unsqueeze(-1) * M.unsqueeze(-3)).sum(-2)
+        M = M / M.flatten(-2).norm(dim=-1)[:, None, None].clamp_min(1e-30)
     u0 = torch.arange(1, 5, device=H.device, dtype=H.dtype)
     q = (M * u0).sum(-1)
     q = q / q.norm(dim=-1, keepdim=True).clamp_min(1e-30)
@@ -92,9 +92,9 @@ def weighted_align(
     xc = ((x * w).sum(dim=-2) / w_sum).unsqueeze(-2)
     yc = ((y * w).sum(dim=-2) / w_sum).unsqueeze(-2)
     x_cen, y_cen = x - xc, y - yc
-    H = ((x_cen * w).unsqueeze(-1) * y_cen.unsqueeze(-2)).sum(dim=-3)  # noqa: N806 - math notation
+    H = ((x_cen * w).unsqueeze(-1) * y_cen.unsqueeze(-2)).sum(dim=-3)
     # row-vector convention
-    R = horn_rot(H).transpose(-1, -2)  # noqa: N806 - math notation
+    R = horn_rot(H).transpose(-1, -2)
     aligned = (x_cen.unsqueeze(-1) * R.unsqueeze(-3)).sum(dim=-2) + yc
     return aligned.reshape(shape)
 
@@ -180,8 +180,7 @@ def diffusion_mse(
     pred_safe = torch.where(mask[..., None], pred, 0.0)
     truth_safe = torch.where(mask[..., None], truth, 0.0)
     align_weight = (
-        torch.where(mask.any(dim=-1, keepdim=True), mask, True).float()  # noqa: FBT003 - torch.where fill value
-        * weight_atom
+        torch.where(mask.any(dim=-1, keepdim=True), mask, True).float() * weight_atom
     )
     truth_aligned = weighted_align(truth_safe, pred_safe.detach(), align_weight)
     sq = torch.where(mask[..., None], (pred_safe - truth_aligned).pow(2), 0.0)

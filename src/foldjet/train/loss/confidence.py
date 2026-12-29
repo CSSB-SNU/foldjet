@@ -109,7 +109,7 @@ def _m_tables_on(device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
 
 def _error_breaks(
     breaks: torch.Tensor,
-    protenix: bool,  # noqa: FBT001 - positional flag of the existing call sites
+    protenix: bool,
 ) -> torch.Tensor:
     """Return the bin edges a PDE / PAE error is bucketised with.
 
@@ -149,7 +149,7 @@ def per_atom_lddt(
     distance_bins: tuple[float, ...] = (0.5, 1.0, 2.0, 4.0),
     atom_valid: torch.Tensor | None = None,
     neighbour_ok: torch.Tensor | None = None,
-    protenix: bool = False,  # noqa: FBT001, FBT002 - public signature
+    protenix: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-atom lDDT ``[N]`` and the validity ``[N]`` of ``N`` real atoms.
 
@@ -237,7 +237,7 @@ def _local(rot: torch.Tensor, t: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def confidence_targets(  # noqa: PLR0915 - one linear target build
+def confidence_targets(
     x_pred: torch.Tensor,
     x_gt: torch.Tensor,
     atom_mask: torch.Tensor,
@@ -250,8 +250,8 @@ def confidence_targets(  # noqa: PLR0915 - one linear target build
     present_index: torch.Tensor | None = None,
     present_valid: torch.Tensor | None = None,
     real_mask: torch.Tensor | None = None,
-    with_pae: bool = True,  # noqa: FBT001, FBT002 - public signature
-    protenix_targets: bool = False,  # noqa: FBT001, FBT002 - public signature
+    with_pae: bool = True,
+    protenix_targets: bool = False,
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor] | None]:
     """Return ``{"plddt" | "pde" | "pae": (target bins, mask)}``.
 

@@ -13,7 +13,12 @@ from foldjet.design.esm3 import constants as C
 _MAX_DISTANCE = 1e6
 
 
-def graham_schmidt(neg_x_axis: torch.Tensor, origin: torch.Tensor, xy_plane: torch.Tensor, eps: float = 1e-10):
+def graham_schmidt(
+    neg_x_axis: torch.Tensor,
+    origin: torch.Tensor,
+    xy_plane: torch.Tensor,
+    eps: float = 1e-10,
+):
     """``(rot [..., 3, 3], trans [..., 3])`` of the frame at ``origin`` (columns x, y, z)."""
     x_axis = origin - neg_x_axis
     e1 = xy_plane - origin
@@ -50,9 +55,13 @@ def backbone_from_frames(rot: torch.Tensor, trans: torch.Tensor) -> torch.Tensor
 
 def infer_oxygen(backbone: torch.Tensor) -> torch.Tensor:
     """The carbonyl O of each residue of ``[L, 3, 3]`` (N, CA, C): from the CA-C-N frame, last residue NaN."""
-    o_vector = torch.tensor([0.6240, -1.0613, 0.0103], dtype=backbone.dtype, device=backbone.device)
+    o_vector = torch.tensor(
+        [0.6240, -1.0613, 0.0103], dtype=backbone.dtype, device=backbone.device
+    )
     n, ca, c = backbone.unbind(dim=1)
-    n_next = torch.roll(n, -1, dims=0).clone()  # the next residue's N (the release rolls the flattened tensor by 3 values)
+    n_next = (
+        torch.roll(n, -1, dims=0).clone()
+    )  # the next residue's N (the release rolls the flattened tensor by 3 values)
     n_next[-1] = float("nan")
     rot, trans = graham_schmidt(ca, c, n_next)
     return torch.einsum("lij,j->li", rot, o_vector) + trans

@@ -71,11 +71,11 @@ def _pdb_atom_name(name: str, element: str) -> str:
     name, element = name.strip(), element.strip().upper()
     if len(name) == 1:
         return name.rjust(2).ljust(4)
-    if len(name) == 2:  # noqa: PLR2004 - PDB atom-name columns
+    if len(name) == 2:
         return name.ljust(4) if name == element else name.center(4)
-    if len(name) == 3:  # noqa: PLR2004 - PDB atom-name columns
+    if len(name) == 3:
         return name.ljust(4) if name[:2] == element else name.rjust(4)
-    if len(name) == 4:  # noqa: PLR2004 - PDB atom-name columns
+    if len(name) == 4:
         return name
     message = f"Atom name `{name}` has more than four characters or is empty."
     raise ValueError(message)
@@ -114,13 +114,13 @@ def mol_from_ccd(entry: Mapping[str, Sequence[str]]) -> Chem.Mol:
             names, elements, charges, leaving, strict=True
         ):
             atom = Chem.Atom("*" if element == "X" else element)
-            atom.SetNoImplicit(True)  # noqa: FBT003 - RDKit API
+            atom.SetNoImplicit(True)
             atom.SetProp("atom_name", name)
             atom.SetProp("atom_leaving_flag", flag)
             atom.SetFormalCharge(charge)
             info = Chem.AtomPDBResidueInfo()
             info.SetName(_pdb_atom_name(name, element))
-            info.SetIsHeteroAtom(True)  # noqa: FBT003 - RDKit API
+            info.SetIsHeteroAtom(True)
             info.SetResidueName(residue_name)
             info.SetResidueNumber(1)
             atom.SetPDBResidueInfo(info)

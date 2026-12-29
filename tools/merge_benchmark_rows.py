@@ -32,7 +32,7 @@ def main() -> int:
                 if old is not None:
                     rows.remove(old)
                 rows.append(new)
-                print("MERGED", *key, new["status"], new["error"])  # noqa: T201 - CLI output contract
+                print("MERGED", *key, new["status"], new["error"])
             target_path.write_text(json.dumps(rows, indent=2) + "\n")
     return 0
 

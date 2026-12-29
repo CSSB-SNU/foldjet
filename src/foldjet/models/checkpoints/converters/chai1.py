@@ -160,7 +160,7 @@ def load(checkpoint: Path) -> dict[str, dict[str, np.ndarray]]:
     A missing bond file is refused: without it a declared covalent bond (a
     glycosylation, a covalent ligand) would never reach the network.
     """
-    import torch  # noqa: PLC0415 - only conversion reads the TorchScript release
+    import torch
 
     base = release_dir(checkpoint)
 
@@ -193,7 +193,7 @@ def dimensions(states: Mapping[str, State]) -> dict[str, int]:
 
 def check(model: str, dims: Mapping[str, int]) -> None:
     """Refuse a release whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(

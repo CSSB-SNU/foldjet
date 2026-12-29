@@ -143,7 +143,7 @@ def backend_for_this_gpu() -> str:
 
 def _widths(block: torch.nn.Module) -> dict[str, int]:
     """Read the widths of one upstream ``PairUpdateBlock`` off its own parameters."""
-    bundle = block.tri_mul_out._engine.proj_bundle.weight  # noqa: SLF001
+    bundle = block.tri_mul_out._engine.proj_bundle.weight
     d_pair = int(bundle.shape[1])  # [4 * latent, d_pair]
     hidden = int(block.pair_transition.ffn.w12.weight.shape[0]) // 2
     return {
@@ -240,7 +240,7 @@ def _residue_mask(
             f"{tuple(pair.shape)}"
         )
         raise ValueError(msg)
-    version = pair_mask._version  # noqa: SLF001
+    version = pair_mask._version
     key = (pair_mask.data_ptr(), version, tuple(pair_mask.shape))
     seen = _CHECKED_MASKS.get(key)
     if seen is not None:
@@ -284,7 +284,7 @@ def _prepare(
     )
 
 
-def _engine_forward(  # noqa: ANN202
+def _engine_forward(
     stack: torch.nn.Module,
     upstream: torch.nn.Module,
     *,
@@ -412,7 +412,7 @@ def predictor(
     the structure one: it is a second *gradient*, separately normalised, not a second
     loss term (see :func:`pseudo_perplexity_gradient`).
     """
-    from foldjet.design.readout import Prediction  # noqa: PLC0415
+    from foldjet.design.readout import Prediction
 
     def fold(
         feats: dict[str, torch.Tensor],
@@ -465,9 +465,10 @@ _LM_CLS, _LM_EOS, _LM_AA = 0, 2, slice(4, 24)
 @functools.cache
 def design_to_lm_matrix(device: torch.device) -> torch.Tensor:
     """``[20, 20]`` 0/1 matrix taking the design's columns (:data:`foldjet.design.hallucination.spec.AA_ALPHABET`, AlphaFold's order) to ESM-C's amino-acid
-    ids 4..23 (``<cls> <pad> <eos> <unk> L A G V S E R T ...``): the cookbook's ``_folding_trunk_to_lm_aa_vocab_matrix``."""
-    from foldjet.design.hallucination.spec import AA_ALPHABET  # noqa: PLC0415
-    from foldjet.modules.language_model import ESMC_VOCAB  # noqa: PLC0415
+    ids 4..23 (``<cls> <pad> <eos> <unk> L A G V S E R T ...``): the cookbook's ``_folding_trunk_to_lm_aa_vocab_matrix``.
+    """
+    from foldjet.design.hallucination.spec import AA_ALPHABET
+    from foldjet.modules.language_model import ESMC_VOCAB
 
     matrix = torch.zeros(20, 20)
     for column, letter in enumerate(AA_ALPHABET):
@@ -501,9 +502,9 @@ def pseudo_perplexity_gradient(
     for the trunk's own ESM-C feature pass, so this is the larger of ef2inv's two
     language-model terms and about a quarter of a design step.
     """
-    import math  # noqa: PLC0415
+    import math
 
-    import torch.nn.functional as F  # noqa: PLC0415
+    import torch.nn.functional as F
 
     vocab = esmc_model.config.vocab_size
     mask_id = int(esmc_model.config.mask_token_id)
@@ -511,10 +512,14 @@ def pseudo_perplexity_gradient(
 
     held: dict[str, Any] = {"joint": None, "loss": None, "rows": None, "index": None}
 
-    def inputs(loop: object, params: torch.Tensor, values: object) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def inputs(
+        loop: object, params: torch.Tensor, values: object
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         soft = loop.sequence(params, values)["soft"].unsqueeze(0)
         held["index"] = soft.detach().argmax(-1)[0]
-        design = soft @ design_to_lm_matrix(soft.device)  # the 20 design columns (AlphaFold order) onto ESM-C's ids 4..23 (the cookbook's `_folding_trunk_to_lm_aa_vocab_matrix`)
+        design = (
+            soft @ design_to_lm_matrix(soft.device)
+        )  # the 20 design columns (AlphaFold order) onto ESM-C's ids 4..23 (the cookbook's `_folding_trunk_to_lm_aa_vocab_matrix`)
         dtype = esmc.embed.weight.dtype
         device = design.device
         n_pos = design.shape[1]
@@ -540,7 +545,12 @@ def pseudo_perplexity_gradient(
         copies = torch.where(F.pad(masked, (1, 1))[:, :, None], mask_token, copies)
         return design, copies, rows, cols
 
-    def loss_of(design: torch.Tensor, logits: torch.Tensor, rows: torch.Tensor, cols: torch.Tensor) -> torch.Tensor:
+    def loss_of(
+        design: torch.Tensor,
+        logits: torch.Tensor,
+        rows: torch.Tensor,
+        cols: torch.Tensor,
+    ) -> torch.Tensor:
         log_probs = logits.log_softmax(dim=-1)[:, 1:-1, _LM_AA]
         nll = -(log_probs * design[0].to(log_probs.dtype).unsqueeze(0)).sum(-1)
         return nll[rows, cols.sort(dim=-1).values].reshape(-1).mean()
@@ -565,12 +575,23 @@ def pseudo_perplexity_gradient(
             return
         design, copies, rows, cols = inputs(loop, params, values)
         lb = design.shape[1]
-        index = held["index"]  # the binder in the design's own column order: the fold's letter table reads it
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=design.device.type == "cuda"):
-            ids = torch.cat([complex_.lm_prefix[:1], complex_.binder_ids[index], complex_.lm_suffix])[None].to(torch.long)
-            x = torch.cat([copies @ esmc.embed.weight.to(copies.dtype), tower.embed(ids)])
+        index = held[
+            "index"
+        ]  # the binder in the design's own column order: the fold's letter table reads it
+        with torch.autocast(
+            "cuda", dtype=torch.bfloat16, enabled=design.device.type == "cuda"
+        ):
+            ids = torch.cat(
+                [complex_.lm_prefix[:1], complex_.binder_ids[index], complex_.lm_suffix]
+            )[None].to(torch.long)
+            x = torch.cat(
+                [copies @ esmc.embed.weight.to(copies.dtype), tower.embed(ids)]
+            )
             hidden, _, collected, _ = tower.transformer(
-                x, sequence_id=None, layers_to_collect=list(range(len(tower.transformer.blocks) + 1)), output_attentions=False,
+                x,
+                sequence_id=None,
+                layers_to_collect=list(range(len(tower.transformer.blocks) + 1)),
+                output_attentions=False,
                 grad_batch=passes if PREFIX_GRAD else None,
             )
             logits = esmc_model.lm_head(hidden[:passes])
@@ -688,7 +709,7 @@ def lean_imports(*, cueq: bool = False) -> Iterator[None]:
     selecting that backend raises upstream's "not installed" error. See
     :mod:`foldjet.design.lean_imports` for what is stubbed and how a wrong claim fails.
     """
-    from foldjet.design import lean_imports as lean  # noqa: PLC0415
+    from foldjet.design import lean_imports as lean
 
     with contextlib.ExitStack() as stack:
         stack.enter_context(lean.stubbed(_STUBS))

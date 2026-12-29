@@ -1,4 +1,3 @@
-# ruff: noqa: E501, ANN202, FBT003
 """CUDA-graph decoding with several buckets in one run: a graph must not read a weight cast that autocast's cache handed it and then freed.
 
 On the H100 (pytorch backend, where fp32 weights are cast to bf16 per call) ``design sample --num 8`` died with an illegal memory access
@@ -129,7 +128,7 @@ def _child(protected, drop_first):
     import subprocess
     import sys
 
-    run = subprocess.run(  # noqa: S603
+    run = subprocess.run(
         [sys.executable, "-c", _CHILD, "protected" if protected else "plain", "drop" if drop_first else "keep"],
         capture_output=True, text=True, check=False, timeout=300,
     )  # fmt: skip

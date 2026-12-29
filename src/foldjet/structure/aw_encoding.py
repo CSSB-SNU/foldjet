@@ -20,16 +20,27 @@ UNKNOWN_ELEMENT_TOKEN = 0
 class TokenEncoding:
     """Ordered ``token -> atom names`` table with the integer codes its order defines."""
 
-    def __init__(self, token_atoms: dict[Any, Any], chemcomp_type_to_unknown: dict[str, str] | None = None) -> None:
-        def clean(atoms: Any) -> np.ndarray:  # noqa: ANN401
-            return np.array([("" if a is None else str(a).strip()) for a in np.asarray(atoms)])
+    def __init__(
+        self,
+        token_atoms: dict[Any, Any],
+        chemcomp_type_to_unknown: dict[str, str] | None = None,
+    ) -> None:
+        def clean(atoms: Any) -> np.ndarray:
+            return np.array(
+                [("" if a is None else str(a).strip()) for a in np.asarray(atoms)]
+            )
 
-        self.token_atoms = {(t.strip() if isinstance(t, str) else t): clean(a) for t, a in token_atoms.items()}
+        self.token_atoms = {
+            (t.strip() if isinstance(t, str) else t): clean(a)
+            for t, a in token_atoms.items()
+        }
         lengths = {len(a) for a in self.token_atoms.values()}
         if len(lengths) != 1 or any(a.ndim != 1 for a in self.token_atoms.values()):
             message = f"every token needs one 1-D atom list of the same length, got lengths {sorted(lengths)}"
             raise ValueError(message)
-        self.chemcomp_type_to_unknown = {k.upper(): v for k, v in (chemcomp_type_to_unknown or {}).items()}
+        self.chemcomp_type_to_unknown = {
+            k.upper(): v for k, v in (chemcomp_type_to_unknown or {}).items()
+        }
         for chem_type, unknown in self.chemcomp_type_to_unknown.items():
             if unknown not in self.token_atoms:
                 message = f"Unknown token {unknown} not defined in `token_atoms`."
@@ -80,7 +91,7 @@ class TokenEncoding:
                     out[token, name] = i
         return out
 
-    def resolve_unknown_token_name(self, token_name: Any, token_is_atom: bool) -> Any:  # noqa: ANN401, FBT001
+    def resolve_unknown_token_name(self, token_name: Any, token_is_atom: bool) -> Any:
         """``token_name`` when known, else the unknown token of its chemical-component type."""
         if token_name in self.token_atoms:
             return token_name
@@ -92,7 +103,7 @@ class TokenEncoding:
         if not self.chemcomp_type_to_unknown:
             message = f"unknown residue token `{token_name}` and no `chemcomp_type_to_unknown` mapping"
             raise KeyError(message)
-        from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
+        from foldjet.structure.aw_ccd import get_chem_comp_type
 
         chem_type = get_chem_comp_type(token_name)
         if chem_type not in self.chemcomp_type_to_unknown:
@@ -102,7 +113,7 @@ class TokenEncoding:
 
     @cached_property
     def idx_to_element(self) -> np.ndarray:
-        from foldjet.structure.aw_funcs import infer_elements  # noqa: PLC0415
+        from foldjet.structure.aw_funcs import infer_elements
 
         by_number: dict[Any, str] = {}
         for elt, number in K.ELEMENT_NAME_TO_ATOMIC_NUMBER.items():

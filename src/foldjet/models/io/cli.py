@@ -1,5 +1,4 @@
 """Compatibility entry points backed by the single public fold parser."""
-# ruff: noqa: PLC0415 - compatibility entry points share lazy execution
 
 from __future__ import annotations
 

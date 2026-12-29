@@ -105,7 +105,7 @@ class Trainer:
         """Return the rows that :meth:`row` still owes at the end of the run."""
         return []
 
-    def after_step(self, step: int) -> float:  # noqa: ARG002
+    def after_step(self, step: int) -> float:
         """Do the periodic work after ``step``; return the seconds the window skips."""
         return 0.0
 

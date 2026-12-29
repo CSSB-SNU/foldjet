@@ -1,5 +1,5 @@
-# ruff: noqa: T201
 """CUDA-graph timing of the ESM-C 6B pair-feed GEMM shapes (bf16, weights cycled over 40 distinct layers so each read comes from HBM) at several row counts."""
+
 from __future__ import annotations
 
 import torch
@@ -22,7 +22,10 @@ def graph_time(fn, reps: int = 5, inner: int = 5) -> float:
         fn()
     res = []
     for _ in range(reps):
-        a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        a, b = (
+            torch.cuda.Event(enable_timing=True),
+            torch.cuda.Event(enable_timing=True),
+        )
         torch.cuda.synchronize()
         a.record()
         for _ in range(inner):
@@ -38,7 +41,13 @@ def main() -> None:
     dev = torch.device("cuda")
     g = torch.Generator(device=dev).manual_seed(0)
     shapes = {"qkv": (3 * D, D), "out": (D, D), "fc1": (2 * H, D), "fc2": (D, H)}
-    w = {k: [torch.randn(n, kk, device=dev, dtype=torch.bfloat16, generator=g) * 0.02 for _ in range(LAYERS)] for k, (n, kk) in shapes.items()}
+    w = {
+        k: [
+            torch.randn(n, kk, device=dev, dtype=torch.bfloat16, generator=g) * 0.02
+            for _ in range(LAYERS)
+        ]
+        for k, (n, kk) in shapes.items()
+    }
     for m in (84, 96, 128, 168, 199, 256):
         row = []
         for k, (n, kk) in shapes.items():

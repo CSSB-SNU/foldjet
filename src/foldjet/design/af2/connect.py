@@ -84,7 +84,14 @@ from torch import nn
 
 from foldjet.design import connector
 
-from .msa_ops import OPM_OP, SHALLOW_ROW_MAX, iter_msa_ops, iter_msa_transitions, iter_opms, msa_backend_for
+from .msa_ops import (
+    OPM_OP,
+    SHALLOW_ROW_MAX,
+    iter_msa_ops,
+    iter_msa_transitions,
+    iter_opms,
+    msa_backend_for,
+)
 from .pair_ops import PAIR_OPS, iter_pair_owners
 
 if TYPE_CHECKING:
@@ -199,7 +206,7 @@ def pair_backends(
     }
 
 
-def opm_backend_for(d_msa: int, backend: str, rows: int = 1) -> str:  # noqa: ARG001
+def opm_backend_for(d_msa: int, backend: str, rows: int = 1) -> str:
     """Return the backend the outer product mean takes (for ``d_msa`` and ``rows``).
 
     This is the choice at MSA width ``d_msa`` and depth ``rows``.
@@ -228,7 +235,7 @@ def opm_backend_for(d_msa: int, backend: str, rows: int = 1) -> str:  # noqa: AR
     """
     if backend != "cuda" or rows > SMALL_S_MAX_ROWS:
         return "pytorch"
-    import torch  # noqa: PLC0415
+    import torch
 
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0):
         return "pytorch"
@@ -428,9 +435,9 @@ class _PairOps(nn.Module):
         self, shapes: dict[str, int], backends: dict[str, str], p_drop: float
     ) -> None:
         """Build the five on the meta device; see :func:`_engine_pair_blocks`."""
-        from foldjet_engine.modules.stream import StreamAddCast  # noqa: PLC0415
-        from foldjet_engine.modules.transition import TransitionAF2  # noqa: PLC0415
-        from foldjet_engine.modules.triangle import (  # noqa: PLC0415
+        from foldjet_engine.modules.stream import StreamAddCast
+        from foldjet_engine.modules.transition import TransitionAF2
+        from foldjet_engine.modules.triangle import (
             TriangleAttentionAF2,
             TriangleMultiplicationAF2,
         )
@@ -696,7 +703,7 @@ def _run(
     return x if x.dtype == out_dtype else x.to(out_dtype)
 
 
-def _pair_stack_forward(  # noqa: ANN202
+def _pair_stack_forward(
     ops: _PairOps, block: nn.Module, masks: _Masks, residual: str = "engine"
 ):
     """``PairStack.forward`` on the engine (the Evoformer and extra-MSA blocks).
@@ -707,14 +714,14 @@ def _pair_stack_forward(  # noqa: ANN202
     """
     order, drops = _ordered(block), _drops(block)
 
-    def forward(  # noqa: PLR0917
+    def forward(
         z: torch.Tensor,
         pair_mask: torch.Tensor | None = None,
         chunk_size: int | None = None,
-        use_deepspeed_evo_attention: bool = False,  # noqa: FBT001, FBT002
-        use_lma: bool = False,  # noqa: FBT001, FBT002
-        inplace_safe: bool = False,  # noqa: FBT001, FBT002
-        _mask_trans: bool = True,  # noqa: FBT001, FBT002
+        use_deepspeed_evo_attention: bool = False,
+        use_lma: bool = False,
+        inplace_safe: bool = False,
+        _mask_trans: bool = True,
         _attn_chunk_size: int | None = None,
     ) -> torch.Tensor:
         del chunk_size, use_deepspeed_evo_attention, use_lma, _attn_chunk_size
@@ -733,7 +740,7 @@ def _pair_stack_forward(  # noqa: ANN202
     return forward
 
 
-def _template_block_forward(  # noqa: ANN202
+def _template_block_forward(
     ops: _PairOps, block: nn.Module, masks: _Masks, residual: str = "engine"
 ):
     """``TemplatePairStackBlock.forward`` on the engine.
@@ -744,14 +751,14 @@ def _template_block_forward(  # noqa: ANN202
     """
     order, drops = _ordered(block), _drops(block)
 
-    def forward(  # noqa: PLR0917
+    def forward(
         z: torch.Tensor,
         mask: torch.Tensor,
         chunk_size: int | None = None,
-        use_deepspeed_evo_attention: bool = False,  # noqa: FBT001, FBT002
-        use_lma: bool = False,  # noqa: FBT001, FBT002
-        inplace_safe: bool = False,  # noqa: FBT001, FBT002
-        _mask_trans: bool = True,  # noqa: FBT001, FBT002
+        use_deepspeed_evo_attention: bool = False,
+        use_lma: bool = False,
+        inplace_safe: bool = False,
+        _mask_trans: bool = True,
         _attn_chunk_size: int | None = None,
     ) -> torch.Tensor:
         del chunk_size, use_deepspeed_evo_attention, use_lma, _attn_chunk_size
@@ -850,19 +857,19 @@ def _msa_op_backend(block: nn.Module, name: str, backend: str) -> str:
         return "pytorch"
     rows = _msa_rows(block)
     if name == "msa_att_col" and shallow_msa_route("col") and rows <= SHALLOW_ROW_MAX:
-        return msa_backend_for(rows)  # the shallow column core: the row attention's rule (an H100)
+        return msa_backend_for(
+            rows
+        )  # the shallow column core: the row attention's rule (an H100)
     return msa_backend_for(rows, column=name == "msa_att_col")
 
 
-def _engine_msa_op(
-    block: nn.Module, name: str, want: str
-) -> tuple[nn.Module, str]:
+def _engine_msa_op(block: nn.Module, name: str, want: str) -> tuple[nn.Module, str]:
     """Build and tie one engine MSA attention for ``getattr(block, name)``.
 
     Returns the engine module and the backend it took (``want``,
     :func:`_msa_op_backend`'s answer).
     """
-    from foldjet_engine.modules.msa import (  # noqa: PLC0415
+    from foldjet_engine.modules.msa import (
         MSAColumnAttention,
         MSAColumnGlobalAttention,
         MSARowAttentionWithPairBias,
@@ -902,7 +909,7 @@ def _msa_rows(block: nn.Module) -> int:
     return getattr(block, "_foldjet_msa_rows", 1)
 
 
-def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
+def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):
     """Run upstream's row attention on the engine's shallow route.
 
     The MSA is in the kernels' dtype, the pair as the stream has it (the fused
@@ -924,7 +931,7 @@ def _msa_shallow_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa:
     return forward
 
 
-def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
+def _msa_update_forward(engine: nn.Module, *, pair: bool):
     """Give upstream's MSA attention the UPDATE, as OpenFold's block adds it itself.
 
     The engine's module returns AlphaFold's residual output ``m + update``; upstream
@@ -955,19 +962,22 @@ def _msa_update_forward(engine: nn.Module, *, pair: bool):  # noqa: ANN202
 #: ``["all"]``) turns them on, read at every call (:func:`shallow_msa_route`).
 def shallow_msa_route(key: str) -> bool:
     """Whether the shallow-MSA route ``key`` (``col`` / ``transition``) is moved (config ``design.hallucination.af2_shallow_msa``)."""
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     return bool({"all", key} & set(get_config().design.hallucination.af2_shallow_msa))
+
 
 #: Per-call switches of a route that was moved (``False``: upstream's own module runs for that call), read at every call, so a
 #: same-process A/B captures one graph per setting.
 SHALLOW_MSA: dict[str, bool] = {"col": True, "transition": True}
 
 
-def _msa_col_shallow_forward(engine: nn.Module, dtype: torch.dtype | None, upstream):  # noqa: ANN001, ANN202
+def _msa_col_shallow_forward(engine: nn.Module, dtype: torch.dtype | None, upstream):
     """Upstream's column attention of a shallow MSA on the engine's fused core: bf16 activations, the UPDATE back in the stream's dtype."""
 
-    def forward(m: torch.Tensor, mask: torch.Tensor | None = None, **kwargs: object) -> torch.Tensor:
+    def forward(
+        m: torch.Tensor, mask: torch.Tensor | None = None, **kwargs: object
+    ) -> torch.Tensor:
         if not SHALLOW_MSA["col"]:
             return upstream(m, mask=mask, **kwargs)
         del kwargs  # chunk_size and upstream's swap-in attention kernels
@@ -978,14 +988,16 @@ def _msa_col_shallow_forward(engine: nn.Module, dtype: torch.dtype | None, upstr
     return forward
 
 
-def _msa_transition_forward(engine: nn.Module, dtype: torch.dtype | None, upstream):  # noqa: ANN001, ANN202
+def _msa_transition_forward(engine: nn.Module, dtype: torch.dtype | None, upstream):
     """Upstream's ``MSATransition`` (``linear_2(relu(linear_1(LN(m)))) * mask``, the update) on the engine's ``TransitionAF2``.
 
     The engine returns the update of bf16 activations (``residual=False``: rounded once, from the accumulator); the mask multiplies it
     in the stream's dtype as upstream's own statement does.
     """
 
-    def forward(m: torch.Tensor, mask: torch.Tensor | None = None, chunk_size: int | None = None) -> torch.Tensor:
+    def forward(
+        m: torch.Tensor, mask: torch.Tensor | None = None, chunk_size: int | None = None
+    ) -> torch.Tensor:
         if not SHALLOW_MSA["transition"]:
             return upstream(m, mask=mask, chunk_size=chunk_size)
         del chunk_size
@@ -995,6 +1007,7 @@ def _msa_transition_forward(engine: nn.Module, dtype: torch.dtype | None, upstre
         return update * mask.unsqueeze(-1)
 
     return forward
+
 
 # --------------------------------------------------------------- the outer product mean
 
@@ -1007,7 +1020,7 @@ def _engine_opm(opm: nn.Module, backend: str, rows: int = 1) -> tuple[nn.Module,
     the tie makes them the masters, so a bf16 activation runs the projections as bf16
     GEMMs whose gradients come back fp32 and unrounded onto what a design loop descends.
     """
-    from foldjet_engine.modules.msa import OuterProductMean  # noqa: PLC0415
+    from foldjet_engine.modules.msa import OuterProductMean
 
     want = opm_backend_for(opm.c_m, backend, rows)
     engine = connector.on_meta(
@@ -1041,7 +1054,7 @@ def _engine_opm(opm: nn.Module, backend: str, rows: int = 1) -> tuple[nn.Module,
     return engine, want
 
 
-def _opm_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
+def _opm_forward(engine: nn.Module, dtype: torch.dtype | None):
     """``OuterProductMean.forward`` on the engine, returning the pair UPDATE.
 
     Upstream's block adds the result itself (``z = z + opm(m)``), so the engine is asked
@@ -1069,7 +1082,7 @@ def _opm_forward(engine: nn.Module, dtype: torch.dtype | None):  # noqa: ANN202
 
 def _engine_ipa(ipa: nn.Module, backend: str) -> tuple[nn.Module, str]:
     """Build and tie the engine's IPA onto the structure module's own."""
-    from foldjet_engine.modules.ipa import InvariantPointAttention  # noqa: PLC0415
+    from foldjet_engine.modules.ipa import InvariantPointAttention
 
     want = backend
     engine = connector.on_meta(
@@ -1095,7 +1108,7 @@ def _engine_ipa(ipa: nn.Module, backend: str) -> tuple[nn.Module, str]:
     return connector.real(engine, "IPA"), want
 
 
-def _ipa_forward(engine: nn.Module):  # noqa: ANN202
+def _ipa_forward(engine: nn.Module):
     """``InvariantPointAttentionMultimer.forward`` on the engine's kernels.
 
     Upstream hands the frames as a ``Rigid3Array`` and the mask as a float; the engine
@@ -1107,11 +1120,11 @@ def _ipa_forward(engine: nn.Module):  # noqa: ANN202
     def forward(
         s: torch.Tensor,
         z: torch.Tensor | None,
-        r,  # noqa: ANN001
+        r,
         mask: torch.Tensor,
-        inplace_safe: bool = False,  # noqa: FBT001, FBT002
-        _offload_inference: bool = False,  # noqa: FBT001, FBT002
-        _z_reference_list=None,  # noqa: ANN001
+        inplace_safe: bool = False,
+        _offload_inference: bool = False,
+        _z_reference_list=None,
     ) -> torch.Tensor:
         del inplace_safe
         if _offload_inference and _z_reference_list is not None:
@@ -1154,12 +1167,15 @@ def backend_modules(report: Mapping[str, str]) -> dict[str, str]:
     counts: dict[str, dict[str, int]] = {}
     for key, value in report.items():
         parts = key.split(".")
-        name = _REPORT_MODULES.get(parts[0] if parts[0] in {"opm", "ipa"} else parts[-1], parts[-1])
+        name = _REPORT_MODULES.get(
+            parts[0] if parts[0] in {"opm", "ipa"} else parts[-1], parts[-1]
+        )
         backend = value.split("/")[0]
         counts.setdefault(name, {})
         counts[name][backend] = counts[name].get(backend, 0) + 1
     return {
-        name: ", ".join(f"{b} x{n}" for b, n in sorted(per.items())) for name, per in counts.items()
+        name: ", ".join(f"{b} x{n}" for b, n in sorted(per.items()))
+        for name, per in counts.items()
     }
 
 
@@ -1179,7 +1195,7 @@ class _Move:
     def take(
         self,
         target: nn.Module,
-        forward,  # noqa: ANN001
+        forward,
         engine: nn.Module | None = None,
     ) -> None:
         """Put ``forward`` on ``target``, keeping its own to give back."""
@@ -1194,7 +1210,7 @@ class _Move:
             self.report[key] = backend
 
 
-def _move_pair(  # noqa: PLR0917
+def _move_pair(
     af: nn.Module,
     kind: str,
     backend: str,
@@ -1265,7 +1281,9 @@ def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
             wrap = _msa_shallow_forward(engine, connector.activation_dtype(backend))
         elif want == "cuda" and name == "msa_att_col" and shallow:
             engine.update_only = True
-            wrap = _msa_col_shallow_forward(engine, connector.activation_dtype(backend), target.forward)
+            wrap = _msa_col_shallow_forward(
+                engine, connector.activation_dtype(backend), target.forward
+            )
         else:
             wrap = _msa_update_forward(engine, pair=name == "msa_att_row")
         move.take(target, wrap, engine)
@@ -1276,9 +1294,11 @@ def _move_msa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
 
 def _engine_msa_transition(upstream: nn.Module) -> nn.Module:
     """Build and tie the engine's ``TransitionAF2`` (``cuda``) for one upstream ``MSATransition``."""
-    from foldjet_engine.modules.transition import TransitionAF2  # noqa: PLC0415
+    from foldjet_engine.modules.transition import TransitionAF2
 
-    engine = connector.on_meta(lambda: TransitionAF2(upstream.c_m, upstream.n, backend="cuda"))
+    engine = connector.on_meta(
+        lambda: TransitionAF2(upstream.c_m, upstream.n, backend="cuda")
+    )
     connector.tie(
         [engine],
         [upstream],
@@ -1308,7 +1328,9 @@ def _move_msa_transition(af: nn.Module, backend: str, move: _Move) -> dict[str, 
             continue
         target = block.msa_transition
         engine = _engine_msa_transition(target)
-        move.take(target, _msa_transition_forward(engine, dtype, target.forward), engine)
+        move.take(
+            target, _msa_transition_forward(engine, dtype, target.forward), engine
+        )
         move.note(key, "cuda")
         count += 1
     return {"msa_transition": count} if count else {}
@@ -1325,7 +1347,7 @@ def _move_ipa(af: nn.Module, backend: str, move: _Move) -> dict[str, int]:
     return {"ipa": 1}
 
 
-def _move_all(  # noqa: PLR0917
+def _move_all(
     af: nn.Module,
     wanted: set[str],
     backend: str,
@@ -1401,7 +1423,7 @@ def connect(
     chosen = _resolve(backend)
     if msa_rows is not None:
         for _, _, _, block in iter_msa_ops(af):
-            block._foldjet_msa_rows = msa_rows  # noqa: SLF001
+            block._foldjet_msa_rows = msa_rows
 
     move = _Move(restore=[], held=[], report=report)
     try:

@@ -1,4 +1,4 @@
-# ruff: noqa: E501, ANN202, ANN003, PT018, EM101, TRY003, S603, SIM300
+# ruff: noqa: SIM300
 """The command-line layer is data: one registry of models, one set of shared options, one error translation."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import sys
 import pytest
 import rich_click as click
 
-from foldjet.design import commands, cli, options, registry
+from foldjet.design import cli, commands, options, registry
 
 
 def test_the_registry_has_one_row_per_model_and_every_model_is_listed_once():
@@ -21,14 +21,27 @@ def test_the_registry_has_one_row_per_model_and_every_model_is_listed_once():
 
 def test_the_tables_cli_used_to_hold_by_hand_are_the_registry_rows():
     assert commands._DETERMINISTIC_BY_DEFAULT == dict.fromkeys(
-        ("pxdesign", "boltzgen", "rfd4", "bindcraft", "bindcraft2", "boltzdesign1", "ef2inv"), False
+        (
+            "pxdesign",
+            "boltzgen",
+            "rfd4",
+            "bindcraft",
+            "bindcraft2",
+            "boltzdesign1",
+            "ef2inv",
+        ),
+        False,
     )
     assert commands._MPNN_CONNECTED == ("apnovo", "bindcraft", "bindcraft2", "genie3")
     assert commands._HANDOFF_MODELS == ("pxdesign", "rfd4")
 
 
 def test_every_dispatched_model_has_its_own_command_in_the_verb_table():
-    tables = {"generate": commands._GENERATE_MODELS, "sample": commands._SAMPLE_MODELS, "score": commands._SCORE_MODELS}
+    tables = {
+        "generate": commands._GENERATE_MODELS,
+        "sample": commands._SAMPLE_MODELS,
+        "score": commands._SCORE_MODELS,
+    }
     for verb, table in tables.items():
         assert set(table) == set(registry.dispatch_commands(verb))
         for model, command in table.items():
@@ -51,21 +64,42 @@ def test_shared_options_have_one_spelling():
 
     by_name = {p.name: p for p in command.params}
     assert by_name["seed"].default == 0 and by_name["seed"].show_default
-    assert by_name["deterministic"].envvar is None and by_name["deterministic"].default is None
+    assert (
+        by_name["deterministic"].envvar is None
+        and by_name["deterministic"].default is None
+    )
     assert by_name["ack"].opts == ["--accept-terms", "--old"] and by_name["ack"].is_flag
-    assert by_name["graph"].secondary_opts == ["--no-graph"] and by_name["graph"].default is True
+    assert (
+        by_name["graph"].secondary_opts == ["--no-graph"]
+        and by_name["graph"].default is True
+    )
     assert by_name["device"].default == "cuda"
-    assert tuple(by_name["precision"].type.choices) == ("bf16", "fp32") and by_name["precision"].default == "bf16"
+    assert (
+        tuple(by_name["precision"].type.choices) == ("bf16", "fp32")
+        and by_name["precision"].default == "bf16"
+    )
     assert by_name["num"].default == 1
-    assert [p.name for p in command.params][:2] == ["seed", "deterministic"]  # first listed, first shown
+    assert [p.name for p in command.params][:2] == [
+        "seed",
+        "deterministic",
+    ]  # first listed, first shown
 
 
 def test_user_errors_turns_a_library_failure_into_a_click_error_and_leaves_the_rest():
-    with pytest.raises(click.ClickException, match="no such file"), options.user_errors():
+    with (
+        pytest.raises(click.ClickException, match="no such file"),
+        options.user_errors(),
+    ):
         raise OSError("no such file")
-    with pytest.raises(click.ClickException, match="'k'"), options.user_errors(KeyError):
+    with (
+        pytest.raises(click.ClickException, match="'k'"),
+        options.user_errors(KeyError),
+    ):
         raise KeyError("k")
-    with pytest.raises(RuntimeError), options.user_errors(*options.BUILD_ERRORS):  # a build command's RuntimeError is a bug
+    with (
+        pytest.raises(RuntimeError),
+        options.user_errors(*options.BUILD_ERRORS),
+    ):  # a build command's RuntimeError is a bug
         raise RuntimeError
     with pytest.raises(click.UsageError), options.user_errors():
         raise click.UsageError("x")
@@ -79,5 +113,7 @@ def test_the_command_line_layer_imports_no_torch():
         "import sys; import foldjet.design.commands, foldjet.design.cli, foldjet.design.registry, foldjet.design.options; "
         "assert 'torch' not in sys.modules, 'torch imported'"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+    done = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+    )
     assert done.returncode == 0, done.stderr

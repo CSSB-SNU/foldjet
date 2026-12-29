@@ -13,8 +13,6 @@ The originals and the locked blobs are read from ``--cache``
 (``~/.cache/foldforge/checkpoints`` by default), never written.
 """
 
-# ruff: noqa: T201 - the printed lines are the report
-
 from __future__ import annotations
 
 import argparse

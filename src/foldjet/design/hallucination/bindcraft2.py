@@ -249,7 +249,7 @@ def per_residue_iptm(
     the same expectation of the TM kernel over the aligned-error bins that the scalar
     ipTM is the maximum of, restricted to residue pairs of different chains.
     """
-    from foldjet.design.af2._openfold.utils.loss import (  # noqa: PLC0415
+    from foldjet.design.af2._openfold.utils.loss import (
         _calculate_bin_centers,
     )
 
@@ -287,7 +287,7 @@ def interface_weights(output: Any, target_len: int, binder_len: int) -> np.ndarr
         ((beta[target_len:, None] - beta[None, :target_len]) ** 2).sum(-1) + 1e-4
     )
     touching = ((distance < INTERFACE_CUTOFF) * beta_mask[None, :target_len]).any(-1)
-    asym = (torch.arange(target_len + binder_len, device=positions.device) >= target_len)
+    asym = torch.arange(target_len + binder_len, device=positions.device) >= target_len
     per = per_residue_iptm(output.aligned_error_logits.detach(), asym)
     confidence = torch.where(
         touching, 1.0 - per[target_len:], torch.zeros_like(per[target_len:])

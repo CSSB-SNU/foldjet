@@ -50,7 +50,7 @@ class MSAServerError(FoldJetError, RuntimeError):
 
 def server() -> str:
     """Return the MMseqs2 server URL (config ``runtime.msa_server`` overrides it)."""
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     return (get_config().runtime.msa_server or DEFAULT_SERVER).rstrip("/")
 
@@ -98,7 +98,7 @@ def _submit(sequences: list[str], endpoint: str, mode: str) -> str:
 
 def timeout_seconds() -> float:
     """Longest wait for one MSA search (config ``runtime.msa_timeout``, default 600 s)."""
-    from foldjet.config import get_config  # noqa: PLC0415
+    from foldjet.config import get_config
 
     configured = get_config().runtime.msa_timeout
     return TIMEOUT_SECONDS if configured is None else float(configured)

@@ -33,7 +33,7 @@ def test_the_binder_command_passes_a_bare_dashdash_line_to_the_default_model(
 
     seen = {}
 
-    def generate(row, argv, **options):  # noqa: ANN001, ANN003, ANN202
+    def generate(row, argv, **options):
         seen["model"] = row.model
         seen["argv"] = tuple(argv)
         seen["options"] = options
@@ -67,13 +67,13 @@ def test_what_a_release_defers_of_its_imports_is_entered_before_it_is_imported()
     order = []
 
     @contextlib.contextmanager
-    def imports():  # noqa: ANN202
+    def imports():
         order.append("imports in")
         yield
         order.append("imports out")
 
     @contextlib.contextmanager
-    def connect(**options):  # noqa: ANN003, ANN202
+    def connect(**options):
         order.append("connect")
         yield []
 
@@ -83,7 +83,7 @@ def test_what_a_release_defers_of_its_imports_is_entered_before_it_is_imported()
     class Loader:
         """Hands the import machinery the module above, and says when it ran."""
 
-        def create_module(self, spec):  # noqa: ANN202
+        def create_module(self, spec):
             return program
 
         def exec_module(self, module) -> None:
@@ -92,7 +92,7 @@ def test_what_a_release_defers_of_its_imports_is_entered_before_it_is_imported()
     class Finder:
         """Finds that one name, so the import is observable."""
 
-        def find_spec(self, name, path=None, target=None):  # noqa: ANN202
+        def find_spec(self, name, path=None, target=None):
             if name != program.__name__:
                 return None
             return importlib.util.spec_from_loader(name, Loader())
@@ -179,8 +179,12 @@ def test_a_model_with_its_own_options_is_reached_through_its_capability_verb(tmp
     def flag_of(command, name):
         return next(p for p in design.commands[command].params if p.name == name).opts
 
-    assert {"--accept-terms", "--accept-apn-terms"} <= set(flag_of("generate", "accept_terms"))
-    assert {"--accept-terms", "--i-have-read-the-esm3-terms"} <= set(flag_of("esm3", "acknowledged"))
+    assert {"--accept-terms", "--accept-apn-terms"} <= set(
+        flag_of("generate", "accept_terms")
+    )
+    assert {"--accept-terms", "--i-have-read-the-esm3-terms"} <= set(
+        flag_of("esm3", "acknowledged")
+    )
 
     # the verbs keep their own command lines for the models that have no own command
     assert runner.invoke(design, ["generate", "--help"]).exit_code == 0

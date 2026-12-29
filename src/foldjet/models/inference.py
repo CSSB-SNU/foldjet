@@ -1,5 +1,4 @@
 """CLI-to-library adaptation; prediction orchestration belongs to foldjet.api."""
-# ruff: noqa: PLC0415 - selected CLI execution imports optional backends lazily
 
 from __future__ import annotations
 
@@ -282,7 +281,7 @@ def _query(arguments: FoldArguments) -> Query:
 
 
 def _say(message: str) -> None:
-    print(message, flush=True)  # noqa: T201 - CLI progress
+    print(message, flush=True)
 
 
 def provision(model: str, *, weights: bool, ccd: bool) -> None:
@@ -360,8 +359,7 @@ def check_gpu(device: str | None) -> str | None:
         if gpu is None and named_cuda:  # stop here, not after the weights
             known = ", ".join(str(g.index) for g in report.gpus) or "none"
             message = (
-                f"--device {device} is not a GPU this machine has "
-                f"(it has {known})."
+                f"--device {device} is not a GPU this machine has (it has {known})."
             )
             raise click.ClickException(message)
     if gpu is not None:
@@ -602,7 +600,7 @@ def execute(arguments: FoldArguments) -> int:
         verbose=True,
         device=device,
     )
-    print(summary(result.report, output), flush=True)  # noqa: T201 - CLI output
+    print(summary(result.report, output), flush=True)
     return 0
 
 

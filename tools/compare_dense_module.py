@@ -84,7 +84,7 @@ def main() -> int:
         delta = (output.float() - ref).abs()
         corr = torch.corrcoef(torch.stack([output.flatten(), ref.flatten()]))[0, 1]
         scale = ref.square().mean().sqrt()
-        print(  # noqa: T201 - CLI output contract
+        print(
             f"out{index}: max|d| {delta.max():.3e}  rms {scale:.3e}"
             f"  max|d|/rms {delta.max() / scale:.3e}  corr {corr:.6f}"
         )

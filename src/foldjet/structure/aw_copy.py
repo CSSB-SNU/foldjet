@@ -31,7 +31,16 @@ from foldjet.structure.plus import (
     AtomArrayPlus,
 )
 
-_CHAIN_FLAGS = ("chain_type", "is_protein", "is_nucleic_acid", "is_dna", "is_rna", "is_polymer", "is_ligand", "atomize")
+_CHAIN_FLAGS = (
+    "chain_type",
+    "is_protein",
+    "is_nucleic_acid",
+    "is_dna",
+    "is_rna",
+    "is_polymer",
+    "is_ligand",
+    "atomize",
+)
 
 
 class CopyNotSupported(NotImplementedError):
@@ -48,7 +57,9 @@ _PEP = ("PEPTIDE LINKING", "L-PEPTIDE LINKING", "D-PEPTIDE LINKING")
 _NUC = ("RNA LINKING", "DNA LINKING")
 
 
-def _residue_starts(chain_id: np.ndarray, res_id: np.ndarray, ins_code: np.ndarray, res_name: np.ndarray) -> np.ndarray:
+def _residue_starts(
+    chain_id: np.ndarray, res_id: np.ndarray, ins_code: np.ndarray, res_name: np.ndarray
+) -> np.ndarray:
     n = len(res_id)
     change = np.zeros(n, bool)
     if n:
@@ -58,10 +69,15 @@ def _residue_starts(chain_id: np.ndarray, res_id: np.ndarray, ins_code: np.ndarr
     return np.flatnonzero(change)
 
 
-def standardize_permutation(res_name: np.ndarray, atom_name: np.ndarray, chain_id: np.ndarray, res_id: np.ndarray,
-                            ins_code: np.ndarray) -> np.ndarray:
+def standardize_permutation(
+    res_name: np.ndarray,
+    atom_name: np.ndarray,
+    chain_id: np.ndarray,
+    res_id: np.ndarray,
+    ins_code: np.ndarray,
+) -> np.ndarray:
     """Index array putting the atoms of each residue in CCD order (extras last); ``struc.info.standardize_order``."""
-    from foldjet.structure.aw_funcs import _ccd_atom_order  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import _ccd_atom_order
 
     starts = _residue_starts(chain_id, res_id, ins_code, res_name)
     stops = np.append(starts[1:], len(res_name))
@@ -79,14 +95,16 @@ def standardize_permutation(res_name: np.ndarray, atom_name: np.ndarray, chain_i
             ref = {n: i for i, n in enumerate(_ccd_atom_order(rn))}
             r = np.array([ref.get(n, len(ref)) for n in names])
             order = np.argsort(r, kind="stable")
-            rank = _RANK[key] = order if (order != np.arange(len(order))).any() else False
+            rank = _RANK[key] = (
+                order if (order != np.arange(len(order))).any() else False
+            )
         if rank is not False:
             out[s:e] = s + rank
     return out
 
 
 def _layout_bonds(rn: str, names: tuple[str, ...]) -> np.ndarray:
-    from foldjet.structure.aw_funcs import _bonds_in_residue  # noqa: PLC0415
+    from foldjet.structure.aw_funcs import _bonds_in_residue
 
     key = (rn, names)
     rows = _BONDS.get(key)
@@ -94,15 +112,25 @@ def _layout_bonds(rn: str, names: tuple[str, ...]) -> np.ndarray:
         where: dict[str, list[int]] = {}
         for j, nm in enumerate(names):
             where.setdefault(nm, []).append(j)
-        lr = [(a, b, bt) for (n1, n2), bt in _bonds_in_residue(rn).items() for a in where.get(n1, ()) for b in where.get(n2, ())]
+        lr = [
+            (a, b, bt)
+            for (n1, n2), bt in _bonds_in_residue(rn).items()
+            for a in where.get(n1, ())
+            for b in where.get(n2, ())
+        ]
         rows = _BONDS[key] = np.array(lr, dtype=np.int64).reshape(-1, 3)
     return rows
 
 
-def connect_rows(res_name: np.ndarray, atom_name: np.ndarray, chain_id: np.ndarray, res_id: np.ndarray,
-                 ins_code: np.ndarray) -> np.ndarray:
+def connect_rows(
+    res_name: np.ndarray,
+    atom_name: np.ndarray,
+    chain_id: np.ndarray,
+    res_id: np.ndarray,
+    ins_code: np.ndarray,
+) -> np.ndarray:
     """Bond rows ``[(i, j, type)]`` of ``struc.bonds.connect_via_residue_names(array, inter_residue=True)``."""
-    from foldjet.structure.aw_ccd import get_chem_comp_type  # noqa: PLC0415
+    from foldjet.structure.aw_ccd import get_chem_comp_type
 
     starts = _residue_starts(chain_id, res_id, ins_code, res_name)
     stops = np.append(starts[1:], len(res_name))
@@ -138,7 +166,9 @@ def connect_rows(res_name: np.ndarray, atom_name: np.ndarray, chain_id: np.ndarr
                 continue
             s, n, after = int(starts[i]), int(starts[i + 1]), int(stops[i + 1])
             ci = names_all[s:n].index(c_name) if c_name in names_all[s:n] else -1
-            ni = names_all[n:after].index(n_name) if n_name in names_all[n:after] else -1
+            ni = (
+                names_all[n:after].index(n_name) if n_name in names_all[n:after] else -1
+            )
             if ci < 0 or ni < 0:
                 continue
             inter.append(np.array([[s + ci, n + ni, 1]], np.int64))
@@ -165,7 +195,9 @@ def _standard_names(present: set[str]) -> list[tuple[Any, set[str]]]:
     return out
 
 
-def _fill_standard(cols: dict[str, np.ndarray], owner: Any, std: list[tuple[Any, set[str]]]) -> None:  # noqa: ANN401
+def _fill_standard(
+    cols: dict[str, np.ndarray], owner: Any, std: list[tuple[Any, set[str]]]
+) -> None:
     """Add the standard annotations some other array carries and ``cols`` lacks (the values upstream would generate)."""
     for cls, names in std:
         if names <= cols.keys():
@@ -176,25 +208,40 @@ def _fill_standard(cols: dict[str, np.ndarray], owner: Any, std: list[tuple[Any,
         cols[cls.full_name] = np.asarray(value)
 
 
-def _build_piece(mod: Any, key: Any, res_name: str, missing: frozenset[str], res_annots: dict[str, Any],  # noqa: ANN401
-                 input_cats: frozenset[str], input_all: frozenset[str]) -> dict:
+def _build_piece(
+    mod: Any,
+    key: Any,
+    res_name: str,
+    missing: frozenset[str],
+    res_annots: dict[str, Any],
+    input_cats: frozenset[str],
+    input_all: frozenset[str],
+) -> dict:
     """The template of ``res_name`` restricted to ``missing`` atoms with upstream's annotations (columns + bonds)."""
-    template = mod.get_empty_ccd_template(ccd_code=res_name, hydrogen_policy="remove", **res_annots)
+    template = mod.get_empty_ccd_template(
+        ccd_code=res_name, hydrogen_policy="remove", **res_annots
+    )
     template = template[np.isin(template.atom_name, list(missing))]
     if "is_token_center" in input_cats:
         mod.annotate_token_centers(template)
     if "occupancy" in input_all:
-        template.set_annotation("occupancy", np.ones(template.array_length(), dtype=float))
+        template.set_annotation(
+            "occupancy", np.ones(template.array_length(), dtype=float)
+        )
     if "b_factor" in input_all:
-        template.set_annotation("b_factor", np.full(template.array_length(), np.nan, dtype=float))
+        template.set_annotation(
+            "b_factor", np.full(template.array_length(), np.nan, dtype=float)
+        )
     existing = set(mod.get_annotation_categories(template, n_body="all"))
     to_default = (set(input_all) - existing) - {"atom_id", "coord_to_be_noised"}
-    template = mod.default_annotations_and_conditions_from_registry(template, annotations=to_default)
+    template = mod.default_annotations_and_conditions_from_registry(
+        template, annotations=to_default
+    )
     mod.SA_SRC.set_annotation(template, mod.SA_SRC.default_annotation(template))
     if getattr(template, "_system", None):
         message = "native copy: template pieces with system annotations"
         raise CopyNotSupported(message)
-    cols = dict(template._annot)  # noqa: SLF001
+    cols = dict(template._annot)
     cols.pop("coord", None)
     _fill_standard(cols, template, _standard_names(set(input_cats) | set(cols)))
     return {
@@ -208,21 +255,23 @@ def _build_piece(mod: Any, key: Any, res_name: str, missing: frozenset[str], res
 # ------------------------------------------------------------------------------------------
 # the function
 # ------------------------------------------------------------------------------------------
-def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
+def make_copy_function(mod: Any) -> Any:
     """The replacement for ``mod.copy_generated_coordinates_to_input`` (``mod`` = the upstream module)."""
     upstream = mod.copy_generated_coordinates_to_input
     state: dict[str, Any] = {"excl": None, "reg": -1}
 
     def excluded() -> set[str]:
         if state["reg"] != len(mod.ANNOTATOR_REGISTRY):
-            state["excl"] = (mod.DEFAULT_ATOM_LEVEL_ANNOTATIONS | set(mod.ANNOTATOR_REGISTRY.keys())) - mod.ANNOTS_TO_KEEP
+            state["excl"] = (
+                mod.DEFAULT_ATOM_LEVEL_ANNOTATIONS | set(mod.ANNOTATOR_REGISTRY.keys())
+            ) - mod.ANNOTS_TO_KEEP
             state["reg"] = len(mod.ANNOTATOR_REGISTRY)
         return state["excl"]
 
-    def copy_native(generated_atom_array: Any, input_atom_array: Any) -> Any:  # noqa: ANN401, C901, PLR0912, PLR0915
+    def copy_native(generated_atom_array: Any, input_atom_array: Any) -> Any:
         gen, inp = generated_atom_array, input_atom_array
         for arr in (gen, inp):
-            if "token_id" not in arr._annot:  # noqa: SLF001
+            if "token_id" not in arr._annot:
                 mod.ensure_annotations(arr, "token_id")
         n_in = len(inp)
         in_tok = inp.token_id
@@ -233,7 +282,7 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         coord, case, extra, missing = geom.copy_generated_coordinates(gen, inp)
         tokens, first, rank = np.unique(in_tok, return_index=True, return_inverse=True)
         rank = rank.reshape(-1)
-        ntok = len(tokens)
+        len(tokens)
         case3 = case == 3
         atom_case3 = case3[rank]
 
@@ -252,16 +301,27 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
                 raise ValueError(message)
         kept = np.flatnonzero(~extra)
 
-        full_cols = dict(inp._annot)  # noqa: SLF001
+        full_cols = dict(inp._annot)
         full_cols["res_name"] = res_name
         full_cols["original_global_index"] = np.arange(n_in)
-        in_cols = {k: v[kept] for k, v in full_cols.items()}  # the input after the deletion of the extra atoms
-        system = {k: np.array(v, copy=True) for k, v in getattr(inp, "_system", {}).items()}
+        in_cols = {
+            k: v[kept] for k, v in full_cols.items()
+        }  # the input after the deletion of the extra atoms
+        system = {
+            k: np.array(v, copy=True) for k, v in getattr(inp, "_system", {}).items()
+        }
 
         if not missing:
             cols = in_cols
-            out = _new_array(AtomArrayPlus if isinstance(inp, AtomArrayPlus) else AtomArray, len(kept), coord[kept], cols,
-                             None if inp.bonds is None else inp.bonds[~extra], inp.box, system)
+            out = _new_array(
+                AtomArrayPlus if isinstance(inp, AtomArrayPlus) else AtomArray,
+                len(kept),
+                coord[kept],
+                cols,
+                None if inp.bonds is None else inp.bonds[~extra],
+                inp.box,
+                system,
+            )
             return _finish(mod, out)
 
         # ---- case-3 tokens that gain atoms ---------------------------------------------------------------
@@ -270,7 +330,11 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         T = len(m_rank)
         t_first = first[m_rank]  # first atom of each of those tokens
         excl = excluded()
-        cand = [k for k, v in full_cols.items() if k not in excl and v.ndim == 1 and k != "original_global_index"]
+        cand = [
+            k
+            for k, v in full_cols.items()
+            if k not in excl and v.ndim == 1 and k != "original_global_index"
+        ]
         # constant across the token?  (over all input atoms of the token, NaN == NaN)
         sel_atoms = np.isin(rank, m_rank)
         sub_rank = np.searchsorted(m_rank, rank[sel_atoms])  # m_rank is ascending
@@ -304,7 +368,9 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         gen_res_first = gen.res_name[g_first][np.searchsorted(g_tokens, m_tok)].tolist()
         sig_cols = [flags[k].tolist() for k in _CHAIN_FLAGS if k in flags]
         partial_cols = [partial_ok[k].tolist() for k in partial_names]
-        ctx = _CONTEXTS.setdefault((tuple(const_names), partial_names, input_cats, input_all), len(_CONTEXTS))
+        ctx = _CONTEXTS.setdefault(
+            (tuple(const_names), partial_names, input_cats, input_all), len(_CONTEXTS)
+        )
         names_of = []
         group_of = np.empty(T, np.int64)
         groups: dict[Any, int] = {}
@@ -314,7 +380,13 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
             nm = {gen_names[j]: int(j) for j in idx.tolist()}
             names_of.append(nm)
             p_sig = tuple(c[i] for c in partial_cols)
-            key = (gen_res_first[i], frozenset(nm), tuple(c[i] for c in sig_cols), p_sig, ctx)
+            key = (
+                gen_res_first[i],
+                frozenset(nm),
+                tuple(c[i] for c in sig_cols),
+                p_sig,
+                ctx,
+            )
             g = groups.get(key)
             if g is None:
                 piece = _PIECES.get(key)
@@ -324,7 +396,15 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
                         if is_const:
                             res_annots[pk] = flags[pk][i]
                     res_annots["original_global_index"] = np.full_like(0, -1, dtype=int)
-                    piece = _PIECES[key] = _build_piece(mod, key, gen_res_first[i], frozenset(nm), res_annots, input_cats, input_all)
+                    piece = _PIECES[key] = _build_piece(
+                        mod,
+                        key,
+                        gen_res_first[i],
+                        frozenset(nm),
+                        res_annots,
+                        input_cats,
+                        input_all,
+                    )
                 g = groups[key] = len(group_list)
                 group_list.append(piece)
             group_of[i] = g
@@ -334,8 +414,12 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
 
         # ---- input and pieces share these columns (upstream: on_annotation_mismatch_policy='drop') ---------
         std_in = _standard_names(set(input_cats) | set(piece_cols))
-        if any(not names <= in_cols.keys() for _, names in std_in):  # defaults are computed on the array after the deletion
-            owner = _new_array(AtomArrayPlus, len(kept), coord[kept], dict(in_cols), None, None, system)
+        if any(
+            not names <= in_cols.keys() for _, names in std_in
+        ):  # defaults are computed on the array after the deletion
+            owner = _new_array(
+                AtomArrayPlus, len(kept), coord[kept], dict(in_cols), None, None, system
+            )
             _fill_standard(in_cols, owner, std_in)
         names = [k for k in in_cols if k in piece_cols]
 
@@ -351,7 +435,9 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         for i in range(T):
             nm, piece = names_of[i], group_list[group_of[i]]
             gidx.extend(nm[a] for a in piece["names"])
-        block_coord = gen.coord[np.array(gidx, np.int64)] if M else np.zeros((0, 3), np.float32)
+        block_coord = (
+            gen.coord[np.array(gidx, np.int64)] if M else np.zeros((0, 3), np.float32)
+        )
 
         cols_cat: dict[str, np.ndarray] = {}
         const_set = set(const_names)
@@ -362,7 +448,9 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
                 block = full_cols[k][t_first][row_tok]
             elif k in partial_ok:
                 tpl = np.concatenate([p["cols"][k] for p in group_list])[pool_row]
-                block = np.where(partial_ok[k][row_tok], full_cols[k][t_first][row_tok], tpl)
+                block = np.where(
+                    partial_ok[k][row_tok], full_cols[k][t_first][row_tok], tpl
+                )
             else:
                 block = np.concatenate([p["cols"][k] for p in group_list])[pool_row]
             cols_cat[k] = np.concatenate([in_cols[k], block])
@@ -372,11 +460,18 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
         ins_pos = np.searchsorted(post_tok, m_tok, side="right")[row_tok]
         slots = np.concatenate((2 * np.arange(len(kept)) + 1, 2 * ins_pos))
         order = np.argsort(slots, kind="stable")
-        perm = standardize_permutation(*(cols_cat[k][order] for k in ("res_name", "atom_name", "chain_id", "res_id", "ins_code")))
+        perm = standardize_permutation(
+            *(
+                cols_cat[k][order]
+                for k in ("res_name", "atom_name", "chain_id", "res_id", "ins_code")
+            )
+        )
         take = order[perm]
         n_out = len(take)
         out_cols = {k: v[take] for k, v in cols_cat.items()}
-        out_coord = np.concatenate([coord[kept], block_coord.astype(np.float32, copy=False)])[take]
+        out_coord = np.concatenate(
+            [coord[kept], block_coord.astype(np.float32, copy=False)]
+        )[take]
 
         # ---- bonds: input bonds renumbered, template bonds, CCD bonds merged -------------------------------
         bonds = None
@@ -389,19 +484,30 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
                     c = b.copy()
                     c[:, :2] += row_start[i]
                     block_rows.append(c)
-            whole = base + BondList(M, np.concatenate(block_rows) if block_rows else None)
+            whole = base + BondList(
+                M, np.concatenate(block_rows) if block_rows else None
+            )
             bonds = whole[order][perm]
             non_atomize = ~out_cols["atomize"]
             idx_map = np.flatnonzero(non_atomize)
-            arr = connect_rows(*(out_cols[k][idx_map] for k in ("res_name", "atom_name", "chain_id", "res_id", "ins_code")))
+            arr = connect_rows(
+                *(
+                    out_cols[k][idx_map]
+                    for k in ("res_name", "atom_name", "chain_id", "res_id", "ins_code")
+                )
+            )
             arr[:, 0] = idx_map[arr[:, 0]]
             arr[:, 1] = idx_map[arr[:, 1]]
             bonds = bonds.merge(BondList(n_out, arr))
 
-        out = _new_array(AtomArrayPlus, n_out, out_coord, out_cols, bonds, inp.box, system)
+        out = _new_array(
+            AtomArrayPlus, n_out, out_coord, out_cols, bonds, inp.box, system
+        )
         return _finish(mod, out)
 
-    def copy_generated_coordinates_to_input(generated_atom_array: Any, input_atom_array: Any) -> Any:  # noqa: ANN401
+    def copy_generated_coordinates_to_input(
+        generated_atom_array: Any, input_atom_array: Any
+    ) -> Any:
         try:
             return copy_native(generated_atom_array, input_atom_array)
         except CopyNotSupported as why:
@@ -410,26 +516,37 @@ def make_copy_function(mod: Any) -> Any:  # noqa: ANN401, C901
             # native structure core, answers for this call
             if not state.get("warned"):
                 state["warned"] = True
-                warnings.warn(f"copy_generated_coordinates_to_input: {why}; this call runs upstream's token loop", stacklevel=2)
+                warnings.warn(
+                    f"copy_generated_coordinates_to_input: {why}; this call runs upstream's token loop",
+                    stacklevel=2,
+                )
             return upstream(generated_atom_array, input_atom_array)
 
     copy_generated_coordinates_to_input.__wrapped__ = upstream  # type: ignore[attr-defined]
     return copy_generated_coordinates_to_input
 
 
-def _new_array(cls: type, n: int, coord: np.ndarray, cols: dict[str, np.ndarray], bonds: Any, box: Any, system: dict) -> Any:  # noqa: ANN401, PLR0913
+def _new_array(
+    cls: type,
+    n: int,
+    coord: np.ndarray,
+    cols: dict[str, np.ndarray],
+    bonds: Any,
+    box: Any,
+    system: dict,
+) -> Any:
     out = cls(n)
     object.__setattr__(out, "coord", np.ascontiguousarray(coord, np.float32))
-    out._annot.clear()  # noqa: SLF001
-    out._annot.update(cols)  # noqa: SLF001
+    out._annot.clear()
+    out._annot.update(cols)
     object.__setattr__(out, "bonds", bonds)
     object.__setattr__(out, "box", None if box is None else box.copy())
     if system:
-        out._system.update(system)  # noqa: SLF001
+        out._system.update(system)
     return out
 
 
-def _finish(mod: Any, out: Any) -> Any:  # noqa: ANN401
+def _finish(mod: Any, out: Any) -> Any:
     """``_broadcast_src_component_residue_wise`` (vectorised) and the token-centre annotation."""
     sa = mod.SA_SRC
     src = sa.annotation(out)
@@ -452,12 +569,14 @@ def _finish(mod: Any, out: Any) -> Any:  # noqa: ANN401
         else:
             res_val = np.full(len(starts), ".", dtype="<U10")
         sa.set_annotation(out, res_val[res_of])
-    if "is_token_center" in out._annot:  # noqa: SLF001
+    if "is_token_center" in out._annot:
         mod.annotate_token_centers(out)
     return out
 
 
-def install(mod: Any) -> None:  # noqa: ANN401
+def install(mod: Any) -> None:
     """Replace ``copy_generated_coordinates_to_input`` of the upstream module."""
     mod.copy_generated_coordinates_to_input = make_copy_function(mod)
-    warnings.filterwarnings("ignore", message="Failed to generate annotation", module=__name__)
+    warnings.filterwarnings(
+        "ignore", message="Failed to generate annotation", module=__name__
+    )

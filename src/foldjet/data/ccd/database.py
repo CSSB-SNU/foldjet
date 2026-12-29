@@ -1,5 +1,4 @@
 # Heavy chemistry libraries load only when the selected database needs a view.
-# ruff: noqa: PLC0415
 """One explicitly selected CCD database for every FoldJet predictor.
 
 Like MiniWorld's CCDLookup, the database owns its entry caches. Model adapters
@@ -18,7 +17,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-
     from foldjet.data.featurise.ccd import ChemComps
     from foldjet.structure.cif import CIFBlock
 

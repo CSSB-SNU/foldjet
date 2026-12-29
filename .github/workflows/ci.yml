@@ -20,9 +20,9 @@ jobs:
         with:
           run-install: false
       - name: ruff check
-        run: pixi exec ruff@0.15 check src tests tools
+        run: pixi exec ruff@0.15 check src tests tools scripts
       - name: ruff format
-        run: pixi exec ruff@0.15 format --check src tests tools
+        run: pixi exec ruff@0.15 format --check src tests tools scripts
 
   test-cpu:
     runs-on: ubuntu-latest

@@ -14,7 +14,14 @@ from foldjet.design.mpnn_backend import mpnn_backend, mpnn_backend_for_capabilit
 
 @pytest.mark.parametrize(
     ("cap", "want"),
-    [((9, 0), "pytorch"), ((10, 0), "pytorch"), ((8, 0), "pytorch"), ((8, 6), "triton"), ((12, 0), "triton"), (None, "pytorch")],
+    [
+        ((9, 0), "pytorch"),
+        ((10, 0), "pytorch"),
+        ((8, 0), "pytorch"),
+        ((8, 6), "triton"),
+        ((12, 0), "triton"),
+        (None, "pytorch"),
+    ],
 )
 def test_capability_policy(cap, want):
     assert mpnn_backend_for_capability(cap) == want
@@ -27,7 +34,9 @@ def test_cpu_is_reference():
 def test_hallucination_shares_helper(monkeypatch):
     dev = torch.device("cuda", 0)
     for cap, want in (((9, 0), "pytorch"), ((12, 0), "triton")):
-        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _d=None, c=cap: c)
+        monkeypatch.setattr(
+            torch.cuda, "get_device_capability", lambda _d=None, c=cap: c
+        )
         assert targets._mpnn_backend(dev) == want == mpnn_backend(dev)
 
 

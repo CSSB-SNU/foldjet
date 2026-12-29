@@ -1,4 +1,3 @@
-# ruff: noqa: T201 - progress lines of a long command
 """AlphaProtein Novo training on the engine's denoiser.
 
 Loss, one CUDA graph per step, optimiser, EMA and checkpoints.
@@ -320,7 +319,7 @@ class Stepper:
 
         This is the engine ``train_ops.optimizer_tail``.
         """
-        from foldjet_engine.kernels.apnovo_step import train_ops  # noqa: PLC0415
+        from foldjet_engine.kernels.apnovo_step import train_ops
 
         grads = [p.grad for p in self.params]
         if (
@@ -514,7 +513,7 @@ class ApnovoTrainer(loop.Trainer):
         """Return whether another step runs."""
         return step < self.cfg.steps
 
-    def step(self, batch: dict, step: int) -> None:  # noqa: ARG002
+    def step(self, batch: dict, step: int) -> None:
         """Run one optimiser step."""
         self.stepper(batch)
 
@@ -575,7 +574,7 @@ class ApnovoTrainer(loop.Trainer):
         """Write the checkpoint ``path``."""
         save(self.stepper, step, path)
 
-    def finish(self, step: int) -> dict:  # noqa: ARG002
+    def finish(self, step: int) -> dict:
         """Write the final checkpoint."""
         torch.cuda.synchronize()
         self.save(self.out / "last.pt", self.cfg.steps)

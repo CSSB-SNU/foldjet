@@ -1,4 +1,3 @@
-# ruff: noqa: E501, D401, D205, PLC0415
 """Sampling sequences from a Potts model: Caliby's discrete-Langevin (DLMC) sweeps, the low-complexity penalty, all on the card.
 
 The model is the one :mod:`foldjet.design.caliby.core` writes: fields ``h_i(a)`` and couplings ``J_ij(a, b)`` over 22 states on a ``K``-neighbour
@@ -56,7 +55,10 @@ def clear_graph_cache() -> None:
 
 
 def energies(
-    field: torch.Tensor, coupling_rows: torch.Tensor, neighbor_indices: torch.Tensor, tokens: torch.Tensor
+    field: torch.Tensor,
+    coupling_rows: torch.Tensor,
+    neighbor_indices: torch.Tensor,
+    tokens: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(U [Q], U_i [Q, L, 22])``: the energy of each sequence and every position's local energy (``h_i(a) + sum_j J_ij(a, S_j)``).
 
@@ -65,8 +67,12 @@ def energies(
     """
     length, k = neighbor_indices.shape
     base = (torch.arange(length * k, device=tokens.device) * N_STATES).view(length, k)
-    at_neighbors = tokens.index_select(1, neighbor_indices.reshape(-1)).view(tokens.shape[0], length, k)
-    picked = coupling_rows.index_select(0, (base + at_neighbors).reshape(-1)).view(tokens.shape[0], length, k, N_STATES)
+    at_neighbors = tokens.index_select(1, neighbor_indices.reshape(-1)).view(
+        tokens.shape[0], length, k
+    )
+    picked = coupling_rows.index_select(0, (base + at_neighbors).reshape(-1)).view(
+        tokens.shape[0], length, k, N_STATES
+    )
     coupling = picked.sum(2)
     local = field + coupling
     index = tokens.unsqueeze(-1)
@@ -79,7 +85,9 @@ class Windows:
     """The static tables of the penalty for one chain layout: for each position, the window positions that count and their weights."""
 
     index: torch.Tensor  # [L, w] long, clamped
-    weight: torch.Tensor  # [L, w] 0 / 1: inside the sequence, not residue 0, same chain, both present
+    weight: (
+        torch.Tensor
+    )  # [L, w] 0 / 1: inside the sequence, not residue 0, same chain, both present
     chain: torch.Tensor  # [L] long, 0 where absent
     size: int
 
@@ -90,9 +98,16 @@ class Windows:
         size = min(WINDOW, length)
         offsets = torch.arange(size, device=chain.device) - size // 2
         raw = torch.arange(length, device=chain.device).unsqueeze(1) + offsets
-        inside = (raw > 0) & (raw < length)  # position 0 is never in a window (the original's ``edge_idx > 0``)
+        inside = (raw > 0) & (
+            raw < length
+        )  # position 0 is never in a window (the original's ``edge_idx > 0``)
         index = raw.clamp(0, length - 1)
-        weight = inside & (chain[index] == chain.unsqueeze(1)) & (chain.unsqueeze(1) > 0) & (chain[index] > 0)
+        weight = (
+            inside
+            & (chain[index] == chain.unsqueeze(1))
+            & (chain.unsqueeze(1) > 0)
+            & (chain[index] > 0)
+        )
         return cls(index, weight.to(dtype), chain, size)
 
 
@@ -108,7 +123,9 @@ def complexity_gradient(tokens: torch.Tensor, windows: Windows) -> torch.Tensor:
     one_hot = F.one_hot(tokens, N_STATES).to(dtype)
     present = (windows.chain > 0).to(dtype)
     counted = one_hot * present[None, :, None]
-    counts = (windows.weight[None, :, :, None] * counted[:, windows.index]).sum(2)  # [Q, L, 22]
+    counts = (windows.weight[None, :, :, None] * counted[:, windows.index]).sum(
+        2
+    )  # [Q, L, 22]
     total = counts.sum(-1)
     row = ((total > 0) & (windows.chain > 0)).to(dtype)  # [Q, L]
     covered = (total > int(MIN_COVERAGE * windows.size)).to(dtype)
@@ -118,31 +135,47 @@ def complexity_gradient(tokens: torch.Tensor, windows: Windows) -> torch.Tensor:
     n_log_n = torch.special.xlogy(neighbors, neighbors)
     own_after = (own - 1).clamp(min=0)
     size_after = sizes - own + own_after + 1
-    replaced = n_log_n.sum(-1, keepdim=True) - torch.special.xlogy(own, own) - n_log_n + torch.special.xlogy(own_after, own_after) + torch.special.xlogy(
-        neighbors + 1, neighbors + 1
+    replaced = (
+        n_log_n.sum(-1, keepdim=True)
+        - torch.special.xlogy(own, own)
+        - n_log_n
+        + torch.special.xlogy(own_after, own_after)
+        + torch.special.xlogy(neighbors + 1, neighbors + 1)
     )
-    entropy = torch.log(size_after + _ENTROPY_EPS) - replaced / (size_after + _ENTROPY_EPS)
-    unchanged = torch.log(sizes + _ENTROPY_EPS) - n_log_n.sum(-1, keepdim=True) / (sizes + _ENTROPY_EPS)
+    entropy = torch.log(size_after + _ENTROPY_EPS) - replaced / (
+        size_after + _ENTROPY_EPS
+    )
+    unchanged = torch.log(sizes + _ENTROPY_EPS) - n_log_n.sum(-1, keepdim=True) / (
+        sizes + _ENTROPY_EPS
+    )
     entropy = torch.where(one_hot.bool().unsqueeze(2), unchanged, entropy)
     penalty = (torch.exp(entropy) - math.exp(ENTROPY_MIN)).clamp(max=0).square()
     weight = row.unsqueeze(-1) * windows.weight[None] * covered[:, windows.index]
     return row.unsqueeze(-1) * (weight.unsqueeze(-1) * penalty).sum(2)
 
 
-def temperatures(sweeps: int, final: float, initial: float = 1.0, annealing_fraction: float = 0.8) -> np.ndarray:
+def temperatures(
+    sweeps: int, final: float, initial: float = 1.0, annealing_fraction: float = 0.8
+) -> np.ndarray:
     """The original's schedule: linear from ``initial`` to ``final`` over the first ``annealing_fraction`` of the sweeps, then ``final``."""
     annealed = int(annealing_fraction * sweeps)
-    return np.concatenate([np.linspace(initial, final, annealed), np.full(sweeps - annealed, final)])
+    return np.concatenate(
+        [np.linspace(initial, final, annealed), np.full(sweeps - annealed, final)]
+    )
 
 
 _SCHEDULES: dict[tuple, torch.Tensor] = {}
 
 
-def _schedule(sweeps: int, final: float, initial: float, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+def _schedule(
+    sweeps: int, final: float, initial: float, dtype: torch.dtype, device: torch.device
+) -> torch.Tensor:
     """:func:`temperatures` on ``device`` (kept: a run of many backbones uses one, and an upload from pageable memory would wait for the card)."""
     key = (sweeps, final, initial, dtype, device)
     if key not in _SCHEDULES:
-        _SCHEDULES[key] = torch.as_tensor(temperatures(sweeps, final, initial), dtype=dtype, device=device)
+        _SCHEDULES[key] = torch.as_tensor(
+            temperatures(sweeps, final, initial), dtype=dtype, device=device
+        )
     return _SCHEDULES[key]
 
 
@@ -171,7 +204,9 @@ class PottsSampler:
 
     def energy(self, tokens: torch.Tensor) -> torch.Tensor:
         """``[Q]`` Potts energies of ``tokens [Q, L]`` (reduced indices)."""
-        return energies(self.field, self.coupling_rows, self.neighbor_indices, tokens)[0]
+        return energies(self.field, self.coupling_rows, self.neighbor_indices, tokens)[
+            0
+        ]
 
     # -- one sweep -------------------------------------------------------------------------------------------------------------------
 
@@ -234,20 +269,31 @@ class PottsSampler:
         indices = list(range(1)) if indices is None else list(indices)
         count = len(indices)
         # a position that allows nothing keeps its own state (a ``where``, not a masked assignment: that would read the mask back to the host)
-        allowed = torch.where((allowed.sum(-1) == 0)[:, None], F.one_hot(tokens, N_STATES).bool(), allowed)
+        allowed = torch.where(
+            (allowed.sum(-1) == 0)[:, None], F.one_hot(tokens, N_STATES).bool(), allowed
+        )
         mutable = allowed.sum(-1) > 1
         # the initial draw: from softmax(-h) over the allowed states, where a position may change
         start = torch.empty(count, self.length, dtype=torch.long, device=device)
         init_logits = 1000.0 * allowed.to(dtype) - self.field
         for row, index in enumerate(indices):
-            generator = seeds.sample_generator(seed, index, device, stream="caliby-init")
-            drawn = torch.argmax(init_logits + _gumbel((self.length, N_STATES), generator, device, dtype), dim=-1)
+            generator = seeds.sample_generator(
+                seed, index, device, stream="caliby-init"
+            )
+            drawn = torch.argmax(
+                init_logits
+                + _gumbel((self.length, N_STATES), generator, device, dtype),
+                dim=-1,
+            )
             start[row] = torch.where(mutable, drawn, tokens)
         forbidden = self.field.max() + 1e3 * max(1.0, temperature)
         field = torch.where(allowed, self.field, forbidden)
         schedule = _schedule(sweeps, temperature, temperature_initial, dtype, device)
 
-        generators = [seeds.sample_generator(seed, index, device, stream="caliby-sweeps") for index in indices]
+        generators = [
+            seeds.sample_generator(seed, index, device, stream="caliby-sweeps")
+            for index in indices
+        ]
         state = start.clone()
         position = 0
         runs: dict[int, _Block] = {}
@@ -255,20 +301,50 @@ class PottsSampler:
             size = min(per_graph, sweeps - position)
             block = runs.get(size)
             if block is None:
-                block = runs[size] = self._block(size, count, field, mutable, penalty=penalty, graph=graph)
+                block = runs[size] = self._block(
+                    size, count, field, mutable, penalty=penalty, graph=graph
+                )
             block.run(state, schedule[position : position + size], generators)
             position += size
         return state, self.energy(state)
 
-    def _key(self, size: int, count: int, penalty: bool) -> tuple:  # noqa: FBT001
-        return (self.field.device, self.field.dtype, self.length, self.neighbor_indices.shape[1], self.windows.size, size, count, penalty)
+    def _key(self, size: int, count: int, penalty: bool) -> tuple:
+        return (
+            self.field.device,
+            self.field.dtype,
+            self.length,
+            self.neighbor_indices.shape[1],
+            self.windows.size,
+            size,
+            count,
+            penalty,
+        )
 
-    def _block(self, size: int, count: int, field: torch.Tensor, mutable: torch.Tensor, *, penalty: bool, graph: bool) -> _Block:
+    def _block(
+        self,
+        size: int,
+        count: int,
+        field: torch.Tensor,
+        mutable: torch.Tensor,
+        *,
+        penalty: bool,
+        graph: bool,
+    ) -> _Block:
         """The block of ``size`` sweeps for this model: a kept one bound to this model's data, else a new one (kept when it is a graph)."""
         key = self._key(size, count, penalty)
         block = _BLOCKS.get(key) if GRAPH_CACHE and graph else None
         if block is None:
-            block = _Block(self, size, count, field.dtype, field.device, field, mutable, penalty=penalty, graph=graph)
+            block = _Block(
+                self,
+                size,
+                count,
+                field.dtype,
+                field.device,
+                field,
+                mutable,
+                penalty=penalty,
+                graph=graph,
+            )
             if GRAPH_CACHE and graph and block.graph is not None:
                 _BLOCKS[key] = block
                 while len(_BLOCKS) > GRAPH_CACHE_SIZE:
@@ -301,21 +377,37 @@ class _Block:
         sampler.coupling_rows = sampler.coupling_rows.clone()
         sampler.neighbor_indices = sampler.neighbor_indices.clone()
         sampler.chain = sampler.chain.clone()
-        sampler.windows = Windows(windows.index.clone(), windows.weight.clone(), windows.chain.clone(), windows.size)
+        sampler.windows = Windows(
+            windows.index.clone(),
+            windows.weight.clone(),
+            windows.chain.clone(),
+            windows.size,
+        )
         self.sampler, self.size, self.penalty = sampler, size, penalty
         self.field, self.mutable = field.clone(), mutable.clone()
-        self.tokens = torch.zeros(count, sampler.length, dtype=torch.long, device=device)
+        self.tokens = torch.zeros(
+            count, sampler.length, dtype=torch.long, device=device
+        )
         self.temperature = torch.ones(size, dtype=dtype, device=device)
-        self.noise = torch.zeros(size, count, sampler.length, N_STATES, dtype=dtype, device=device)
+        self.noise = torch.zeros(
+            size, count, sampler.length, N_STATES, dtype=dtype, device=device
+        )
         self.graph = None
         if graph and device.type == "cuda":
-            from foldjet.design.graphs import capture_step  # noqa: PLC0415
+            from foldjet.design.graphs import capture_step
 
             saved = self.tokens.clone()
             # one warm-up (allocator, kernels) on a side stream, the tokens put back; no engine static scopes (the buffers are this block's own)
-            self.graph, _ = capture_step(self._body, warmup=1, reset=lambda: self.tokens.copy_(saved), static=None)
+            self.graph, _ = capture_step(
+                self._body,
+                warmup=1,
+                reset=lambda: self.tokens.copy_(saved),
+                static=None,
+            )
 
-    def bind(self, sampler: PottsSampler, field: torch.Tensor, mutable: torch.Tensor) -> None:
+    def bind(
+        self, sampler: PottsSampler, field: torch.Tensor, mutable: torch.Tensor
+    ) -> None:
         """Make this block's buffers hold ``sampler``'s model (in place: the captured graph reads them)."""
         mine = self.sampler
         mine.field.copy_(sampler.field)
@@ -332,16 +424,31 @@ class _Block:
         tokens = self.tokens
         for step in range(self.size):
             tokens = self.sampler.sweep(
-                tokens, self.temperature[step], self.noise[step], self.field, self.mutable, penalty=self.penalty
+                tokens,
+                self.temperature[step],
+                self.noise[step],
+                self.field,
+                self.mutable,
+                penalty=self.penalty,
             )
         self.tokens.copy_(tokens)
 
-    def run(self, state: torch.Tensor, temperature: torch.Tensor, generators: list[torch.Generator]) -> None:
+    def run(
+        self,
+        state: torch.Tensor,
+        temperature: torch.Tensor,
+        generators: list[torch.Generator],
+    ) -> None:
         """Advance ``state`` by this block's sweeps in place: noise from each sample's generator, then one replay."""
         self.tokens.copy_(state)
         self.temperature.copy_(temperature)
         for row, generator in enumerate(generators):
-            self.noise[:, row] = _gumbel((self.size, self.sampler.length, N_STATES), generator, state.device, self.noise.dtype)
+            self.noise[:, row] = _gumbel(
+                (self.size, self.sampler.length, N_STATES),
+                generator,
+                state.device,
+                self.noise.dtype,
+            )
         if self.graph is not None:
             self.graph.replay()
         else:
@@ -349,7 +456,14 @@ class _Block:
         state.copy_(self.tokens)
 
 
-def _gumbel(shape: tuple[int, ...], generator: torch.Generator, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+def _gumbel(
+    shape: tuple[int, ...],
+    generator: torch.Generator,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
     """Gumbel(0, 1) noise drawn on ``device`` from ``generator`` (no host read)."""
-    uniform = torch.rand(shape, generator=generator, device=device, dtype=dtype).clamp_(1e-10, 1 - 1e-7)
+    uniform = torch.rand(shape, generator=generator, device=device, dtype=dtype).clamp_(
+        1e-10, 1 - 1e-7
+    )
     return -torch.log(-torch.log(uniform))

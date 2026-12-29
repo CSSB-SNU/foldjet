@@ -1,4 +1,3 @@
-# ruff: noqa: T201, S603, PLR0913
 """PXDesign: Anthropic kit (off/exact/fast/big) vs FoldJet, same `pxdesign infer` command.
 
 Run inside ONE sbatch H100 job; stdlib only:
@@ -19,7 +18,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import common as C  # noqa: E402
+import common as C
 
 HOME = Path.home()
 W = HOME / "kitenv/pxdesign"
@@ -47,7 +46,9 @@ def main() -> None:
     work = Path(a.work) / f"pxdesign_{a.tag}"
     logs = Path(a.work) / f"pxdesign_{a.tag}_logs"
     ckpt, ccd = W / "weights/checkpoint", W / "weights/ccd_cache"
-    inp = f"PDL1_quick_start.yaml binder 80, N_sample={a.n}, 200 steps, bf16, seed={seed}"
+    inp = (
+        f"PDL1_quick_start.yaml binder 80, N_sample={a.n}, 200 steps, bf16, seed={seed}"
+    )
     note = "SMOKE" if a.tag == "smoke" else a.tag
     walls: dict[str, list[float]] = {}
     for arm in a.arms.split(","):
@@ -64,7 +65,11 @@ def main() -> None:
                     argv = ["bash", str(UPM / "run.sh"), "design", "--config", "h100", "--mode", mode, *infer_options(a.n, out, ckpt),
                             "--seeds", str(seed)]  # fmt: skip
                     run = C.run_kit_command(argv, cwd=UPSTREAM, env=env, log=log)
-                    backend = run.grep("[pxdesign-opt] ACTIVE") or run.grep("[pxdesign-opt] STOCK") or run.grep("[pxdesign-opt]")
+                    backend = (
+                        run.grep("[pxdesign-opt] ACTIVE")
+                        or run.grep("[pxdesign-opt] STOCK")
+                        or run.grep("[pxdesign-opt]")
+                    )
                     envs = "kit pxdesign f7884413 + protenix v0.5.0+pxd, route C venv (torch 2.3.1+cu121), nvcc 12.9 for the LayerNorm ext (pin: 12.1)"
                 else:
                     env = {"PATH": f"{UP_ENV}/bin:{FJ_BASE}/bin:/usr/bin:/bin", "LD_LIBRARY_PATH": FJ_BASE / "lib", "CUDA_HOME": FJ_BASE,
@@ -82,7 +87,9 @@ def main() -> None:
                 walls.setdefault(f"{arm}:{mode}", []).append(run.wall_s)
                 shutil.rmtree(out, ignore_errors=True)
     for k, v in walls.items():
-        print(f"SUMMARY {k} walls={[round(x, 1) for x in v]} warm_median={C.warm_median(v)}")
+        print(
+            f"SUMMARY {k} walls={[round(x, 1) for x in v]} warm_median={C.warm_median(v)}"
+        )
 
 
 if __name__ == "__main__":

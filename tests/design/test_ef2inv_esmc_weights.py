@@ -15,7 +15,9 @@ import torch
 from foldjet.modules import language_model as lm
 
 ESMC = Path(os.environ.get("FOLDJET_ESMC_6B", Path.home() / "esmc-6b"))
-UBIQUITIN = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
+UBIQUITIN = (
+    "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
+)
 
 
 def test_port_head_names_map_onto_the_sequential_head():
@@ -46,13 +48,13 @@ def test_masked_lm_loads_the_released_weights_and_predicts_a_natural_protein():
     # strict: raises on any missing / unexpected / mismatched key (nothing "newly initialized")
     model = lm.load_esmc_masked_lm(str(ESMC), device=device, dtype=torch.bfloat16)
     config = model.config
-    random_init = (
-        ESMCForMaskedLM(config).to(device=device, dtype=torch.bfloat16).eval()
-    )
+    random_init = ESMCForMaskedLM(config).to(device=device, dtype=torch.bfloat16).eval()
     assert not torch.equal(
         model.esmc.embed.weight.cpu(), random_init.esmc.embed.weight.cpu()
     )
-    assert not torch.equal(model.lm_head[-1].weight.cpu(), random_init.lm_head[-1].weight.cpu())
+    assert not torch.equal(
+        model.lm_head[-1].weight.cpu(), random_init.lm_head[-1].weight.cpu()
+    )
 
     n = len(UBIQUITIN)
     ids = torch.tensor(
@@ -62,13 +64,17 @@ def test_masked_lm_loads_the_released_weights_and_predicts_a_natural_protein():
     batch = ids.repeat(n, 1)
     rows = torch.arange(n, device=device)
     batch[rows, rows + 1] = lm.MASK  # each residue masked once
-    amino = torch.tensor([lm.ESMC_VOCAB.index(c) for c in "ACDEFGHIKLMNPQRSTVWY"], device=device)
+    amino = torch.tensor(
+        [lm.ESMC_VOCAB.index(c) for c in "ACDEFGHIKLMNPQRSTVWY"], device=device
+    )
 
     def scores(net: torch.nn.Module) -> tuple[float, float]:
         with torch.no_grad():
             logits = net(input_ids=batch).logits[rows, rows + 1][:, amino].float()
         truth = amino.tolist()
-        target = torch.tensor([truth.index(int(ids[i + 1])) for i in range(n)], device=device)
+        target = torch.tensor(
+            [truth.index(int(ids[i + 1])) for i in range(n)], device=device
+        )
         accuracy = (logits.argmax(-1) == target).float().mean().item()
         nll = -logits.log_softmax(-1)[rows, target].mean().item()
         return accuracy, nll

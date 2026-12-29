@@ -108,15 +108,15 @@ class PairformerBlock(nn.Module):
         n_heads: int = 16,
         c_pair: int = 128,
         c_single: int = 384,
-        c_hidden_mul: int = 128,  # noqa: ARG002 - public constructor argument, kept for the call API
+        c_hidden_mul: int = 128,
         n_heads_pair: int = 4,
         num_intermediate_factor: int = 4,
         single_intermediate_factor: int | None = None,
-        with_single: bool = True,  # noqa: FBT001, FBT002 - positional flag is public API
-        with_pair_attention: bool = True,  # noqa: FBT001, FBT002 - positional flag is public API
+        with_single: bool = True,
+        with_pair_attention: bool = True,
         spec: DenseSpec = ALPHAFOLD3,
         pair_qkv_dim: int | None = None,
-        dual_output: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
+        dual_output: bool = False,
         tri_hidden_dim: int | None = None,
     ) -> None:
         super().__init__()

@@ -3,7 +3,6 @@
 Everything but the trunk step (inputs, sampler, autoencoder, writers) is the upstream
 ``rfd4-proteina`` package, which is not a FoldJet dependency. See docs/guides/DESIGN.md.
 """
-# ruff: noqa: PLC0415 - the upstream package and the engine are optional
 
 from __future__ import annotations
 
@@ -49,11 +48,13 @@ def backends_for_this_gpu() -> tuple[str, str | None]:
 
 def announce_backends() -> None:
     """``rfd4: backends: ...`` for the card (before anything is timed); the generation context and the native backend both call it."""
-    from foldjet.design.generation import sampler_base  # noqa: PLC0415
+    from foldjet.design.generation import sampler_base
 
     trunk, trimul = backends_for_this_gpu()
     sampler_base.announce_backends(
-        "rfd4", {"RFD4Trunk": trunk, "triangle multiplication": trimul or trunk}, detail="engine RFD4Trunk blocks"
+        "rfd4",
+        {"RFD4Trunk": trunk, "triangle multiplication": trimul or trunk},
+        detail="engine RFD4Trunk blocks",
     )
 
 
@@ -67,7 +68,8 @@ PSK_TRI_HIDDEN = 384
 
 class _UpstreamBidirTriMul(torch.nn.Module):
     """The upstream model's parameters of the psk bidirectional TriMul, under the keys of
-    the engine adapter (``tri_mult.*``); only the engine trunk runs it."""
+    the engine adapter (``tri_mult.*``); only the engine trunk runs it.
+    """
 
     def __init__(self, pair_dim: int, hidden: int) -> None:
         super().__init__()
@@ -96,17 +98,23 @@ def _psk_pair_updates() -> Iterator[None]:
 
     saved = PairReprUpdate.__init__
 
-    def load_hook(module, state_dict, prefix, *_args):  # noqa: ANN001, ANN202
-        for key in [k for k in state_dict if k.startswith((prefix + "tri_mult_out.", prefix + "tri_mult_in."))]:
+    def load_hook(module, state_dict, prefix, *_args):
+        for key in [
+            k
+            for k in state_dict
+            if k.startswith((prefix + "tri_mult_out.", prefix + "tri_mult_in."))
+        ]:
             del state_dict[key]
         for key, value in module.tri_mult.state_dict().items():
             state_dict.setdefault(prefix + "tri_mult." + key, value)
 
-    def init(self, *args, **kwargs) -> None:  # noqa: ANN001, ANN002, ANN003
+    def init(self, *args, **kwargs) -> None:
         saved(self, *args, **kwargs)
         if self.use_tri_mult:
             del self.tri_mult_out, self.tri_mult_in
-            self.tri_mult = _UpstreamBidirTriMul(self.linear_x.out_features // 2, PSK_TRI_HIDDEN)
+            self.tri_mult = _UpstreamBidirTriMul(
+                self.linear_x.out_features // 2, PSK_TRI_HIDDEN
+            )
             self._register_load_state_dict_pre_hook(load_hook, with_module=True)
 
     PairReprUpdate.__init__ = init
@@ -149,7 +157,8 @@ _OUTSIDE_THE_GRAPH = frozenset(
 
 def _outside(module: torch.nn.Module) -> bool:
     """A data-shaped feature module computed eagerly before every replay (not one the engine
-    made graph-safe: ``_foldjet_graph_safe``)."""
+    made graph-safe: ``_foldjet_graph_safe``).
+    """
     return type(module).__name__ in _OUTSIDE_THE_GRAPH and not getattr(
         module, "_foldjet_graph_safe", False
     )
@@ -217,7 +226,8 @@ class NetworkRunner:
         """Wrap the upstream ``Proteina`` model (or, with ``call`` and ``root``, one of its
         sub-networks, e.g. the autoencoder); ``stubs`` are the upstream modules whose
         ``torch.compiler.is_compiling()`` host checks are skipped while capturing; ``cap``
-        bounds the layouts captured (a design count that keeps adding new ones runs eager)."""
+        bounds the layouts captured (a design count that keeps adding new ones runs eager).
+        """
         self.model = model
         self.call = call if call is not None else model.nn
         self.root = root if root is not None else model.nn
@@ -269,7 +279,7 @@ class NetworkRunner:
             state = seeding.RNGState.capture() if self.cap is not None else None
             try:
                 self.graphs[key] = self._capture(leaves, spec)
-            except Exception:  # noqa: BLE001 - a call a graph cannot hold runs as it always did
+            except Exception:
                 if self.cap is None:
                     raise
                 self.fallback = True
@@ -332,7 +342,7 @@ class NetworkRunner:
                     static.append(leaf)
             batch = tree_unflatten(static, spec)
             if HOST_FREE_FEATURES:
-                from foldjet.design.rfd4.sampler import route_chirality  # noqa: PLC0415
+                from foldjet.design.rfd4.sampler import route_chirality
 
                 route_chirality(self.root, batch)
             context = (
@@ -348,7 +358,9 @@ class NetworkRunner:
                     for leaf in leaves
                     if isinstance(leaf, torch.Tensor)
                 ),
-                int(batch.get("n_recycle", 1)) > 1 if isinstance(batch, dict) else False,
+                int(batch.get("n_recycle", 1)) > 1
+                if isinstance(batch, dict)
+                else False,
             )
             try:
                 with context:
@@ -361,11 +373,7 @@ class NetworkRunner:
                     self._warmed_shapes.add(shape_sig)
                     # the shapes of these depend on the data (a `unique`, a random
                     # relabelling per call): computed eagerly before every replay
-                    hosted = [
-                        (m, m(batch))
-                        for m in self.root.modules()
-                        if _outside(m)
-                    ]
+                    hosted = [(m, m(batch)) for m in self.root.modules() if _outside(m)]
                     for module, held in hosted:
                         module.forward = lambda _batch, held=held: held
                     # upstream's feature code skips its input checks (they read tensors
@@ -589,7 +597,11 @@ def copy_into(buffers: list[torch.Tensor], values: list[torch.Tensor]) -> None:
         raise ValueError(msg)
     groups: dict = {}
     for buffer, value in zip(buffers, values, strict=True):
-        fast = buffer.dtype == value.dtype and buffer.is_contiguous() and value.is_contiguous()
+        fast = (
+            buffer.dtype == value.dtype
+            and buffer.is_contiguous()
+            and value.is_contiguous()
+        )
         mine, theirs = groups.setdefault(buffer.dtype if fast else None, ([], []))
         mine.append(buffer)
         theirs.append(value)
@@ -598,7 +610,7 @@ def copy_into(buffers: list[torch.Tensor], values: list[torch.Tensor]) -> None:
             for buffer, value in zip(mine, theirs, strict=True):
                 buffer.copy_(value)
         else:
-            torch._foreach_copy_(mine, theirs)  # noqa: SLF001
+            torch._foreach_copy_(mine, theirs)
 
 
 def hand_over(tree: object, side: torch.cuda.Stream) -> None:
@@ -709,7 +721,7 @@ class TrainStepRunner:
         batch = dict(batch.items())
         leaves, spec = tree_flatten(batch)
         key = (
-            *NetworkRunner._layout(leaves, spec),  # noqa: SLF001
+            *NetworkRunner._layout(leaves, spec),
             self.model.training,
         )
         entry = self.graphs.get(key)
@@ -721,7 +733,9 @@ class TrainStepRunner:
         graph, buffers, result, hosted, _held = entry
         tensors = [leaf for leaf in leaves if isinstance(leaf, torch.Tensor)]
         copy_into(buffers, tensors)
-        for (_, held), value in zip(hosted, self._hosted_values(hosted, batch), strict=True):
+        for (_, held), value in zip(
+            hosted, self._hosted_values(hosted, batch), strict=True
+        ):
             held.copy_(value)
         graph.replay()
         self.replays += 1
@@ -816,8 +830,7 @@ class TrainStepRunner:
         hosted = [
             (m, m(batch))
             for m in self.model.modules()
-            if _outside(m)
-            and not (on_host and getattr(m, "_foldjet_on_host", False))
+            if _outside(m) and not (on_host and getattr(m, "_foldjet_on_host", False))
         ]
         for module, held in hosted:
             module.forward = lambda _batch, held=held: held
@@ -1047,7 +1060,7 @@ def tie_parameters(target: torch.nn.Module, source: torch.nn.Module) -> int:
             raise ValueError(msg)
         owner_name, _, leaf = name.rpartition(".")
         holder = target.get_submodule(owner_name) if owner_name else target
-        holder._parameters[leaf] = other  # noqa: SLF001
+        holder._parameters[leaf] = other
         count += 1
     return count
 
@@ -1086,7 +1099,8 @@ class _LoRAWeight(torch.nn.Module):
 def attach_lora(target: torch.nn.Module, source: torch.nn.Module) -> int:
     """Put each PEFT LoRA adapter of ``source`` into the weight of the ``target``
     layer that shares its base weight (after :func:`tie_parameters`). Returns the
-    number attached. One adapter per layer, no dropout, adapter-only training."""
+    number attached. One adapter per layer, no dropout, adapter-only training.
+    """
     from torch.nn.utils import parametrize
 
     adapted = {}
@@ -1112,7 +1126,9 @@ def attach_lora(target: torch.nn.Module, source: torch.nn.Module) -> int:
         )
     count = 0
     for module in target.modules():
-        if not isinstance(module, torch.nn.Linear) or parametrize.is_parametrized(module):
+        if not isinstance(module, torch.nn.Linear) or parametrize.is_parametrized(
+            module
+        ):
             continue
         entry = adapted.get(id(module.weight))
         if entry is None:
@@ -1128,8 +1144,8 @@ def compile_blocks(module: torch.nn.Module) -> None:
     """Compile each trunk block, fusing the PyTorch operations between the kernels."""
     # one compiled graph per block and padded length; the default limit is 8
     limit = 2 * len(LENGTHS)
-    torch._dynamo.config.cache_size_limit = max(  # noqa: SLF001
-        torch._dynamo.config.cache_size_limit,  # noqa: SLF001
+    torch._dynamo.config.cache_size_limit = max(
+        torch._dynamo.config.cache_size_limit,
         limit,
     )
     for block in (*module.transformer_layers, *module.pair_update_layers):
@@ -1150,7 +1166,7 @@ def checkpoint_blocks(module: torch.nn.Module) -> None:
             continue
         forward = block.forward
 
-        def run(*inputs, _block=block, _forward=forward, **options):  # noqa: ANN002, ANN003, ANN202
+        def run(*inputs, _block=block, _forward=forward, **options):
             if not (_block.training and torch.is_grad_enabled()):
                 return _forward(*inputs, **options)
             return checkpoint(
@@ -1165,7 +1181,7 @@ def checkpoint_blocks(module: torch.nn.Module) -> None:
         block.forward = run
 
 
-def _norm_linear(norm, lin, x):  # noqa: ANN001, ANN202
+def _norm_linear(norm, lin, x):
     """``lin(norm(x))``: the engine's row norm and GEMM where it serves (no inductor kernel), else upstream's modules."""
     if True:  # fused RFD4 output heads always enabled
         try:
@@ -1177,7 +1193,7 @@ def _norm_linear(norm, lin, x):  # noqa: ANN001, ANN202
     return lin(norm(x))
 
 
-def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001, ANN202 - upstream's signature
+def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002 - upstream's signature
     """Upstream ``LocalLatentsTransformer._run_trunk`` without the projections of the first cycle.
 
     The first cycle reads zero states: upstream adds ``proj(norm(0))``, an RMSNorm and a
@@ -1189,16 +1205,25 @@ def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001
     from rfproteina.nn.feature_factory import RECYCLE_GRAD_DEPTHS
     from torch.utils.checkpoint import checkpoint
 
-    trunk = model._trunk_step  # noqa: SLF001
+    trunk = model._trunk_step
     if not model.recycle_enabled:
         return trunk(s_init, z_init, c, seq_mask)
     if torch.is_grad_enabled():
-        for module in (model.s_cycle_norm, model.s_cycle_proj, model.z_cycle_norm, model.z_cycle_proj):
+        for module in (
+            model.s_cycle_norm,
+            model.s_cycle_proj,
+            model.z_cycle_norm,
+            model.z_cycle_proj,
+        ):
             for parameter in module.parameters():
                 if parameter.requires_grad and parameter.grad is None:
                     parameter.grad = torch.zeros_like(parameter)
     n_recycle = max(1, int(input.get("n_recycle", 1)))
-    grad_k = n_recycle if model.recycle_grad == "all" else RECYCLE_GRAD_DEPTHS[model.recycle_grad]
+    grad_k = (
+        n_recycle
+        if model.recycle_grad == "all"
+        else RECYCLE_GRAD_DEPTHS[model.recycle_grad]
+    )
     condition_remaining = model.condition_on_recycle_remaining and n_recycle > 1
     if condition_remaining:
         condition_remaining = (
@@ -1211,12 +1236,16 @@ def _run_trunk(model, input, s_init, z_init, c, seq_mask):  # noqa: A002, ANN001
         if cycle == 0:
             z_in, s_in = z_init.contiguous(), s_init
         else:
-            z_in = (z_init + _norm_linear(model.z_cycle_norm, model.z_cycle_proj, z)).contiguous()
+            z_in = (
+                z_init + _norm_linear(model.z_cycle_norm, model.z_cycle_proj, z)
+            ).contiguous()
             s_in = s_init + _norm_linear(model.s_cycle_norm, model.s_cycle_proj, s)
         grad_on = torch.is_grad_enabled() and cycle >= n_recycle - grad_k
         with torch.set_grad_enabled(grad_on):
             if cycle > 0 and condition_remaining:
-                c = model.cond_factory({**input, "recycle_remaining": n_recycle - cycle - 1})
+                c = model.cond_factory(
+                    {**input, "recycle_remaining": n_recycle - cycle - 1}
+                )
                 c = model.transition_c_2(model.transition_c_1(c, seq_mask), seq_mask)
             if grad_on and model.recycle_checkpoint:
                 s, z = checkpoint(trunk, s_in, z_in, c, seq_mask, use_reentrant=False)
@@ -1246,20 +1275,20 @@ def _connect_infer_kernels(model: torch.nn.Module) -> None:
             taken[name] = "cuda" if ok is None or ok else "upstream"
 
     def pair_embed() -> bool | None:
-        from foldjet_engine.modules import rfd4_embed  # noqa: PLC0415
+        from foldjet_engine.modules import rfd4_embed
 
         builder = getattr(getattr(model, "nn", None), "pair_repr_builder", None)
         return rfd4_embed.connect(builder) if builder is not None else False
 
     def heads() -> bool | None:
-        from foldjet_engine.modules import rfd4_heads  # noqa: PLC0415
+        from foldjet_engine.modules import rfd4_heads
 
         nn_mod = getattr(model, "nn", None)
         return rfd4_heads.connect_heads(nn_mod) if nn_mod is not None else False
 
     def autoencoder(part: str) -> Callable[[], bool | None]:
         def connect() -> bool | None:
-            from foldjet_engine.modules import rfd4_ae  # noqa: PLC0415
+            from foldjet_engine.modules import rfd4_ae
 
             ae = getattr(model, "autoencoder", None)
             module = getattr(ae, part, None) if ae is not None else None
@@ -1272,7 +1301,7 @@ def _connect_infer_kernels(model: torch.nn.Module) -> None:
     attempt("ae_encoder", autoencoder("encoder"))
     attempt("ae_decoder", autoencoder("decoder"))
     model.__dict__["_foldjet_infer_kernels"] = True
-    from foldjet.design import report  # noqa: PLC0415
+    from foldjet.design import report
 
     detail = "engine kernels around the trunk; upstream where one is refused"
     report.say_backends("rfd4", taken, detail=detail)
@@ -1304,13 +1333,13 @@ def engine_trunk(
     backend, trimul_backend = backends_for_this_gpu()
     runners: list[TrunkRunner] = []
     saved = (
-        LocalLatentsTransformer._trunk_step,  # noqa: SLF001
-        LocalLatentsTransformer._run_trunk,  # noqa: SLF001
+        LocalLatentsTransformer._trunk_step,
+        LocalLatentsTransformer._run_trunk,
         LocalLatentsTransformer.reserve_shape_cache,
         Proteina.call_nn,
     )
 
-    def call_nn(model, batch, n_recycle):  # noqa: ANN001, ANN202 - upstream's signature
+    def call_nn(model, batch, n_recycle):
         batch["n_recycle"] = n_recycle
         runner = model.__dict__.get("_foldjet_network")
         if runner is None:
@@ -1318,11 +1347,11 @@ def engine_trunk(
                 _connect_infer_kernels(model)
             runner = model.__dict__["_foldjet_network"] = NetworkRunner(model)
             runners.append(runner)
-        from foldjet.design.rfd4 import sampler as rfd4_sampler  # noqa: PLC0415
+        from foldjet.design.rfd4 import sampler as rfd4_sampler
 
         return runner(batch, clone=not rfd4_sampler.RAW_OUTPUTS)
 
-    def step(model, s, z, c, seq_mask):  # noqa: ANN001, ANN202 - upstream's signature
+    def step(model, s, z, c, seq_mask):
         runner = model.__dict__.get("_foldjet_trunk")
         if runner is None:
             # the module's weights all come from the upstream model one line later
@@ -1367,8 +1396,8 @@ def engine_trunk(
                 checkpoint_blocks(runner.module)
         return runner(s, z, c, seq_mask.bool())
 
-    LocalLatentsTransformer._trunk_step = step  # noqa: SLF001
-    LocalLatentsTransformer._run_trunk = _run_trunk  # noqa: SLF001
+    LocalLatentsTransformer._trunk_step = step
+    LocalLatentsTransformer._run_trunk = _run_trunk
     # upstream would torch.compile its own trunk here; the length padding stays
     LocalLatentsTransformer.reserve_shape_cache = lambda _self, _lengths: None
     global NETWORK_GRAPHS  # noqa: PLW0603
@@ -1380,8 +1409,8 @@ def engine_trunk(
             yield runners
     finally:
         (
-            LocalLatentsTransformer._trunk_step,  # noqa: SLF001
-            LocalLatentsTransformer._run_trunk,  # noqa: SLF001
+            LocalLatentsTransformer._trunk_step,
+            LocalLatentsTransformer._run_trunk,
             LocalLatentsTransformer.reserve_shape_cache,
             Proteina.call_nn,
         ) = saved
@@ -1508,7 +1537,7 @@ def unpinned_batches() -> Iterator[None]:
     """
     from rfproteina import generate as upstream
 
-    from foldjet.design import dataloader as _dl  # noqa: PLC0415
+    from foldjet.design import dataloader as _dl
 
     inner = upstream.DataLoader
     upstream.DataLoader = _dl.configured_loader_factory(inner)
@@ -1608,7 +1637,9 @@ def deferred_lora() -> Iterator[None]:
             del sys.modules["wandb"]
 
 
-_fast_ckpt_load = loading.mmap_torch_load  # one owner (``foldjet.design.loading``); the name stays for callers
+_fast_ckpt_load = (
+    loading.mmap_torch_load
+)  # one owner (``foldjet.design.loading``); the name stays for callers
 
 
 @contextlib.contextmanager
@@ -1634,7 +1665,7 @@ def generation_context(
     os.environ.setdefault("WANDB_MODE", "disabled")
     # upstream imports atomworks and biotite by name: the native structure core answers to those names,
     # and it must be in place before the first upstream import
-    from foldjet.structure import compat  # noqa: PLC0415
+    from foldjet.structure import compat
 
     compat.install("rfd4")
     if engine:
@@ -1658,17 +1689,18 @@ def generation_context(
 @contextlib.contextmanager
 def fused() -> Iterator[None]:
     """The sampler's step arithmetic as one graph replay and the per-step features without
-    host reads (:mod:`rfd4_sampler`). Off with ``runtime.off=sampler`` / ``hostfree``."""
+    host reads (:mod:`rfd4_sampler`). Off with ``runtime.off=sampler`` / ``hostfree``.
+    """
     global HOST_FREE_FEATURES  # noqa: PLW0603
     from foldjet.design.generation.driver import switched_off
 
     with contextlib.ExitStack() as stack:
         if not switched_off("streams"):
-            from foldjet.design.rfd4 import sampler as _streams  # noqa: PLC0415
+            from foldjet.design.rfd4 import sampler as _streams
 
             stack.enter_context(_streams.sample_streams())
         if not switched_off("sampler") or not switched_off("hostfree"):
-            from foldjet.design.rfd4 import sampler as rfd4_sampler  # noqa: PLC0415
+            from foldjet.design.rfd4 import sampler as rfd4_sampler
 
             if not switched_off("sampler"):
                 stack.enter_context(rfd4_sampler.fused_sampler())
@@ -1694,6 +1726,6 @@ def overlapped() -> contextlib.AbstractContextManager:
 
     if switched_off("overlap"):
         return contextlib.nullcontext()
-    from foldjet.design.rfd4.overlap import overlapped_host_work  # noqa: PLC0415
+    from foldjet.design.rfd4.overlap import overlapped_host_work
 
     return overlapped_host_work()

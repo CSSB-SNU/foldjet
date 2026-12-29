@@ -133,8 +133,9 @@ def arm(name):
     sampler step); "x:<NAME>=<value>[,...]" = "new" with those engine switches set
     (foldjet_engine._switches, not the process environment) while that arm runs; every
     other arm clears the switches named by any x: arm."""
-    from foldjet import config as C
     from foldjet_engine import _switches
+
+    from foldjet import config as C
 
     for kv in XENV:
         _switches.set(kv, None)
@@ -149,9 +150,7 @@ def arm(name):
             _cfg,
             design=dataclasses.replace(
                 _cfg.design,
-                rfd4=dataclasses.replace(
-                    _cfg.design.rfd4, step_fuse=name != "nostep"
-                ),
+                rfd4=dataclasses.replace(_cfg.design.rfd4, step_fuse=name != "nostep"),
             ),
         )
     )
@@ -196,7 +195,13 @@ XENV = {
     for kv in a[2:].split(",")
     if kv
 }
-XENV = {kv.partition("=")[0] for a in arms if a.startswith("x:") for kv in a[2:].split(",") if kv}
+XENV = {
+    kv.partition("=")[0]
+    for a in arms
+    if a.startswith("x:")
+    for kv in a[2:].split(",")
+    if kv
+}
 graphs = {a: {} for a in arms}
 times = {(a, b): [] for a in arms for b in buckets}
 outs = {}

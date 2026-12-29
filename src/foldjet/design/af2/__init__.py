@@ -31,7 +31,13 @@ from .features import (
     straight_through_onehot,
     to_device,
 )
-from .model import AF2FlatBank, AF2Multimer, AF2Output, AF2ParamBank, read_released_arrays
+from .model import (
+    AF2FlatBank,
+    AF2Multimer,
+    AF2Output,
+    AF2ParamBank,
+    read_released_arrays,
+)
 from .msa_ops import msa_backend_for, msa_depths
 
 __all__ = [

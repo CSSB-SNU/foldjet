@@ -9,7 +9,8 @@ import torch
 from foldjet.design import boltzgen as b
 
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0), reason="the fp32 pair stream is an H100 path"
+    not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0),
+    reason="the fp32 pair stream is an H100 path",
 )
 
 
@@ -23,7 +24,10 @@ def _call():
 def test_default_is_fp32_pair_and_single():
     ready = b._prepare(SimpleNamespace(backend="cuda", training=False), *_call())
     assert ready.pair.dtype == torch.float32 and ready.single.dtype == torch.float32
-    assert ready.pair.shape[1] % b.BUCKET == 0 and ready.single.shape[1] == ready.pair.shape[1]
+    assert (
+        ready.pair.shape[1] % b.BUCKET == 0
+        and ready.single.shape[1] == ready.pair.shape[1]
+    )
 
 
 @torch.no_grad()

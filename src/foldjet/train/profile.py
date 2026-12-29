@@ -30,8 +30,8 @@ class PhaseTimer:
 
     def __init__(
         self,
-        enabled: bool = False,  # noqa: FBT001, FBT002 - positional flag is public API
-        memory: bool = True,  # noqa: FBT001, FBT002 - positional flag is public API
+        enabled: bool = False,
+        memory: bool = True,
     ) -> None:
         self.enabled = enabled and torch.cuda.is_available()
         self.memory = memory and self.enabled
@@ -117,7 +117,7 @@ def arm_trunk_grad_marker(
         return
     pending = {"n": len(tensors)}
 
-    def hook(grad: torch.Tensor) -> None:  # noqa: ARG001 - tensor hook signature
+    def hook(grad: torch.Tensor) -> None:
         pending["n"] -= 1
         if pending["n"] == 0:
             timer.mark(name)

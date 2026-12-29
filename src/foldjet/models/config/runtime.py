@@ -40,10 +40,13 @@ def reject_removed_environment() -> None:
     stale = {
         name: hint for name, hint in REMOVED_ENVIRONMENT.items() if name in os.environ
     }
-    from foldjet.config import removed_environment_set  # noqa: PLC0415
+    from foldjet.config import removed_environment_set
 
     stale.update(
-        {n: f"set `{f}` in the config (docs/guides/CONFIG.md)" for n, f in removed_environment_set().items()}
+        {
+            n: f"set `{f}` in the config (docs/guides/CONFIG.md)"
+            for n, f in removed_environment_set().items()
+        }
     )
     if stale:
         lines = "; ".join(f"{name}: {hint}" for name, hint in stale.items())

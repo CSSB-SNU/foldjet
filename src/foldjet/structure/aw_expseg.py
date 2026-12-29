@@ -14,22 +14,43 @@ import numpy as np
 from foldjet.structure import _aw_constants as K
 from foldjet.structure.atomarray import BondType
 from foldjet.structure.aw_annotator import ANNOTATOR_REGISTRY, ensure_annotations
-from foldjet.structure.aw_funcs import add_global_atom_id_annotation, add_global_token_id_annotation, add_iid_annotations, insert_atoms
+from foldjet.structure.aw_funcs import (
+    add_global_atom_id_annotation,
+    add_global_token_id_annotation,
+    add_iid_annotations,
+    insert_atoms,
+)
 from foldjet.structure.aw_ids import add_id_and_entity_annotations
 from foldjet.structure.aw_providers import ChainType, ChainTypeInfo
-from foldjet.structure.plus import C_CTR, C_NTR, S_SEGMAX, S_SEGMIN, STANDARD_ANNOTATIONS, as_atom_array_plus
+from foldjet.structure.plus import (
+    C_CTR,
+    C_NTR,
+    S_SEGMAX,
+    S_SEGMIN,
+    STANDARD_ANNOTATIONS,
+    as_atom_array_plus,
+)
 
 SEG_UID = "_expseg_uid"  # tells otherwise identical sentinels apart
-_REDERIVED = {"atom_id", "token_id", "within_chain_res_idx", "within_chain_source_res_idx", "within_poly_res_idx",
-              "chain_entity", "chain_iid", *K.MOLECULE_LEVEL_ANNOTATIONS, *K.PN_UNIT_LEVEL_ANNOTATIONS}
+_REDERIVED = {
+    "atom_id",
+    "token_id",
+    "within_chain_res_idx",
+    "within_chain_source_res_idx",
+    "within_poly_res_idx",
+    "chain_entity",
+    "chain_iid",
+    *K.MOLECULE_LEVEL_ANNOTATIONS,
+    *K.PN_UNIT_LEVEL_ANNOTATIONS,
+}
 
 
-def _widen_res_name(array: Any, width: int) -> None:  # noqa: ANN401
+def _widen_res_name(array: Any, width: int) -> None:
     if array.res_name.dtype.itemsize // 4 < width:
         array.set_annotation("res_name", array.res_name.astype(f"<U{width}"))
 
 
-def _within_group_res_idx(array: Any, group_by: str) -> np.ndarray:  # noqa: ANN401
+def _within_group_res_idx(array: Any, group_by: str) -> np.ndarray:
     starts = array.get_residue_starts()
     groups = np.asarray(array.get_annotation(group_by))[starts]
     idx = np.empty(len(starts), np.int32)
@@ -39,7 +60,7 @@ def _within_group_res_idx(array: Any, group_by: str) -> np.ndarray:  # noqa: ANN
     return np.repeat(idx, np.diff(np.append(starts, len(array))))
 
 
-def _within_group_source_res_idx(array: Any, group_by: str) -> np.ndarray:  # noqa: ANN401
+def _within_group_source_res_idx(array: Any, group_by: str) -> np.ndarray:
     groups = np.asarray(array.get_annotation(group_by))
     out = array.res_id.copy()
     for g in np.unique(groups):
@@ -48,7 +69,7 @@ def _within_group_source_res_idx(array: Any, group_by: str) -> np.ndarray:  # no
     return out
 
 
-def _within_poly_res_idx(array: Any) -> np.ndarray:  # noqa: ANN401
+def _within_poly_res_idx(array: Any) -> np.ndarray:
     if "within_chain_res_idx" in array.get_annotation_categories():
         out = array.within_chain_res_idx.copy()
     else:
@@ -57,7 +78,16 @@ def _within_poly_res_idx(array: Any) -> np.ndarray:  # noqa: ANN401
     return out
 
 
-def _make_sentinel(array: Any, src: int, seg_min: int, seg_max: int, chain_id: str, res_id: int, uid: int, chain_type: Any) -> tuple[Any, set[str]]:  # noqa: ANN401, PLR0913
+def _make_sentinel(
+    array: Any,
+    src: int,
+    seg_min: int,
+    seg_max: int,
+    chain_id: str,
+    res_id: int,
+    uid: int,
+    chain_type: Any,
+) -> tuple[Any, set[str]]:
     sentinel = as_atom_array_plus(array[src : src + 1].copy())
     have = set(array.get_annotation_categories())
     sentinel.chain_id[:] = chain_id
@@ -69,9 +99,22 @@ def _make_sentinel(array: Any, src: int, seg_min: int, seg_max: int, chain_id: s
     sentinel.coord[:] = K.UNKNOWN_COORD_VALUE
     sentinel.hetero[:] = True
     sentinel.res_id[:] = int(res_id)
-    handled = {"chain_id", "res_name", "atom_name", "element", "coord", "hetero", "res_id"}
-    for col, default in (("ins_code", K.DEFAULT_INS_CODE), ("occupancy", K.DEFAULT_OCCUPANCY), ("b_factor", K.DEFAULT_B_FACTOR),
-                         ("altloc_id", K.DEFAULT_ALTLOC_ID), ("charge", K.DEFAULT_CHARGE)):
+    handled = {
+        "chain_id",
+        "res_name",
+        "atom_name",
+        "element",
+        "coord",
+        "hetero",
+        "res_id",
+    }
+    for col, default in (
+        ("ins_code", K.DEFAULT_INS_CODE),
+        ("occupancy", K.DEFAULT_OCCUPANCY),
+        ("b_factor", K.DEFAULT_B_FACTOR),
+        ("altloc_id", K.DEFAULT_ALTLOC_ID),
+        ("charge", K.DEFAULT_CHARGE),
+    ):
         if col in have:
             sentinel.get_annotation(col)[:] = default
             handled.add(col)
@@ -80,7 +123,9 @@ def _make_sentinel(array: Any, src: int, seg_min: int, seg_max: int, chain_id: s
             sentinel.chain_type[:] = np.int8(chain_type)
             handled.add("chain_type")
         if "is_polymer" in have:
-            sentinel.is_polymer[:] = int(chain_type) in {int(c) for c in ChainTypeInfo.POLYMERS}
+            sentinel.is_polymer[:] = int(chain_type) in {
+                int(c) for c in ChainTypeInfo.POLYMERS
+            }
             handled.add("is_polymer")
     if "label_entity_id" in have and chain_id != array.chain_id[src]:
         sentinel.label_entity_id[:] = int(array.label_entity_id.max()) + 1
@@ -88,7 +133,9 @@ def _make_sentinel(array: Any, src: int, seg_min: int, seg_max: int, chain_id: s
     S_SEGMAX.set_annotation(sentinel, np.array([seg_max], dtype=int))
     sentinel.set_annotation(SEG_UID, np.array([uid], dtype=np.int64))
     handled |= {S_SEGMIN.full_name, S_SEGMAX.full_name, SEG_UID}
-    for sa in STANDARD_ANNOTATIONS:  # structure-dependent defaults are regenerated, not copied
+    for sa in (
+        STANDARD_ANNOTATIONS
+    ):  # structure-dependent defaults are regenerated, not copied
         if sa in (S_SEGMIN, S_SEGMAX):
             continue
         names = (sa.full_name, *sa.aliases)
@@ -102,7 +149,7 @@ def _make_sentinel(array: Any, src: int, seg_min: int, seg_max: int, chain_id: s
     return sentinel, handled
 
 
-def _insert_res_id(array: Any, position: int, key: str, value: Any) -> tuple[int, bool]:  # noqa: ANN401
+def _insert_res_id(array: Any, position: int, key: str, value: Any) -> tuple[int, bool]:
     idx = np.flatnonzero(array.get_annotation(key) == value)
     if len(idx) == 0:
         message = "Cannot compute insert res_id: selected chain instance has no atoms."
@@ -122,10 +169,12 @@ def _insert_res_id(array: Any, position: int, key: str, value: Any) -> tuple[int
     return (first - 1, False) if first > 0 else (first, True)
 
 
-def _flanking(array: Any, sentinel: int, key: str) -> tuple[int | None, int | None]:  # noqa: ANN401
+def _flanking(array: Any, sentinel: int, key: str) -> tuple[int | None, int | None]:
     if "chain_type" not in array.get_annotation_categories():
         return None, None
-    names = ChainTypeInfo.ATOMS_AT_POLYMER_BOND.get(ChainType(int(array.chain_type[sentinel])))
+    names = ChainTypeInfo.ATOMS_AT_POLYMER_BOND.get(
+        ChainType(int(array.chain_type[sentinel]))
+    )
     if names is None:
         return None, None
     term, start = names
@@ -145,15 +194,24 @@ def _flanking(array: Any, sentinel: int, key: str) -> tuple[int | None, int | No
                 return ai
         return None
 
-    return (pick(r - 1, term) if r > 0 else None), (pick(r + 1, start) if r < len(starts) - 1 else None)
+    return (pick(r - 1, term) if r > 0 else None), (
+        pick(r + 1, start) if r < len(starts) - 1 else None
+    )
 
 
-def _install_bonds(array: Any, sentinel: int, key: str) -> None:  # noqa: ANN401
+def _install_bonds(array: Any, sentinel: int, key: str) -> None:
     prev, nxt = _flanking(array, sentinel, key)
     if prev is None and nxt is None:
         return
-    existing = {(min(int(b[0]), int(b[1])), max(int(b[0]), int(b[1]))) for b in array.bonds.as_array()}
-    if prev is not None and nxt is not None and (min(prev, nxt), max(prev, nxt)) in existing:
+    existing = {
+        (min(int(b[0]), int(b[1])), max(int(b[0]), int(b[1])))
+        for b in array.bonds.as_array()
+    }
+    if (
+        prev is not None
+        and nxt is not None
+        and (min(prev, nxt), max(prev, nxt)) in existing
+    ):
         array.bonds.remove_bond(prev, nxt)
     if prev is not None and (min(prev, sentinel), max(prev, sentinel)) not in existing:
         array.bonds.add_bond(prev, sentinel, BondType.SINGLE)
@@ -161,7 +219,7 @@ def _install_bonds(array: Any, sentinel: int, key: str) -> None:  # noqa: ANN401
         array.bonds.add_bond(sentinel, nxt, BondType.SINGLE)
 
 
-def _renumber(array: Any) -> None:  # noqa: ANN401
+def _renumber(array: Any) -> None:
     have = set(array.get_annotation_categories())
     group = "chain_iid" if "chain_iid" in have else "chain_id"
     if "atom_id" in have:
@@ -170,9 +228,13 @@ def _renumber(array: Any) -> None:  # noqa: ANN401
         array.del_annotation("token_id")
         add_global_token_id_annotation(array)
     if "within_chain_res_idx" in have:
-        array.set_annotation("within_chain_res_idx", _within_group_res_idx(array, group))
+        array.set_annotation(
+            "within_chain_res_idx", _within_group_res_idx(array, group)
+        )
     if "within_chain_source_res_idx" in have:
-        array.set_annotation("within_chain_source_res_idx", _within_group_source_res_idx(array, group))
+        array.set_annotation(
+            "within_chain_source_res_idx", _within_group_source_res_idx(array, group)
+        )
     if "within_poly_res_idx" in have:
         array.set_annotation("within_poly_res_idx", _within_poly_res_idx(array))
     if "is_chain_start" in have:
@@ -182,8 +244,16 @@ def _renumber(array: Any) -> None:  # noqa: ANN401
             cond.set_annotation(array, cond.default_annotation(array))
 
 
-def insert_expandable_segment(array: Any, seg_min: int, seg_max: int, atom_idx: int | None = None, insert_before: bool = True,  # noqa: ANN401, FBT001, FBT002, PLR0913
-                              new_chain: bool = False, new_chain_id: str | None = None, new_chain_type: Any = None) -> Any:  # noqa: ANN401, FBT001, FBT002
+def insert_expandable_segment(
+    array: Any,
+    seg_min: int,
+    seg_max: int,
+    atom_idx: int | None = None,
+    insert_before: bool = True,
+    new_chain: bool = False,
+    new_chain_id: str | None = None,
+    new_chain_type: Any = None,
+) -> Any:
     array = as_atom_array_plus(array)
     n = array.array_length()
     if n == 0:
@@ -206,7 +276,9 @@ def insert_expandable_segment(array: Any, seg_min: int, seg_max: int, atom_idx: 
     needs_shift = False
     if new_chain:
         if not new_chain_id or new_chain_type is None:
-            message = "new_chain_id and new_chain_type are required when new_chain=True."
+            message = (
+                "new_chain_id and new_chain_type are required when new_chain=True."
+            )
             raise ValueError(message)
         chain_type = ChainType.as_enum(new_chain_type)
         position, src, chain_id, res_id, value = n, n - 1, new_chain_id, 1, new_chain_id
@@ -234,16 +306,37 @@ def insert_expandable_segment(array: Any, seg_min: int, seg_max: int, atom_idx: 
     if SEG_UID not in array.get_annotation_categories():
         array.set_annotation(SEG_UID, np.full(n, -1, dtype=np.int64))
     uid = int(array.get_annotation(SEG_UID).max()) + 1
-    sentinel, _ = _make_sentinel(array, src, seg_min, seg_max, chain_id, res_id, uid, chain_type)
-    result = insert_atoms(array, [sentinel], [position], on_annotation_mismatch_policy="drop", fill_missing_standard_annotations=True)
+    sentinel, _ = _make_sentinel(
+        array, src, seg_min, seg_max, chain_id, res_id, uid, chain_type
+    )
+    result = insert_atoms(
+        array,
+        [sentinel],
+        [position],
+        on_annotation_mismatch_policy="drop",
+        fill_missing_standard_annotations=True,
+    )
     if not new_chain:
         if needs_shift:
-            to_shift = (result.get_annotation(key) == value) & (np.arange(len(result)) > position) & (result.res_id >= res_id)
+            to_shift = (
+                (result.get_annotation(key) == value)
+                & (np.arange(len(result)) > position)
+                & (result.res_id >= res_id)
+            )
             result.res_id[to_shift] += 1
         _install_bonds(result, position, key)
-    if {"pn_unit_id", "molecule_id", "chain_entity", "pn_unit_entity", "molecule_entity"} & original:
+    if {
+        "pn_unit_id",
+        "molecule_id",
+        "chain_entity",
+        "pn_unit_entity",
+        "molecule_entity",
+    } & original:
         result = add_id_and_entity_annotations(result, overwrite=True)
-    if "transformation_id" in result.get_annotation_categories() and {"chain_iid", "pn_unit_iid", "molecule_iid"} & original:
+    if (
+        "transformation_id" in result.get_annotation_categories()
+        and {"chain_iid", "pn_unit_iid", "molecule_iid"} & original
+    ):
         result = add_iid_annotations(result, overwrite=True)
     _renumber(result)
     for name in ANNOTATOR_REGISTRY:
@@ -254,7 +347,7 @@ def insert_expandable_segment(array: Any, seg_min: int, seg_max: int, atom_idx: 
     return result
 
 
-def _ensure_seg_uids(array: Any, is_sentinel: np.ndarray) -> None:  # noqa: ANN401
+def _ensure_seg_uids(array: Any, is_sentinel: np.ndarray) -> None:
     if SEG_UID not in array.get_annotation_categories():
         array.set_annotation(SEG_UID, np.full(len(array), -1, dtype=np.int64))
     uid = array.get_annotation(SEG_UID)
@@ -267,8 +360,8 @@ def _ensure_seg_uids(array: Any, is_sentinel: np.ndarray) -> None:  # noqa: ANN4
         array.set_annotation(SEG_UID, uid)
 
 
-def _realized_stubs(template: Any, sentinel: int, n: int) -> Any:  # noqa: ANN401
-    from foldjet.structure.aw_funcs import concatenate_atom_array_plus  # noqa: PLC0415
+def _realized_stubs(template: Any, sentinel: int, n: int) -> Any:
+    from foldjet.structure.aw_funcs import concatenate_atom_array_plus
 
     stub = template[sentinel : sentinel + 1]
     stub.res_name = np.array([K.MASKED])
@@ -285,7 +378,7 @@ _CALLS = 0
 
 def set_default_seed(seed: int | None) -> None:
     """The run's ``--seed``: the draws of a ``realize_expandable_segments`` call without ``rng`` derive from it."""
-    global _DEFAULT_SEED, _CALLS  # noqa: PLW0603
+    global _DEFAULT_SEED, _CALLS
     _DEFAULT_SEED, _CALLS = seed, 0
 
 
@@ -296,10 +389,10 @@ def _run_rng() -> np.random.Generator:
     NumPy's global stream is never read.
     """
     global _CALLS  # noqa: PLW0603
-    import re  # noqa: PLC0415
-    import sys  # noqa: PLC0415
+    import re
+    import sys
 
-    from foldjet.utils.seed import numpy_rng  # noqa: PLC0415
+    from foldjet.utils.seed import numpy_rng
 
     seed = _DEFAULT_SEED
     if seed is None:
@@ -312,7 +405,9 @@ def _run_rng() -> np.random.Generator:
     return numpy_rng(seed, "expandable_segments", _CALLS)
 
 
-def realize_expandable_segments(array: Any, rng: np.random.Generator | None = None) -> Any:  # noqa: ANN401
+def realize_expandable_segments(
+    array: Any, rng: np.random.Generator | None = None
+) -> Any:
     """Replace every expandable-segment sentinel by a drawn number of masked residues (0 removes the sentinel)."""
     array = as_atom_array_plus(array)
     if not S_SEGMIN.has_annotation(array):
@@ -327,10 +422,17 @@ def realize_expandable_segments(array: Any, rng: np.random.Generator | None = No
     if rng is None:
         rng = _run_rng()
     lo, hi = S_SEGMIN.annotation(array), S_SEGMAX.annotation(array)
-    n_real = {int(i): int(rng.integers(int(lo[i]), int(hi[i]) + 1)) for i in np.flatnonzero(is_sentinel)}
+    n_real = {
+        int(i): int(rng.integers(int(lo[i]), int(hi[i]) + 1))
+        for i in np.flatnonzero(is_sentinel)
+    }
     result = array
-    key = "chain_iid" if "chain_iid" in result.get_annotation_categories() else "chain_id"
-    for idx in sorted(n_real, reverse=True):  # right to left keeps the other indices valid
+    key = (
+        "chain_iid" if "chain_iid" in result.get_annotation_categories() else "chain_id"
+    )
+    for idx in sorted(
+        n_real, reverse=True
+    ):  # right to left keeps the other indices valid
         n = n_real[idx]
         res_id = int(result.res_id[idx])
         chain = result.get_annotation(key)[idx]
@@ -341,7 +443,9 @@ def realize_expandable_segments(array: Any, rng: np.random.Generator | None = No
             result = result[keep]
             if prev is not None and nxt is not None:
                 result.bonds.add_bond(prev, nxt - 1, BondType.SINGLE)
-            shift = (np.arange(len(result)) >= idx) & (result.get_annotation(key) == chain)
+            shift = (np.arange(len(result)) >= idx) & (
+                result.get_annotation(key) == chain
+            )
             result.res_id[shift] -= 1
             continue
         result.res_name[idx] = K.MASKED
@@ -350,7 +454,9 @@ def realize_expandable_segments(array: Any, rng: np.random.Generator | None = No
         extra = n - 1
         if extra > 0:
             stubs = _realized_stubs(result, idx, extra)
-            stubs.res_id = np.arange(res_id + 1, res_id + 1 + extra, dtype=result.res_id.dtype)
+            stubs.res_id = np.arange(
+                res_id + 1, res_id + 1 + extra, dtype=result.res_id.dtype
+            )
             result = insert_atoms(result, [stubs], [idx + 1])
             b = result.bonds.as_array()
             touching = (b[:, 0] == idx) | (b[:, 1] == idx)
@@ -364,7 +470,9 @@ def realize_expandable_segments(array: Any, rng: np.random.Generator | None = No
                 result.bonds.remove_bond(idx, nxt_new)
                 result.bonds.add_bond(idx + extra, nxt_new, BondType.SINGLE)
             result.bonds.add_bond(idx, idx + 1, BondType.SINGLE)
-            shift = (np.arange(len(result)) >= idx + 1 + extra) & (result.get_annotation(key) == chain)
+            shift = (np.arange(len(result)) >= idx + 1 + extra) & (
+                result.get_annotation(key) == chain
+            )
             result.res_id[shift] += extra
     _renumber(result)
     return result

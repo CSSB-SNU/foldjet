@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 class _Db:
-    verified: list[Path] = []  # noqa: RUF012
+    verified: list[Path] = []
 
     def __init__(self, root: Path) -> None:
         self.root = root

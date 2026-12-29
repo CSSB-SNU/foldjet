@@ -41,7 +41,7 @@ def distogram_loss(
             atom_layout.convert(
                 token_atoms_to_pseudo_beta, atom_mask.float(), layout_axes=(-2, -1)
             )
-            > 0.5  # noqa: PLR2004 - mask threshold
+            > 0.5
         )
         distance = torch.cdist(beta, beta)
         target = torch.bucketize(distance, breaks.to(distance.dtype))

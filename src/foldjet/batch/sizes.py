@@ -46,7 +46,7 @@ class HeavyAtoms:
         code = code.upper()
         if code not in self._cache:
             if self._comps is None:
-                from foldjet.data.ccd import CCDDatabase  # noqa: PLC0415
+                from foldjet.data.ccd import CCDDatabase
 
                 self._comps = CCDDatabase(self._path).chem_comps()
             try:
@@ -61,7 +61,7 @@ class HeavyAtoms:
 
 def _smiles_heavy(smiles: str) -> int:
     try:
-        from rdkit import Chem  # noqa: PLC0415
+        from rdkit import Chem
 
         mol = Chem.MolFromSmiles(smiles)
         return mol.GetNumHeavyAtoms() if mol is not None else _DEFAULT_HEAVY
@@ -137,7 +137,7 @@ def estimate_size(
         heavy = heavy or HeavyAtoms(inputs.target.spec.ccd_db)
         return _input_size(inputs.target, heavy)
     if heavy is None:
-        from foldjet.data.ccd import default_path  # noqa: PLC0415
+        from foldjet.data.ccd import default_path
 
         heavy = HeavyAtoms(ccd_db or default_path())
     return _payload_size(inputs.payload or {}, heavy)

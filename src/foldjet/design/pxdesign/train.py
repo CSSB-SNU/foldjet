@@ -24,7 +24,6 @@ samples through the broadcast, where taking one slice of a per-sample copy would
 hoists that cache by object identity (``conditioning``) and the sampler graph (``graph``) are NOT used: a
 training step changes the parameters under them.
 """
-# ruff: noqa: PLC0415 - the upstream packages are optional
 
 from __future__ import annotations
 
@@ -108,7 +107,11 @@ def lr_at(step: int, cfg: TrainConfig) -> float:
 
 @contextlib.contextmanager
 def connect_training(
-    model: torch.nn.Module, *, backend: str = "auto", parts: Sequence[str] = TRAIN_PARTS, checkpoint: bool = False
+    model: torch.nn.Module,
+    *,
+    backend: str = "auto",
+    parts: Sequence[str] = TRAIN_PARTS,
+    checkpoint: bool = False,
 ) -> Iterator[dict[str, int]]:
     """Run ``model``'s (``ProtenixDesign``) diffusion module on the engine for the duration, training-mode.
 
@@ -117,16 +120,23 @@ def connect_training(
     with is the one named here (``auto``: this GPU's own, ``cuda`` on an H100) and a Triton one is refused; what really
     runs is checked from the kernels of a step (:func:`kernel_names`), not from a name.
     """
-    resolved = pxdesign._backend(backend)  # noqa: SLF001
+    resolved = pxdesign._backend(backend)
     if "triton" in resolved:
         msg = f"a Triton backend is connected in a training run: {resolved}"
         raise RuntimeError(msg)
-    with pxdesign.checkpointed_blocks(checkpoint), pxdesign.connect(model, backend=backend, parts=parts) as moved:
-        loop.announce("pxdesign", {"diffusion module": resolved}, detail=f"training; engine parts {moved}")
+    with (
+        pxdesign.checkpointed_blocks(checkpoint),
+        pxdesign.connect(model, backend=backend, parts=parts) as moved,
+    ):
+        loop.announce(
+            "pxdesign",
+            {"diffusion module": resolved},
+            detail=f"training; engine parts {moved}",
+        )
         yield moved
 
 
-def kernel_names(fn: Any) -> dict[str, float]:  # noqa: ANN401
+def kernel_names(fn: Any) -> dict[str, float]:
     """Run ``fn`` once under the torch profiler: ``{CUDA kernel name: total device time in us}``."""
     from torch.profiler import ProfilerActivity, profile
 
@@ -138,7 +148,9 @@ def kernel_names(fn: Any) -> dict[str, float]:  # noqa: ANN401
     names: dict[str, float] = {}
     for event in prof.events():
         if event.device_type == torch.autograd.DeviceType.CUDA:
-            names[event.name] = names.get(event.name, 0.0) + float(getattr(event, "device_time", None) or getattr(event, "cuda_time", 0.0))
+            names[event.name] = names.get(event.name, 0.0) + float(
+                getattr(event, "device_time", None) or getattr(event, "cuda_time", 0.0)
+            )
     return names
 
 
@@ -172,9 +184,17 @@ class Losses:
         if cfg.engine and cfg.lddt_radius == 15.0:
             from foldjet_engine.modules.smooth_lddt import SmoothLddtLoss
 
-            self.engine_lddt = SmoothLddtLoss(backend="cuda" if cfg.backend == "auto" else cfg.backend)
+            self.engine_lddt = SmoothLddtLoss(
+                backend="cuda" if cfg.backend == "auto" else cfg.backend
+            )
 
-    def _distogram(self, logits: torch.Tensor, feats: dict[str, Any], label: dict[str, torch.Tensor], keep: torch.Tensor | None) -> torch.Tensor:
+    def _distogram(
+        self,
+        logits: torch.Tensor,
+        feats: dict[str, Any],
+        label: dict[str, torch.Tensor],
+        keep: torch.Tensor | None,
+    ) -> torch.Tensor:
         from protenix.model.loss import softmax_cross_entropy
 
         # the representative-atom index is a feature (``rep_index``: the mask's nonzero, made once outside the graph):
@@ -183,8 +203,15 @@ class Losses:
         coord = label["coordinate"].index_select(-2, index)
         token_mask = label["coordinate_mask"].index_select(-1, index)
         distance = torch.cdist(coord, coord)
-        boundaries = torch.linspace(self.disto.min_bin, self.disto.max_bin, self.disto.no_bins - 1, device=coord.device)
-        bins = torch.nn.functional.one_hot((distance.unsqueeze(-1) > boundaries).sum(-1), self.disto.no_bins)
+        boundaries = torch.linspace(
+            self.disto.min_bin,
+            self.disto.max_bin,
+            self.disto.no_bins - 1,
+            device=coord.device,
+        )
+        bins = torch.nn.functional.one_hot(
+            (distance.unsqueeze(-1) > boundaries).sum(-1), self.disto.no_bins
+        )
         pair = token_mask[:, None] * token_mask[None, :]
         err = softmax_cross_entropy(logits=logits, labels=bins)  # [..., N, N]
         per = (err * pair).sum((-1, -2)) / (pair.sum() + 1e-6)
@@ -229,8 +256,12 @@ class Losses:
             true_d = torch.cdist(label["coordinate"], label["coordinate"])
             pair_mask = mask[:, None] * mask[None, :]
             eye = torch.eye(mask.shape[0], device=mask.device, dtype=mask.dtype)
-            lddt_mask = (true_d < cfg.lddt_radius).to(mask.dtype) * pair_mask * (1 - eye)
-            per_sample = self.lddt._chunk_forward(pred_d, true_d, lddt_mask.bool().unsqueeze(-3))  # noqa: SLF001
+            lddt_mask = (
+                (true_d < cfg.lddt_radius).to(mask.dtype) * pair_mask * (1 - eye)
+            )
+            per_sample = self.lddt._chunk_forward(
+                pred_d, true_d, lddt_mask.bool().unsqueeze(-3)
+            )
             lddt = 1 - (per_sample * keep).sum() / keep.sum().clamp(min=1.0)
         out = {"mse": mse, "smooth_lddt": lddt}
         total = cfg.alpha_diffusion * (mse + cfg.weight_smooth_lddt * lddt)
@@ -267,10 +298,15 @@ def with_rep_index(feats: dict[str, Any]) -> dict[str, Any]:
     """``feats`` plus ``distogram_rep_index`` (the representative atoms' indices), made outside any graph."""
     if "distogram_rep_index" in feats:
         return feats
-    return {**feats, "distogram_rep_index": feats["distogram_rep_atom_mask"].nonzero()[:, 0]}
+    return {
+        **feats,
+        "distogram_rep_index": feats["distogram_rep_atom_mask"].nonzero()[:, 0],
+    }
 
 
-def augment(coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: float = 1.0) -> torch.Tensor:
+def augment(
+    coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: float = 1.0
+) -> torch.Tensor:
     """Protenix's ``centre_random_augmentation`` with the random rotations drawn on the GPU.
 
     Upstream draws them on the CPU (``uniform_random_rotation(...).to(device)``), which a CUDA graph cannot capture.
@@ -278,14 +314,30 @@ def augment(coords: torch.Tensor, mask: torch.Tensor, n_sample: int, s_trans: fl
     """
     centre = (coords * mask[..., None]).sum(-2) / (mask.sum(-1) + 1e-12)
     x = (coords - centre[..., None, :])[None].expand(n_sample, -1, -1)
-    q = torch.nn.functional.normalize(torch.randn(n_sample, 4, device=coords.device, dtype=torch.float32).to(coords.dtype), dim=-1)  # drawn in fp32: same stream for any dtype
+    q = torch.nn.functional.normalize(
+        torch.randn(n_sample, 4, device=coords.device, dtype=torch.float32).to(
+            coords.dtype
+        ),
+        dim=-1,
+    )  # drawn in fp32: same stream for any dtype
     w, a, b, c = q.unbind(-1)
     rot = torch.stack(
-        [1 - 2 * (b * b + c * c), 2 * (a * b - c * w), 2 * (a * c + b * w),
-         2 * (a * b + c * w), 1 - 2 * (a * a + c * c), 2 * (b * c - a * w),
-         2 * (a * c - b * w), 2 * (b * c + a * w), 1 - 2 * (a * a + b * b)], dim=-1,
+        [
+            1 - 2 * (b * b + c * c),
+            2 * (a * b - c * w),
+            2 * (a * c + b * w),
+            2 * (a * b + c * w),
+            1 - 2 * (a * a + c * c),
+            2 * (b * c - a * w),
+            2 * (a * c - b * w),
+            2 * (b * c + a * w),
+            1 - 2 * (a * a + b * b),
+        ],
+        dim=-1,
     ).reshape(n_sample, 3, 3)
-    trans = s_trans * torch.randn(n_sample, 1, 3, device=coords.device, dtype=torch.float32).to(coords.dtype)
+    trans = s_trans * torch.randn(
+        n_sample, 1, 3, device=coords.device, dtype=torch.float32
+    ).to(coords.dtype)
     return x @ rot.transpose(-1, -2) + trans
 
 
@@ -304,7 +356,16 @@ def diffusion_loss(
     from foldjet.design.pxdesign import pad as pxdesign_pad
 
     pxdesign_pad.padding_masks(feats)
-    return _diffusion_loss(model, feats, label, cfg, losses, noise, use_conditioning=use_conditioning, noisy=noisy)
+    return _diffusion_loss(
+        model,
+        feats,
+        label,
+        cfg,
+        losses,
+        noise,
+        use_conditioning=use_conditioning,
+        noisy=noisy,
+    )
 
 
 def _diffusion_loss(
@@ -323,12 +384,20 @@ def _diffusion_loss(
     if noisy is None:
         x_gt = augment(label["coordinate"], label["coordinate_mask"], cfg.samples)
         sigma = noise((cfg.samples,), label["coordinate"].device).to(x_gt.dtype)
-        x_noisy = x_gt + torch.randn(x_gt.shape, device=x_gt.device, dtype=torch.float32).to(x_gt.dtype) * sigma[:, None, None]
+        x_noisy = (
+            x_gt
+            + torch.randn(x_gt.shape, device=x_gt.device, dtype=torch.float32).to(
+                x_gt.dtype
+            )
+            * sigma[:, None, None]
+        )
     else:  # the caller's noisy coordinates and noise levels (a padded-vs-unpadded comparison needs the same draw)
         x_noisy, sigma = noisy
     s_inputs, s, z = model.get_condition_embedding(feats)
     tokens: list[torch.Tensor] = []
-    hook = model.diffusion_module.diffusion_transformer.register_forward_hook(lambda _m, _i, out: tokens.append(out))
+    hook = model.diffusion_module.diffusion_transformer.register_forward_hook(
+        lambda _m, _i, out: tokens.append(out)
+    )
     try:
         x_denoised = model.diffusion_module(
             x_noisy=x_noisy,
@@ -342,7 +411,10 @@ def _diffusion_loss(
     finally:
         hook.remove()
     return losses(
-        x_denoised, sigma, feats, label,
+        x_denoised,
+        sigma,
+        feats,
+        label,
         z_logits=model.design_distogram_head(z),
         token_logits=model.design_diffusion_distogram(tokens[-1]),
     )
@@ -358,7 +430,9 @@ def build_model(device: str = "cuda") -> tuple[torch.nn.Module, Any]:
     with pxdesign.drawn_by_torch():
         model = ProtenixDesign(configs)
     model.design_distogram_head = DistogramHead(**configs.model.design_distogram_head)
-    model.design_diffusion_distogram = TokenDistogram(**configs.model.design_diffusion_distogram)
+    model.design_diffusion_distogram = TokenDistogram(
+        **configs.model.design_diffusion_distogram
+    )
     return model.to(device).train(), configs
 
 
@@ -370,7 +444,7 @@ def load_released(model: torch.nn.Module, checkpoint: Path) -> None:
     model.load_state_dict(state, strict=False)
 
 
-def _tree_clone(x: Any) -> Any:  # noqa: ANN401
+def _tree_clone(x: Any) -> Any:
     if isinstance(x, torch.Tensor):
         return x.clone()
     if isinstance(x, dict):
@@ -378,16 +452,20 @@ def _tree_clone(x: Any) -> Any:  # noqa: ANN401
     return x
 
 
-def _tree_copy(dst: Any, src: Any) -> None:  # noqa: ANN401
+def _tree_copy(dst: Any, src: Any) -> None:
     if isinstance(dst, torch.Tensor):
         dst.copy_(src)
     elif isinstance(dst, dict):
         for k, v in dst.items():
-            if k in src:  # keys the embedder added to the captured dict are made inside the graph
+            if (
+                k in src
+            ):  # keys the embedder added to the captured dict are made inside the graph
                 _tree_copy(v, src[k])
 
 
-def rigid_align(x: torch.Tensor, x_target: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+def rigid_align(
+    x: torch.Tensor, x_target: torch.Tensor, weight: torch.Tensor
+) -> torch.Tensor:
     """Weighted Kabsch alignment of ``x`` onto ``x_target`` (Protenix's ``weighted_rigid_align``), without a host read.
 
     Upstream's ``torch.svd`` + ``det`` path reads a status back to the host and builds a CPU mask, neither of which a
@@ -414,7 +492,9 @@ def rigid_align(x: torch.Tensor, x_target: torch.Tensor, weight: torch.Tensor) -
     ]
     n = torch.stack([torch.stack(r, dim=-1) for r in rows], dim=-2)
     scale = n.flatten(-2).norm(dim=-1)[..., None, None].clamp(min=1e-30)
-    m = n / scale + torch.eye(4, dtype=n.dtype, device=n.device)  # PSD: eigenvalues of n / scale lie in [-1, 1]
+    m = n / scale + torch.eye(
+        4, dtype=n.dtype, device=n.device
+    )  # PSD: eigenvalues of n / scale lie in [-1, 1]
     for _ in range(24):
         m = m @ m
         m = m / m.flatten(-2).norm(dim=-1)[..., None, None]
@@ -423,9 +503,18 @@ def rigid_align(x: torch.Tensor, x_target: torch.Tensor, weight: torch.Tensor) -
     q = q / q.norm(dim=-1, keepdim=True).clamp(min=1e-30)
     qw, qx, qy, qz = q.unbind(-1)
     rot = torch.stack(
-        [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qz * qw), 2 * (qx * qz + qy * qw),
-         2 * (qx * qy + qz * qw), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qx * qw),
-         2 * (qx * qz - qy * qw), 2 * (qy * qz + qx * qw), 1 - 2 * (qx * qx + qy * qy)], dim=-1,
+        [
+            1 - 2 * (qy * qy + qz * qz),
+            2 * (qx * qy - qz * qw),
+            2 * (qx * qz + qy * qw),
+            2 * (qx * qy + qz * qw),
+            1 - 2 * (qx * qx + qz * qz),
+            2 * (qy * qz - qx * qw),
+            2 * (qx * qz - qy * qw),
+            2 * (qy * qz + qx * qw),
+            1 - 2 * (qx * qx + qy * qy),
+        ],
+        dim=-1,
     ).reshape(*q.shape[:-1], 3, 3)
     return (a @ rot.transpose(-1, -2) + centre_b).to(dtype)
 
@@ -442,7 +531,7 @@ def capturable_scatter() -> Iterator[None]:
     original = scatter_utils.scatter_sum
     seen: dict[tuple, int] = {}
 
-    def scatter_sum(src, index, dim=-1, out=None, dim_size=None):  # noqa: ANN001, ANN202
+    def scatter_sum(src, index, dim=-1, out=None, dim_size=None):
         if out is None and dim_size is None and index.numel():
             key = (index.data_ptr(), tuple(index.shape))
             if key not in seen:
@@ -457,7 +546,7 @@ def capturable_scatter() -> Iterator[None]:
 
     held = protenix_loss.weighted_rigid_align
 
-    def align(x, x_target, atom_weight, stop_gradient=True):  # noqa: ANN001, ANN202
+    def align(x, x_target, atom_weight, stop_gradient=True):
         del stop_gradient  # always detached: the aligned label is a constant
         with torch.no_grad():
             return rigid_align(x, x_target, atom_weight).detach()
@@ -480,7 +569,7 @@ class GraphedMicroStep:
     zeroes them).
     """
 
-    def __init__(self, run: Any, params: Sequence[torch.nn.Parameter]) -> None:  # noqa: ANN401
+    def __init__(self, run: Any, params: Sequence[torch.nn.Parameter]) -> None:
         self.run = run
         self.params = list(params)
         self.cache = GraphCache()
@@ -489,14 +578,22 @@ class GraphedMicroStep:
         self.replays = 0
 
     @property
-    def pool(self) -> Any:  # noqa: ANN401
+    def pool(self) -> Any:
         """The graph pool of the micro-steps (the optimizer graph shares it)."""
         return self.cache.pool
 
-    def __call__(self, feats: dict, label: dict, use_conditioning: bool) -> dict[str, torch.Tensor]:
+    def __call__(
+        self, feats: dict, label: dict, use_conditioning: bool
+    ) -> dict[str, torch.Tensor]:
         feats = with_rep_index(feats)
         key = (
-            tuple(sorted((k, tuple(v.shape)) for k, v in feats.items() if isinstance(v, torch.Tensor))),
+            tuple(
+                sorted(
+                    (k, tuple(v.shape))
+                    for k, v in feats.items()
+                    if isinstance(v, torch.Tensor)
+                )
+            ),
             tuple(label["coordinate"].shape),
             use_conditioning,
         )
@@ -524,7 +621,7 @@ class GraphedMicroStep:
         return self.cache.replay(key)
 
 
-def _to_device(x: Any, _side: torch.cuda.Stream | None = None) -> Any:  # noqa: ANN401
+def _to_device(x: Any, _side: torch.cuda.Stream | None = None) -> Any:
     """``x`` copied to the GPU on the active stream."""
     if isinstance(x, torch.Tensor):
         return x.to("cuda", non_blocking=False)
@@ -552,7 +649,10 @@ def GpuPrefetch(source: Iterable[tuple[dict, dict]]) -> Iterator[tuple[dict, dic
 
 
 def train(
-    cfg: TrainConfig, items: Sequence[tuple[dict, dict]] | Iterable[tuple[dict, dict]], *, checkpoint: Path | None = None
+    cfg: TrainConfig,
+    items: Sequence[tuple[dict, dict]] | Iterable[tuple[dict, dict]],
+    *,
+    checkpoint: Path | None = None,
 ) -> dict[str, Any]:
     """Train on ``items`` (a list, cycled, or an iterator of ``(features, label)``); returns the timing, the loss trace and the windows.
 
@@ -576,10 +676,16 @@ def train(
     drop_rng = seeds.numpy_rng(cfg.seed, "condition-drop")
 
     for p in params:
-        p.grad = torch.zeros_like(p)  # fixed gradient buffers: eager and graphed micro-steps accumulate into them
+        p.grad = torch.zeros_like(
+            p
+        )  # fixed gradient buffers: eager and graphed micro-steps accumulate into them
 
-    def run(feats: dict, label: dict, use_conditioning: bool) -> dict[str, torch.Tensor]:
-        out = diffusion_loss(model, feats, label, cfg, losses, noise, use_conditioning=use_conditioning)
+    def run(
+        feats: dict, label: dict, use_conditioning: bool
+    ) -> dict[str, torch.Tensor]:
+        out = diffusion_loss(
+            model, feats, label, cfg, losses, noise, use_conditioning=use_conditioning
+        )
         out["loss"] = out["loss"] / cfg.batch_size
         return out
 
@@ -591,7 +697,9 @@ def train(
     stack.enter_context(capturable_scatter())
     moved: dict[str, int] = {}
     if cfg.engine:
-        moved = stack.enter_context(connect_training(model, backend=cfg.backend, checkpoint=cfg.checkpoint))
+        moved = stack.enter_context(
+            connect_training(model, backend=cfg.backend, checkpoint=cfg.checkpoint)
+        )
     micro = GraphedMicroStep(run, params) if cfg.graph else None
     trace: list[dict[str, torch.Tensor]] = []
     opt_graph = None
@@ -609,7 +717,11 @@ def train(
             out = None
             for b in range(cfg.batch_size):
                 try:
-                    feats, label = next(stream) if stream is not None else items[(step * cfg.batch_size + b) % len(items)]
+                    feats, label = (
+                        next(stream)
+                        if stream is not None
+                        else items[(step * cfg.batch_size + b) % len(items)]
+                    )
                 except StopIteration:
                     break
                 drop = bool(drop_rng.random() < cfg.condition_drop_rate)
@@ -624,8 +736,14 @@ def train(
                 if cfg.graph and step >= 1:
                     # one ordinary step made Adam's state; from now on the step is the graph's
                     opt_graph = train_optim.OptimizerGraph(
-                        [optimizer], clip=cfg.grad_clip, skip_nan=True, pool=micro.pool if micro else None,
-                        average={id(p): s for p, s in zip(ema.params, ema.shadow, strict=True)},
+                        [optimizer],
+                        clip=cfg.grad_clip,
+                        skip_nan=True,
+                        pool=micro.pool if micro else None,
+                        average={
+                            id(p): s
+                            for p, s in zip(ema.params, ema.shadow, strict=True)
+                        },
                         average_weight=1.0 - cfg.ema_decay,
                     )
                 torch.nn.utils.clip_grad_norm_(params, cfg.grad_clip)
@@ -639,7 +757,9 @@ def train(
         t_end = time.time()
     done = len(trace)
     if "t0" in window:
-        window.update(t1=t_end, steps=done - window["step0"], seconds=t_end - window["t0"])
+        window.update(
+            t1=t_end, steps=done - window["step0"], seconds=t_end - window["t0"]
+        )
     return {
         "steps": done,
         "moved": moved,
@@ -647,25 +767,36 @@ def train(
         "t_end": t_end,
         "command_s": t_end - t_start,
         "window": window,
-        "step_s_mean": (window["seconds"] / window["steps"]) if window.get("steps") else (t_end - t_start) / max(done, 1),
+        "step_s_mean": (window["seconds"] / window["steps"])
+        if window.get("steps")
+        else (t_end - t_start) / max(done, 1),
         "loss": [{k: float(v) for k, v in row.items()} for row in trace],
-        "graph": None if micro is None else {"captures": micro.captures, "replays": micro.replays},
+        "graph": None
+        if micro is None
+        else {"captures": micro.captures, "replays": micro.replays},
         "peak_gib": torch.cuda.max_memory_allocated() / 2**30,
     }
 
 
-def tree_to(x: Any) -> Any:  # noqa: ANN401
+def tree_to(x: Any) -> Any:
     """``x`` (tensors in nested dicts) on the GPU."""
     return _to_device(x, torch.cuda.current_stream())
 
 
 def paper_config(
-    *, steps: int | None, seed: int, engine: bool, graph: bool, overrides: Sequence[str] = ()
+    *,
+    steps: int | None,
+    seed: int,
+    engine: bool,
+    graph: bool,
+    overrides: Sequence[str] = (),
 ) -> TrainConfig:
     """The report's recipe (batch 64, diffusion batch 8, crop 640, lr 5e-4) with ``name=value`` overrides applied.
 
     Stage 1 (monomer distillation from AFDB / MGnify): not implemented (no such data here); this is stage 2, the PDB
     complexes with a target condition.
     """
-    cfg = TrainConfig(steps=steps or 20, seed=seed, engine=engine, graph=graph, batch_size=64)
+    cfg = TrainConfig(
+        steps=steps or 20, seed=seed, engine=engine, graph=graph, batch_size=64
+    )
     return apply_overrides(cfg, overrides, label="PXDesign training")

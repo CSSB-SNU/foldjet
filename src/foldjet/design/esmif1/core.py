@@ -57,29 +57,53 @@ def _rename(name: str) -> str:
     return name
 
 
-def load_model(checkpoint: str | Path, *, device: str | torch.device = "cuda", quiet: bool = False) -> ESMIF1:
+def load_model(
+    checkpoint: str | Path, *, device: str | torch.device = "cuda", quiet: bool = False
+) -> ESMIF1:
     """The released model on ``device`` (fp32 parameters, eval). The checkpoint is read with ``weights_only=True``
-    (only its argparse namespace is allowed besides tensors)."""
+    (only its argparse namespace is allowed besides tensors).
+    """
     if not quiet:  # MIT weights: the notice is printed, nothing has to be accepted (foldjet.design.terms)
-        terms.require("esmif1", accepted=True, weights=Path(checkpoint).parent, once=True)
-    from foldjet_engine.kernels import esm_if1_step as kernels  # noqa: PLC0415
+        terms.require(
+            "esmif1", accepted=True, weights=Path(checkpoint).parent, once=True
+        )
+    from foldjet_engine.kernels import esm_if1_step as kernels
 
     # the CUDA context and the four libraries come up beside the file read
-    loaders = (kernels._ext, kernels._attn_ext, kernels._cross_ext, kernels._segment_ext)  # noqa: SLF001
+    loaders = (
+        kernels._ext,
+        kernels._attn_ext,
+        kernels._cross_ext,
+        kernels._segment_ext,
+    )
     warming = warm_the_card(device, *loaders)
     torch.serialization.add_safe_globals([argparse.Namespace])
-    data = read_state(str(checkpoint))  # memory-mapped: the tensors are read straight out of the file by the copy to the card
+    data = read_state(
+        str(checkpoint)
+    )  # memory-mapped: the tensors are read straight out of the file by the copy to the card
     config = ESMIF1Config.from_args(data["args"])
-    state = {_rename(k): v for k, v in data["model"].items() if "version" not in k and not k.endswith("._float_tensor")}
-    with torch.device(device):  # built on the card: no random initialisation of 142M parameters on the host just to overwrite it
+    state = {
+        _rename(k): v
+        for k, v in data["model"].items()
+        if "version" not in k and not k.endswith("._float_tensor")
+    }
+    with torch.device(
+        device
+    ):  # built on the card: no random initialisation of 142M parameters on the host just to overwrite it
         model = ESMIF1(config)
     model.load_state_dict(state, strict=True)
     if warming is not None:
         warming.join()
     model.eval().requires_grad_(False)
-    backend = model.connect(device)  # the decoding step runs on the engine kernels where the card has them
+    backend = model.connect(
+        device
+    )  # the decoding step runs on the engine kernels where the card has them
     if not quiet:
-        report.say_backends("esmif1", {"decoding step": backend}, detail="engine esm_if1_step kernels" if backend == "cuda" else "torch ops")
+        report.say_backends(
+            "esmif1",
+            {"decoding step": backend},
+            detail="engine esm_if1_step kernels" if backend == "cuda" else "torch ops",
+        )
     return model
 
 
@@ -98,7 +122,9 @@ class Backbone:
         return self.coords.shape[0]
 
 
-def read_chains(path: str | Path, chains: tuple[str, ...] = ()) -> dict[str, tuple[np.ndarray, str]]:
+def read_chains(
+    path: str | Path, chains: tuple[str, ...] = ()
+) -> dict[str, tuple[np.ndarray, str]]:
     """``{chain: (coords [L, 3, 3] with NaN for a missing atom, native sequence)}`` in sorted chain order, as the original's
     ``load_complex_coords``.
 
@@ -136,14 +162,22 @@ def read_chains(path: str | Path, chains: tuple[str, ...] = ()) -> dict[str, tup
     return out
 
 
-def backbone_of(chains: dict[str, tuple[np.ndarray, str]], target: str, name: str = "") -> Backbone:
+def backbone_of(
+    chains: dict[str, tuple[np.ndarray, str]], target: str, name: str = ""
+) -> Backbone:
     """The original's ``_concatenate_coords``: ``target`` first, the other chains in order, ``CHAIN_GAP`` NaN rows between."""
     gap = np.full((CHAIN_GAP, 3, 3), np.nan, dtype=np.float32)
     parts = [chains[target][0]]
     for c, (xyz, _) in chains.items():
         if c != target:
             parts += [gap, xyz]
-    return Backbone(np.concatenate(parts).astype(np.float32), chains[target][0].shape[0], chains[target][1], target, name)
+    return Backbone(
+        np.concatenate(parts).astype(np.float32),
+        chains[target][0].shape[0],
+        chains[target][1],
+        target,
+        name,
+    )
 
 
 def bucket_length(length: int, multiple: int = BUCKET) -> int:
@@ -151,8 +185,14 @@ def bucket_length(length: int, multiple: int = BUCKET) -> int:
     return round_up(length + 2, multiple)
 
 
-def pack(backbones: list[Backbone], device: str | torch.device, length: int | None = None):
+def pack(
+    backbones: list[Backbone], device: str | torch.device, length: int | None = None
+):
     """``(coords [B, T, 3, 3], confidence [B, T], padding_mask [B, T])`` on ``device``, ``T`` a whole number of buckets."""
-    total = max(bucket_length(b.length) for b in backbones) if length is None else length
-    coords, confidence, padding = pack_coordinates([torch.from_numpy(b.coords) for b in backbones], length=total)
+    total = (
+        max(bucket_length(b.length) for b in backbones) if length is None else length
+    )
+    coords, confidence, padding = pack_coordinates(
+        [torch.from_numpy(b.coords) for b in backbones], length=total
+    )
     return coords.to(device), confidence.to(device), padding.to(device)

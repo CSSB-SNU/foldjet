@@ -18,7 +18,11 @@ def test_only_design_sequence_commands_skip_finalisation():
     """The fence: ``fold`` and ``fold-batch`` shut a server and workers down at exit."""
     from foldjet import cli
 
-    assert cli._EXIT_WITHOUT_FINALISING == (("design", "sample"), ("design", "score"), ("design", "sequence"))
+    assert cli._EXIT_WITHOUT_FINALISING == (
+        ("design", "sample"),
+        ("design", "score"),
+        ("design", "sequence"),
+    )
 
 
 def test_console_returns_normally_for_every_other_command(monkeypatch):
@@ -62,7 +66,7 @@ def test_console_keeps_the_exit_code_and_the_output():
         "import sys; from foldjet.cli import console; "
         "sys.argv = ['foldjet', 'design', 'sample']; console()"
     )
-    done = subprocess.run(  # noqa: S603 - this interpreter, a literal program
+    done = subprocess.run(
         [PYTHON, "-c", source], capture_output=True, text=True, timeout=300, check=False
     )
     assert done.returncode == 2, done.stderr

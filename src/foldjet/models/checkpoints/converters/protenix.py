@@ -98,7 +98,7 @@ DIFFUSION_NAMES = b.DiffusionBlockNames(
 
 def load(checkpoint: Path) -> dict:
     """Load the release's state dict, ``module.`` prefixes dropped."""
-    import torch  # noqa: PLC0415 - only conversion reads a PyTorch release
+    import torch
 
     loaded = torch.load(Path(checkpoint).expanduser(), map_location="cpu")
     state = loaded.get("model", loaded) if isinstance(loaded, dict) else loaded
@@ -138,7 +138,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, dims: Mapping[str, int]) -> None:
     """Refuse a checkpoint whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(

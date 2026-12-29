@@ -128,7 +128,6 @@ def distogram_bins(
     device: torch.device | None = None,
     dtype: torch.dtype = torch.float32,
 ) -> Tensor:
-
     """ColabDesign's ``get_dgram_bins``: AlphaFold's bin edges, by bin count.
 
     This is AlphaFold's reading and no one else's -- Boltz-1 and ESMFold2 put their
@@ -184,9 +183,7 @@ def contact_map_loss(
     return -(px_ * F.log_softmax(dgram_logits, dim=-1)).sum(-1)
 
 
-def min_k(
-    x: Tensor, k: float, mask: Tensor | None = None, eps: float = 1e-8
-) -> Tensor:
+def min_k(x: Tensor, k: float, mask: Tensor | None = None, eps: float = 1e-8) -> Tensor:
     """Average the ``k`` smallest entries of the last axis, over ``mask`` only.
 
     ColabDesign's ``min_k``, which is also BoltzDesign1's and ef2inv's
@@ -315,9 +312,7 @@ def helix_loss(
             )
         below = bins.to(dgram_logits.device, dgram_logits.dtype) < cutoff
         log_p = F.log_softmax(dgram_logits, dim=-1)
-        log_contact = torch.logsumexp(
-            log_p.masked_fill(~below, float("-inf")), dim=-1
-        )
+        log_contact = torch.logsumexp(log_p.masked_fill(~below, float("-inf")), dim=-1)
         mask = offset == diagonal
         if mask_2d is not None:
             mask = mask & mask_2d.to(torch.bool)
@@ -470,7 +465,7 @@ def _cross_chain_masks(
     raise ValueError(msg)
 
 
-def binder_losses(  # noqa: C901 -- one statement per term, no branching logic
+def binder_losses(
     prediction: Predicted,
     spec: HallucinationSpec,
     layout: Layout,

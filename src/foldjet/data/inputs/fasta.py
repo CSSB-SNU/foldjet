@@ -101,7 +101,7 @@ _RNA_LETTERS = set("ACGUNX-")
 _DNA_LETTERS = set("ACGTNX-")
 
 
-def _auto_detect_entity_type(body: str) -> EntityType:  # noqa: PLR0911 - explicit FASTA grammar variants
+def _auto_detect_entity_type(body: str) -> EntityType:
     """Pick an entity type from the residue letters in ``body``.
 
     The heuristic mirrors the merged.fasta convention (parens = ligand /
@@ -150,7 +150,7 @@ class ChainSpec:
     ]  # 0-based residue index pairs, polymer/branched only
 
 
-def parse_fasta_file(path: Path, chain_index: int) -> ChainSpec:  # noqa: C901 - explicit FASTA grammar variants
+def parse_fasta_file(path: Path, chain_index: int) -> ChainSpec:
     """Parse a single-record fasta file into a ``ChainSpec``.
 
     Two header conventions are accepted:

@@ -209,12 +209,12 @@ def main() -> int:
     with target.open("a") as handle:
         for row in rows:
             handle.write(json.dumps(row) + "\n")
-    print(  # noqa: T201
+    print(
         f"{'backend':16}{'status':9}{'warm median s':>14}{'pLDDT':>8}"
         f"{'rms A':>8}{'max A':>8}{'rms A fit':>10}"
     )
     for row in rows:
-        print(  # noqa: T201
+        print(
             f"{row['backend']:16}{row['status']:9}"
             f"{row.get('warm_median', float('nan')):14.3f}"
             f"{row.get('plddt', float('nan')):8.2f}"

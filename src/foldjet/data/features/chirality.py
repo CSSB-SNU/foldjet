@@ -41,10 +41,10 @@ def _dihedral(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> flo
 
 def _component_plane_pairs(ccd: Any, name: str) -> list[tuple[tuple[str, ...], float]]:
     """(atom names c, i, j, k; signed target) for one CCD component."""
-    from rdkit import Chem  # noqa: PLC0415 - optional dep
-    from rdkit.Chem import AllChem  # noqa: PLC0415 - optional dep
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
 
-    from foldjet.data.featurise.ref import mol_from_ccd  # noqa: PLC0415 - RDKit
+    from foldjet.data.featurise.ref import mol_from_ccd
 
     cif = ccd.get(name)
     if cif is None:
@@ -89,7 +89,7 @@ def _component_plane_pairs(ccd: Any, name: str) -> list[tuple[tuple[str, ...], f
 
 def chiral_features(example: dict[str, Any], ccd: Any) -> dict[str, np.ndarray]:
     """Flat dense-layout indices (n, 4) and signed targets (n,) for ``example``."""
-    from foldjet.data.featurise.layout import unwrap  # noqa: PLC0415 - one lookup
+    from foldjet.data.featurise.layout import unwrap
 
     layout = unwrap(example["token_atoms_layout"])
     names = np.asarray(layout.atom_name)

@@ -138,7 +138,7 @@ def test_loading_needs_no_transformers(tmp_path):
         "out = model(torch.tensor([[0, 5, 6, 2]]), output_hidden_states=True)\n"
         "assert torch.isfinite(out.hidden_states).all()\n"
     )
-    subprocess.run([sys.executable, "-c", script, path], check=True)  # noqa: S603
+    subprocess.run([sys.executable, "-c", script, path], check=True)
 
 
 def test_port_layout_gives_the_same_forward(tmp_path):

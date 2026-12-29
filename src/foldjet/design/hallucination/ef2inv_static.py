@@ -113,7 +113,7 @@ def _patch_attention(encoder: torch.nn.Module) -> None:
         attn = block.attn
         if hasattr(attn, "_upstream_forward"):
             continue
-        attn._upstream_forward = attn.forward  # noqa: SLF001
+        attn._upstream_forward = attn.forward
         attn.forward = types.MethodType(_attend, attn)
 
 
@@ -174,6 +174,7 @@ class StaticComplex:
         self.pair_mask = tok[:, :, None].float() * tok[:, None, :].float()
         ids = template["input_ids"]
         self.target_ids = ids[: self.target_len].to(device)
+
         # ---- the target's atoms, padded to capacity
         def pad_target(t: torch.Tensor) -> torch.Tensor:
             out = torch.zeros((self.capacity, *t.shape[1:]), dtype=t.dtype)
@@ -187,7 +188,7 @@ class StaticComplex:
         self.t_uid = pad_target(template["ref_space_uid"])
         self.t_token = pad_target(template["atom_to_token"])
         # ---- per-token space uid of the binder's residues
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
 
         owner = to_token[atom_ok].numpy()
         _, first = np.unique(owner, return_index=True)  # the first atom of each token
@@ -256,7 +257,9 @@ class StaticComplex:
             "ref_pos": zero(pick(self.t_pos, self.tab_pos)).unsqueeze(0),
             "ref_element": zero(pick(self.t_element, self.tab_element)).unsqueeze(0),
             "ref_charge": zero(pick(self.t_charge, self.tab_charge)).unsqueeze(0),
-            "ref_atom_name_chars": zero(pick(self.t_chars, self.tab_chars)).unsqueeze(0),
+            "ref_atom_name_chars": zero(pick(self.t_chars, self.tab_chars)).unsqueeze(
+                0
+            ),
             "ref_space_uid": zero(
                 torch.where(binder, self.binder_uid[token], self.t_uid)
             ).unsqueeze(0),
@@ -285,20 +288,24 @@ class StaticComplex:
             dim=-1,
         )
         c_base = encoder.atom_norm(encoder.atom_linear(atom_feats))
-        cos, sin = encoder.atom_transformer._build_3d_rope(  # noqa: SLF001
+        cos, sin = encoder.atom_transformer._build_3d_rope(
             ref_pos, feats["ref_space_uid"]
         )
         rank = self.arange
         near = (rank[:, None] - rank[None, :]).abs()
         half = encoder.atom_transformer.blocks[0].attn.half_window
         allowed = (near <= half) & mask[0][:, None] & mask[0][None, :]
-        allowed = (allowed | torch.eye(n, dtype=torch.bool, device=mask.device))[None, None]
+        allowed = (allowed | torch.eye(n, dtype=torch.bool, device=mask.device))[
+            None, None
+        ]
         params = (cos, sin, mask, allowed)
         q = encoder.atom_transformer(
             q_l=c_base, c_l=c_base, attention_params=params, inference_cache=None
         )
         q_to_a = F.relu(encoder.atom_to_token_linear(q))
-        return mean_by_token(q_to_a, feats["atom_to_token"], self.n_tokens, atom_mask=mask)
+        return mean_by_token(
+            q_to_a, feats["atom_to_token"], self.n_tokens, atom_mask=mask
+        )
 
     def lm_hidden_states(self, index: torch.Tensor) -> torch.Tensor:
         """``compute_lm_hidden_states`` for this complex: static positions, no ``unique``."""
@@ -329,11 +336,15 @@ class StaticComplex:
 
         model = self.model
         config = model.config
-        fp = torch.float64 if oracle else torch.float32  # oracle: the fp64 reference path
+        fp = (
+            torch.float64 if oracle else torch.float32
+        )  # oracle: the fp64 reference path
         index = soft_sequence[self.target_len :].detach().argmax(-1)
         feats = self.atoms(index)
         mask = feats["atom_attention_mask"]
-        element = F.one_hot(feats["ref_element"].long(), num_classes=MAX_ATOMIC_NUMBER).to(fp)
+        element = F.one_hot(
+            feats["ref_element"].long(), num_classes=MAX_ATOMIC_NUMBER
+        ).to(fp)
         chars = F.one_hot(
             feats["ref_atom_name_chars"].long(), num_classes=CHAR_VOCAB_SIZE
         ).to(fp)
@@ -419,7 +430,10 @@ class StaticComplex:
                         msa_attention_mask=msa_attn,
                     ).to(z.dtype)
                 z = model.folding_trunk(
-                    z, pair_attention_mask=self.pair_mask.to(z.dtype) if oracle else self.pair_mask
+                    z,
+                    pair_attention_mask=self.pair_mask.to(z.dtype)
+                    if oracle
+                    else self.pair_mask,
                 )
             return model.distogram_head(z + z.transpose(-2, -3))
 
@@ -471,7 +485,7 @@ def mean_by_token(
 @contextlib.contextmanager
 def deterministic_scatter() -> Iterator[None]:
     """Run atom-to-token mean with fixed order if a loaded module exposes ``scatter_atom_to_token``."""
-    import sys  # noqa: PLC0415
+    import sys
 
     layers = sys.modules.get("esm.models.esmfold2.layers")
     if layers is None or not hasattr(layers, "scatter_atom_to_token"):

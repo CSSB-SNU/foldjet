@@ -33,15 +33,24 @@ def test_no_capture_outside_the_helper():
             continue
         for number, line in enumerate(path.read_text().splitlines(), 1):
             code = _code(line)
-            if CAPTURE.search(code) and '"""' not in code and not code.lstrip().startswith(("*", ":", "`")):
+            if (
+                CAPTURE.search(code)
+                and '"""' not in code
+                and not code.lstrip().startswith(("*", ":", "`"))
+            ):
                 found.append(f"{rel}:{number}: {line.strip()}")
-    assert not found, "CUDA graph captured outside models.execution.capture_graph:\n" + "\n".join(found)
+    assert not found, (
+        "CUDA graph captured outside models.execution.capture_graph:\n"
+        + "\n".join(found)
+    )
 
 
 def test_the_allow_list_is_not_stale():
     for rel in ALLOWED:
         assert (SRC / rel).is_file(), rel
-        assert CAPTURE.search((SRC / rel).read_text()), f"{rel} no longer captures: drop it from ALLOWED"
+        assert CAPTURE.search((SRC / rel).read_text()), (
+            f"{rel} no longer captures: drop it from ALLOWED"
+        )
 
 
 def test_the_helper_always_owns_the_cublas_workspace():
@@ -49,4 +58,7 @@ def test_the_helper_always_owns_the_cublas_workspace():
     body = text.split("def capture_graph", 1)[1].split("\ndef make_graphed", 1)[0]
     assert "own_cublas_workspace()" in body
     assert 'capture_error_mode: str = "thread_local"' in body
-    assert "own_cublas_workspace()" in text.split("def make_graphed", 1)[1].split("\nclass ", 1)[0]
+    assert (
+        "own_cublas_workspace()"
+        in text.split("def make_graphed", 1)[1].split("\nclass ", 1)[0]
+    )

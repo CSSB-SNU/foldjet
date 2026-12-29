@@ -46,7 +46,7 @@ DIFFUSION_NAMES = b.DiffusionBlockNames()
 
 def load(checkpoint: Path) -> dict[str, np.ndarray]:
     """Load the release's state dict as float32 arrays."""
-    import torch  # noqa: PLC0415 - only conversion reads a PyTorch release
+    import torch
 
     state = torch.load(
         Path(checkpoint).expanduser(), map_location="cpu", weights_only=True
@@ -78,7 +78,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, dims: dict[str, int]) -> None:
     """Refuse a checkpoint whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS  # noqa: PLC0415 - spec table
+    from foldjet.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(

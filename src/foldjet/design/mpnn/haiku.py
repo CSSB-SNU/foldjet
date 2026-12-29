@@ -17,7 +17,9 @@ if TYPE_CHECKING:
 __all__ = ["haiku_state_dict"]
 
 
-def haiku_state_dict(arrays: Mapping[str, np.ndarray]) -> tuple[dict[str, torch.Tensor], int]:
+def haiku_state_dict(
+    arrays: Mapping[str, np.ndarray],
+) -> tuple[dict[str, torch.Tensor], int]:
     """Rename BindCraft2's Haiku ProteinMPNN parameters onto the released Dauparas layout.
 
     Returns the ``model_state_dict`` the engine's ``load_dauparas_state_dict`` reads and
@@ -43,14 +45,26 @@ def haiku_state_dict(arrays: Mapping[str, np.ndarray]) -> tuple[dict[str, torch.
         out[f"{ours}.bias"] = take(f"{theirs}|offset")
 
     base = "protein_mpnn/~/"
-    linear("features.embeddings.linear", f"{base}protein_features/~/positional_encodings/~/embedding_linear")
-    linear("features.edge_embedding", f"{base}protein_features/~/edge_embedding", bias=False)
+    linear(
+        "features.embeddings.linear",
+        f"{base}protein_features/~/positional_encodings/~/embedding_linear",
+    )
+    linear(
+        "features.edge_embedding",
+        f"{base}protein_features/~/edge_embedding",
+        bias=False,
+    )
     norm("features.norm_edges", f"{base}protein_features/~/norm_edges")
     linear("W_e", f"{base}W_e")
     out["W_s.weight"] = take(f"{base}embed_token|W_s")
     linear("W_out", f"{base}W_out")
     for stack, prefix, norms, linears in (
-        ("encoder_layers", "enc", ("norm1", "norm2", "norm3"), ("W1", "W2", "W3", "W11", "W12", "W13")),
+        (
+            "encoder_layers",
+            "enc",
+            ("norm1", "norm2", "norm3"),
+            ("W1", "W2", "W3", "W11", "W12", "W13"),
+        ),
         ("decoder_layers", "dec", ("norm1", "norm2"), ("W1", "W2", "W3")),
     ):
         index = 0
@@ -67,7 +81,9 @@ def haiku_state_dict(arrays: Mapping[str, np.ndarray]) -> tuple[dict[str, torch.
             linear(f"{ours}.dense.W_in", f"{ffn}_W_in")
             linear(f"{ours}.dense.W_out", f"{ffn}_W_out")
             index += 1
-    leftover = sorted(k for k in arrays if "|" in k and k not in used)  # scalars (num_edges, noise_level) are not parameters
+    leftover = sorted(
+        k for k in arrays if "|" in k and k not in used
+    )  # scalars (num_edges, noise_level) are not parameters
     if leftover:
         message = f"MPNN parameters not placed: {leftover[:4]}"
         raise ValueError(message)

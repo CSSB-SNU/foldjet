@@ -85,7 +85,7 @@ def _af2_requires(options: Options) -> str | None:
 
 
 def _build_bindcraft(options: Options, device: Any, lane: int) -> Setup:
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+    from foldjet.design.hallucination import targets
 
     shared = {
         "target": options.target,
@@ -111,8 +111,8 @@ def _boltz_requires(options: Options) -> str | None:
     return None
 
 
-def _build_boltzdesign1(options: Options, device: Any, lane: int) -> Setup:  # noqa: ARG001
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+def _build_boltzdesign1(options: Options, device: Any, lane: int) -> Setup:
+    from foldjet.design.hallucination import targets
 
     return targets.boltzdesign1_setup(
         target=options.target,
@@ -132,8 +132,8 @@ def _mosaic_requires(options: Options) -> str | None:
     return None
 
 
-def _build_mosaic(options: Options, device: Any, lane: int) -> Setup:  # noqa: ARG001
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+def _build_mosaic(options: Options, device: Any, lane: int) -> Setup:
+    from foldjet.design.hallucination import targets
 
     return targets.mosaic_setup(
         target=options.target,
@@ -154,8 +154,8 @@ def _ef2inv_requires(options: Options) -> str | None:
     return None
 
 
-def _build_ef2inv(options: Options, device: Any, lane: int) -> Setup:  # noqa: ARG001
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+def _build_ef2inv(options: Options, device: Any, lane: int) -> Setup:
+    from foldjet.design.hallucination import targets
 
     return targets.ef2inv_setup(
         target=options.target,
@@ -180,7 +180,7 @@ def _colabdesign_requires(options: Options) -> str | None:
 
 
 def _build_colabdesign(options: Options, device: Any, lane: int) -> Setup:
-    from foldjet.design.hallucination.colabdesign_setup import (  # noqa: PLC0415
+    from foldjet.design.hallucination.colabdesign_setup import (
         colabdesign_setup,
     )
 
@@ -214,7 +214,7 @@ SETUPS: dict[str, ModelEntry] = {
 
 def check(options: Options) -> None:
     """Raise a usage error for an option set the model cannot run."""
-    from foldjet.design.hallucination import handoff  # noqa: PLC0415
+    from foldjet.design.hallucination import handoff
 
     if options.out is None:
         message = "--target needs --out (the directory the designs are written to)"
@@ -243,9 +243,9 @@ def check(options: Options) -> None:
 
 def describe(options: Options, *, as_json: bool) -> int:
     """Print the procedure the model's row (plus ``--settings``) describes."""
-    from foldjet.design.hallucination import bindcraft as bc  # noqa: PLC0415
-    from foldjet.design.hallucination import bindcraft2 as bc2  # noqa: PLC0415
-    from foldjet.design.hallucination import spec as hspec  # noqa: PLC0415
+    from foldjet.design.hallucination import bindcraft as bc
+    from foldjet.design.hallucination import bindcraft2 as bc2
+    from foldjet.design.hallucination import spec as hspec
 
     model, settings, binder_length = (
         options.model,
@@ -259,7 +259,7 @@ def describe(options: Options, *, as_json: bool) -> int:
 
     stages = list(row.stages)
     if model == "colabdesign":
-        from foldjet.design.hallucination import colabdesign as cd  # noqa: PLC0415
+        from foldjet.design.hallucination import colabdesign as cd
 
         extra = options.extra
         row = cd.colabdesign_spec(
@@ -358,7 +358,7 @@ def _validation(
     options: Options, setup: Setup, device: Any
 ) -> tuple[Callable[..., None], Any]:
     """BindCraft2's validation stage: the hook ``run_designs`` calls, the validator."""
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+    from foldjet.design.hallucination import targets
 
     validator = targets.bindcraft2_validator(
         setup,
@@ -399,8 +399,8 @@ def _echo_timings(
     validator: Any,
 ) -> None:
     """``design.hallucination.timings``: where the seconds of this run went (stderr)."""
-    from foldjet.design.hallucination import graph as graph_marks  # noqa: PLC0415
-    from foldjet.design.hallucination import targets  # noqa: PLC0415
+    from foldjet.design.hallucination import graph as graph_marks
+    from foldjet.design.hallucination import targets
 
     if validator is not None:
         timings.update(
@@ -430,19 +430,19 @@ def run(options: Options) -> int:
     with ``generation.leave`` only after the writer has verified every file it wrote.
     """
     check(options)
-    from foldjet.utils import seed as seeding  # noqa: PLC0415
+    from foldjet.utils import seed as seeding
 
     held = contextlib.ExitStack()
     held.enter_context(seeding.seed_context(None, deterministic=options.deterministic))
     click.get_current_context().call_on_close(held.close)
 
     marks = {"entry": time.time()}
-    from foldjet.design.hallucination.designs import (  # noqa: PLC0415
+    from foldjet.design.hallucination import handoff
+    from foldjet.design.hallucination.designs import (
         DesignWriter,
         run_designs,
     )
-    from foldjet.design.hallucination import handoff  # noqa: PLC0415
-    from foldjet.design.prefetch import prefetch  # noqa: PLC0415
+    from foldjet.design.prefetch import prefetch
 
     writer = DesignWriter(options.out)  # forked before CUDA exists
     sequence_stage = None
@@ -451,15 +451,17 @@ def run(options: Options) -> int:
         *_weight_files(ahead), *([options.ccd] if options.ccd is not None else [])
     )
 
-    import torch  # noqa: PLC0415
+    import torch
 
-    from foldjet.design import generation  # noqa: PLC0415
+    from foldjet.design import generation
 
     marks["imports"] = time.time()
     device = torch.device("cuda")
-    from foldjet.design.loading import warm_cublas, warm_the_card  # noqa: PLC0415
+    from foldjet.design.loading import warm_cublas, warm_the_card
 
-    warm_the_card(device, lambda: warm_cublas(device))  # the context and cuBLAS, behind the host building the model
+    warm_the_card(
+        device, lambda: warm_cublas(device)
+    )  # the context and cuBLAS, behind the host building the model
     entry = SETUPS[options.model]
     validate_stage, validator = None, None
     try:
@@ -474,14 +476,16 @@ def run(options: Options) -> int:
     marks["setup"] = time.time()
     sequence = None
     if options.mpnn is not None:
-        from foldjet.design.fused import stage_class  # noqa: PLC0415
+        from foldjet.design.fused import stage_class
 
         try:
             sequence_stage = stage_class(options.mpnn).from_keywords(options.mpnn)
         except (ImportError, OSError, ValueError, RuntimeError) as error:
             writer.close()
             raise click.ClickException(str(error)) from error
-        sequence = handoff.sequence_handoff(sequence_stage, options.out, rejected=options.mpnn_rejected)
+        sequence = handoff.sequence_handoff(
+            sequence_stage, options.out, rejected=options.mpnn_rejected
+        )
         marks["mpnn_loaded"] = time.time()
     read_ahead.join()
     marks["prefetch_joined"] = time.time()

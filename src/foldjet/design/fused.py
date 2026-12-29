@@ -1,4 +1,3 @@
-# ruff: noqa: E501
 """A generator followed by ProteinMPNN / LigandMPNN in ONE process, on the generator's card.
 
 The two-command route is ``foldjet design generate ...`` (writes a structure file per design), then
@@ -45,8 +44,8 @@ from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 
-from foldjet.design.generation.sequence_base import SummaryTable
 from foldjet.design import registry
+from foldjet.design.generation.sequence_base import SummaryTable
 from foldjet.design.mpnn.settings import MpnnSettings as StageSettings
 from foldjet.design.mpnn.settings import SettingsError
 from foldjet.design.residues import ATOM37_BACKBONE, ONE_LETTER, ONE_TO_THREE
@@ -98,7 +97,7 @@ def as_written_device(coordinates: Any, decimals: int | None = FILE_DECIMALS) ->
     are exact (24 + 20 bits < 53), so the rounded integer, the correctly rounded division and the cast to float32 are the host
     function's, value for value (negative zero kept). Tested against :func:`as_written` on ties, near ties, signed zeros and large values.
     """
-    import torch  # noqa: PLC0415
+    import torch
 
     values = coordinates.detach().to(torch.float32)
     if decimals is None:
@@ -143,15 +142,29 @@ def structure_from_backbone(
     :func:`as_written_device`; the structure has no host copy, :func:`foldjet.design.structure.host_backbone` makes one when something needs it).
     """
     on_card = resident and hasattr(backbone, "is_cuda") and backbone.is_cuda
-    coordinates = as_written_device(backbone, decimals) if on_card else as_written(backbone, decimals)
+    coordinates = (
+        as_written_device(backbone, decimals)
+        if on_card
+        else as_written(backbone, decimals)
+    )
     length = coordinates.shape[0]
     if len(sequence) != length:
         message = f"sequence of {len(sequence)} residues for a backbone of {length}"
         raise ValueError(message)
     chains = np.asarray(chain_id).astype(str)
-    mask = np.ones(length, bool) if residue_mask is None else _host(residue_mask).astype(bool)
-    types = np.zeros(0, np.int64) if ligand_types is None else _host(ligand_types, np.int64)
-    ligand = np.zeros((0, 3), np.float32) if ligand_coordinates is None else as_written(ligand_coordinates, decimals)
+    mask = (
+        np.ones(length, bool)
+        if residue_mask is None
+        else _host(residue_mask).astype(bool)
+    )
+    types = (
+        np.zeros(0, np.int64) if ligand_types is None else _host(ligand_types, np.int64)
+    )
+    ligand = (
+        np.zeros((0, 3), np.float32)
+        if ligand_coordinates is None
+        else as_written(ligand_coordinates, decimals)
+    )
     keep = types > 1  # no hydrogen, no unknown element
     return Structure(
         backbone=None if on_card else coordinates,
@@ -160,7 +173,9 @@ def structure_from_backbone(
         residue_index=renumbered(_host(residue_number)),
         chain_index=chain_order(chains),
         chain_id=chains,
-        sequence="".join(letter if letter in ONE_LETTER else "X" for letter in sequence),
+        sequence="".join(
+            letter if letter in ONE_LETTER else "X" for letter in sequence
+        ),
         ligand_coordinates=ligand[keep],
         ligand_types=types[keep],
     )
@@ -194,7 +209,9 @@ def structure_from_atom37(
         sequence="".join(c for c, keep in zip(sequence, residues, strict=True) if keep),
         residue_mask=present[residues].all(1),
         ligand_coordinates=ligand_coordinates,
-        ligand_types=[ATOMIC_NUMBER.get(str(e).upper(), 0) for e in ligand_elements] if ligand_coordinates is not None else None,
+        ligand_types=[ATOMIC_NUMBER.get(str(e).upper(), 0) for e in ligand_elements]
+        if ligand_coordinates is not None
+        else None,
         decimals=decimals,
     )
 
@@ -206,7 +223,9 @@ class BoundedWriter:
     a worker) and a long run cannot pile up structures in memory. ``wait`` is the barrier; a failed job raises there.
     """
 
-    def __init__(self, threads: int = 2, pending: int = 32, name: str = "foldjet-write") -> None:
+    def __init__(
+        self, threads: int = 2, pending: int = 32, name: str = "foldjet-write"
+    ) -> None:
         self._pool = ThreadPoolExecutor(threads, thread_name_prefix=name)
         self._room = threading.Semaphore(pending)
         self._futures: list[Future] = []
@@ -250,7 +269,9 @@ class Ahead:
 
     _END = object()
 
-    def __init__(self, items: Iterable[Any], ahead: int = 1, name: str = "foldjet-ahead") -> None:
+    def __init__(
+        self, items: Iterable[Any], ahead: int = 1, name: str = "foldjet-ahead"
+    ) -> None:
         self._items = iter(items)
         self._permits = threading.Semaphore(ahead + 1)
         self._queue: queue.Queue = queue.Queue()
@@ -311,11 +332,11 @@ class Download:
     """
 
     def __init__(self, *tensors: Any) -> None:
-        import torch  # noqa: PLC0415
+        import torch
 
         self._host = []
         for x in tensors:
-            x = x.float() if x.is_floating_point() else x  # noqa: PLW2901
+            x = x.float() if x.is_floating_point() else x
             host = torch.empty(x.shape, dtype=x.dtype, pin_memory=True)
             host.copy_(x, non_blocking=True)
             self._host.append(host)
@@ -354,17 +375,23 @@ def stage_backend_for_capability(capability: tuple[int, int] | None) -> str:
 
     ``triton`` on the H100 (portable kernels, no TMA) and wherever ``mpnn_backend`` says so.
     """
-    from foldjet.design.mpnn_backend import mpnn_backend_for_capability  # noqa: PLC0415
+    from foldjet.design.mpnn_backend import mpnn_backend_for_capability
 
-    return "triton" if capability in _FUSED_TRITON_CAPABILITIES else mpnn_backend_for_capability(capability)
+    return (
+        "triton"
+        if capability in _FUSED_TRITON_CAPABILITIES
+        else mpnn_backend_for_capability(capability)
+    )
 
 
 def stage_backend(device: Any) -> str:
     """:func:`stage_backend_for_capability` of ``device`` (``pytorch`` off CUDA)."""
-    import torch  # noqa: PLC0415
+    import torch
 
     device = torch.device(device)
-    return stage_backend_for_capability(torch.cuda.get_device_capability(device) if device.type == "cuda" else None)
+    return stage_backend_for_capability(
+        torch.cuda.get_device_capability(device) if device.type == "cuda" else None
+    )
 
 
 class SequenceStage:
@@ -419,11 +446,17 @@ class SequenceStage:
         record: dict[str, Any] | None = None,
     ) -> None:
 
-        from foldjet.design.inputs import Options  # noqa: PLC0415
-        from foldjet.design.mpnn import core as mpnn  # noqa: PLC0415
-        from foldjet.design.mpnn import run as mpnn_run  # noqa: PLC0415
+        from foldjet.design.inputs import Options
+        from foldjet.design.mpnn import core as mpnn
+        from foldjet.design.mpnn import run as mpnn_run
 
-        self._layer = {"ligand": ligand, "redesign": tuple(redesigned), "fix_interface": fix_interface, "interface": interface, "chains": tuple(chains)}
+        self._layer = {
+            "ligand": ligand,
+            "redesign": tuple(redesigned),
+            "fix_interface": fix_interface,
+            "interface": interface,
+            "chains": tuple(chains),
+        }
         self.record = record  # the effective settings (``MpnnSettings.record()``), written next to the summary and in the report
         self.settings: dict[str, Any] = {
             "seed": seed, "sequences": num, "temperature": temperature, "designed_chains": chains, "fixed": fixed, "omit": omit,
@@ -432,26 +465,42 @@ class SequenceStage:
         }  # fmt: skip
         started = time.perf_counter()
         self.backend = backend or stage_backend(device)
-        self.model = model if model is not None else mpnn.load_model(checkpoint, backend=self.backend, device=device)
+        self.model = (
+            model
+            if model is not None
+            else mpnn.load_model(checkpoint, backend=self.backend, device=device)
+        )
         self.load_seconds = time.perf_counter() - started
         out_dir.mkdir(parents=True, exist_ok=True)
         if tables_dir:
             tables_dir.mkdir(parents=True, exist_ok=True)
         self._own_writer = writer is None
-        self.writer = writer or BoundedWriter(writer_threads or 1, writer_pending or depth, "foldjet-sequence")
+        self.writer = writer or BoundedWriter(
+            writer_threads or 1, writer_pending or depth, "foldjet-sequence"
+        )
         self.options: dict[str, Options] = defaultdict(Options)
-        self.where: dict[int, object] = {}  # the summary's ``path`` column: the file route says where the structure was read from
+        self.where: dict[
+            int, object
+        ] = {}  # the summary's ``path`` column: the file route says where the structure was read from
         if record is not None:
-            (out_dir / "mpnn_settings.json").write_text(json.dumps(record, indent=2) + "\n")
-        self.table = SummaryTable(summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False)
+            (out_dir / "mpnn_settings.json").write_text(
+                json.dumps(record, indent=2) + "\n"
+            )
+        self.table = SummaryTable(
+            summary or out_dir / "summary.tsv", mpnn_run.SAMPLE_COLUMNS, append=False
+        )
         self.sink = mpnn_run.SampleSink(
             self.table, self.writer, out_dir=out_dir, tables_dir=tables_dir, temperature=temperature,
             options=self.options, where=self.where,
         )  # fmt: skip
         self.out_dir = out_dir
         self.source = source
-        self.paths: dict[str, object] = {}  # a generator's hook may record the file it wrote for a design: the summary's ``path`` column
-        self.capture: dict[str, Structure] | None = None  # set to a dict to keep every structure handed in (the hand-off checks)
+        self.paths: dict[
+            str, object
+        ] = {}  # a generator's hook may record the file it wrote for a design: the summary's ``path`` column
+        self.capture: dict[str, Structure] | None = (
+            None  # set to a dict to keep every structure handed in (the hand-off checks)
+        )
         self.timing: Any = None
         self._pushed: _Pushed | None = None
         self._thread: threading.Thread | None = None
@@ -460,7 +509,15 @@ class SequenceStage:
         self._started = time.perf_counter()
 
     @classmethod
-    def from_settings(cls, settings: Any = None, *, generator: str | None = None, out_dir: Path | None = None, seed: int = 0, **extra: Any) -> Self:
+    def from_settings(
+        cls,
+        settings: Any = None,
+        *,
+        generator: str | None = None,
+        out_dir: Path | None = None,
+        seed: int = 0,
+        **extra: Any,
+    ) -> Self:
         """Return the stage of a settings mapping / file / ``MpnnSettings``.
 
         This is the Python twin of ``--mpnn`` and ``--mpnn-config``.
@@ -472,19 +529,23 @@ class SequenceStage:
         (``UPSTREAM_DEFAULTS``); ``seed`` is that generator's seed (the MPNN seed unless ``settings`` has its own). All problems are raised together as
         :class:`~foldjet.design.mpnn.settings.SettingsError` (its ``errors`` list). ``extra``: further :class:`SequenceStage` keywords (``writer``, ``source``, ...).
         """
-        from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
+        from foldjet.design.mpnn import settings as mpnn_settings
 
         if isinstance(settings, mpnn_settings.MpnnSettings):
             resolved = settings
         else:
             file = settings if isinstance(settings, str | Path) else None
             mapping = None if file is not None else settings
-            resolved = mpnn_settings.resolve(mapping, file=file, upstream=UPSTREAM_DEFAULTS.get(generator or ""))
+            resolved = mpnn_settings.resolve(
+                mapping, file=file, upstream=UPSTREAM_DEFAULTS.get(generator or "")
+            )
         resolved = mpnn_settings.locate(resolved)
         if resolved.out is None and out_dir is not None:
             resolved = dataclasses.replace(resolved, out=out_dir)
         if resolved.out is None:
-            raise mpnn_settings.SettingsError(["out: the directory for the sequences is not set"])
+            raise mpnn_settings.SettingsError(
+                ["out: the directory for the sequences is not set"]
+            )
         keywords = resolved.stage_keywords(seed)
         keywords.pop("fix_motif")
         stage = stage_class(keywords) if cls is SequenceStage else cls
@@ -493,20 +554,24 @@ class SequenceStage:
     @classmethod
     def from_keywords(cls, settings: dict[str, Any]) -> Self:
         """Return the stage of the keywords ``MpnnSettings.stage_keywords`` made (``fix_motif`` is apnovo's and not a keyword here)."""
-        return cls(**{key: value for key, value in settings.items() if key != "fix_motif"})
+        return cls(
+            **{key: value for key, value in settings.items() if key != "fix_motif"}
+        )
 
     # ------------------------------------------------------------------------------------------------ pull form
 
     def run(self, designs: Iterable[tuple]) -> dict[str, object]:
         """Sample every ``(name, structure[, options])`` of ``designs`` (consumed lazily) and finish the files."""
-        from foldjet.design.mpnn import settings as mpnn_settings  # noqa: PLC0415
+        from foldjet.design.mpnn import settings as mpnn_settings
 
         def stream() -> Iterator[tuple[int, str, Structure]]:
             for index, item in enumerate(designs):
                 name, structure = item[0], item[1]
-                if len(item) > 2:  # noqa: PLR2004 -- the optional per-design Options
+                if len(item) > 2:
                     self.options[name] = item[2]
-                refined = mpnn_settings.layer_options(self.options[name], structure, **self._layer)  # the run's per-design settings under the design's own
+                refined = mpnn_settings.layer_options(
+                    self.options[name], structure, **self._layer
+                )  # the run's per-design settings under the design's own
                 if refined is not self.options[name]:
                     self.options[name] = refined
                 self.where[index] = self.paths.get(name) or self.source(name)
@@ -523,11 +588,13 @@ class SequenceStage:
                 self.writer.close()
         return self.report()
 
-    def _sample(self, stream: Iterator[tuple[int, str, Structure]]) -> Any:  # noqa: ANN401
+    def _sample(self, stream: Iterator[tuple[int, str, Structure]]) -> Any:
         """Sample the stream into the sink with the sampler of the model the stage runs (MPNN here; :class:`foldjet.design.caliby.run.CalibyStage` overrides)."""
-        from foldjet.design.mpnn import batch as mpnn_batch  # noqa: PLC0415
+        from foldjet.design.mpnn import batch as mpnn_batch
 
-        return mpnn_batch.sample_many(self.model, stream, self.sink, options=self.options, **self.settings)
+        return mpnn_batch.sample_many(
+            self.model, stream, self.sink, options=self.options, **self.settings
+        )
 
     # ------------------------------------------------------------------------------------------------ push form
 
@@ -540,15 +607,21 @@ class SequenceStage:
                 self.run(pushed)
             except BaseException as error:  # noqa: BLE001 -- re-raised by finish()
                 self._error = error
-                while pushed.queue.get() is not pushed.END:  # keep draining so offer() never blocks on a dead stage
+                while (
+                    pushed.queue.get() is not pushed.END
+                ):  # keep draining so offer() never blocks on a dead stage
                     pass
 
-        self._thread = threading.Thread(target=work, name="foldjet-mpnn-stage", daemon=True)
+        self._thread = threading.Thread(
+            target=work, name="foldjet-mpnn-stage", daemon=True
+        )
         self._thread.start()
 
     def offer(self, name: str, structure: Structure, options: Any = None) -> None:
         """Hand a design to the running stage; waits while ``depth`` designs are queued (the stage's back-pressure on the generator)."""
-        self._pushed.queue.put((name, structure) if options is None else (name, structure, options))  # type: ignore[union-attr]
+        self._pushed.queue.put(
+            (name, structure) if options is None else (name, structure, options)
+        )  # type: ignore[union-attr]
 
     def finish(self) -> dict[str, object]:
         """No more designs: wait for the stage and its files; the stage's report (raises what the stage raised)."""
@@ -574,13 +647,14 @@ class SequenceStage:
         }
 
 
-def stage_class(keywords: Any) -> type[SequenceStage]:  # noqa: ANN401
+def stage_class(keywords: Any) -> type[SequenceStage]:
     """The stage of these keywords: Caliby's (:class:`foldjet.design.caliby.run.CalibyStage`) when they carry its settings, else the MPNN stage."""
     if "caliby" in keywords:
-        from foldjet.design.caliby.run import CalibyStage  # noqa: PLC0415
+        from foldjet.design.caliby.run import CalibyStage
 
         return CalibyStage
     return SequenceStage
+
 
 def fixed_entries(structure: Structure, fixed: Any) -> tuple[str, ...]:
     """``CHAIN:n,n,...`` entries (the ``--fix`` / manifest spelling) for the residues of ``structure`` that ``fixed`` ``[L]`` marks."""
@@ -593,7 +667,9 @@ def fixed_entries(structure: Structure, fixed: Any) -> tuple[str, ...]:
     return tuple(entries)
 
 
-def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> Structure:
+def structure_from_design(
+    design: Any, decimals: int | None = FILE_DECIMALS
+) -> Structure:
     """Build the stage's input from a ``generation.native.GeneratedDesign`` that carries atom37 coordinates (``coords_atom37`` and ``atom37_mask``).
 
     The generic hand-off of every native ``DesignBackend`` that holds all-atom coordinates; a backend that returns the C-alpha trace only
@@ -611,7 +687,9 @@ def structure_from_design(design: Any, decimals: int | None = FILE_DECIMALS) -> 
     )  # fmt: skip
 
 
-def structure_from_trace(design: Any, decimals: int | None = FILE_DECIMALS) -> Structure:
+def structure_from_trace(
+    design: Any, decimals: int | None = FILE_DECIMALS
+) -> Structure:
     """Build the stage's input from a design that holds a C-alpha trace only (Genie 3, the native RFD4): what the writer's CA-only mmCIF gives back.
 
     The backbone has the C-alpha in slot 1 and zeros elsewhere; every residue counts (the file route's reader takes the C-alpha for the residue when a file
@@ -624,8 +702,14 @@ def structure_from_trace(design: Any, decimals: int | None = FILE_DECIMALS) -> S
     letters = design.sequence if len(design.sequence) == count else "G" * count
     return structure_from_backbone(
         backbone,
-        chain_id=np.asarray(design.chain_ids if design.chain_ids and len(design.chain_ids) == count else ["A"] * count),
-        residue_number=design.residue_indices if design.residue_indices is not None and len(design.residue_indices) == count else np.arange(1, count + 1),
+        chain_id=np.asarray(
+            design.chain_ids
+            if design.chain_ids and len(design.chain_ids) == count
+            else ["A"] * count
+        ),
+        residue_number=design.residue_indices
+        if design.residue_indices is not None and len(design.residue_indices) == count
+        else np.arange(1, count + 1),
         sequence="".join(c if c in ONE_TO_THREE else "G" for c in letters),
         decimals=decimals,
     )
@@ -650,8 +734,8 @@ def structure_from_columns(
     The same function as the file route's, :func:`foldjet.design.structure.structure_from_atoms`, on the table the generator's file would
     hold: coordinates as written (:func:`as_written`), the generator's own atom names, residue names, chain letters and numbers.
     """
-    from foldjet.design.structure import structure_from_atoms  # noqa: PLC0415
-    from foldjet.structure import build_atom_table  # noqa: PLC0415
+    from foldjet.design.structure import structure_from_atoms
+    from foldjet.structure import build_atom_table
 
     table = build_atom_table(
         coord=as_written(coord, decimals), chain_id=np.asarray(chain_id).astype(str), res_id=np.asarray(res_id, np.int32),

@@ -24,8 +24,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import results_path, run_foldjet_command, run_kit_command, write_row  # noqa: E402
-import fjconf  # noqa: E402
+import fjconf
+from common import (
+    results_path,
+    run_foldjet_command,
+    run_kit_command,
+    write_row,
+)
 
 KIT = "colabdesign"
 HOME = Path(os.environ["HOME"])
@@ -35,7 +40,10 @@ KROOT = KITENV / KIT
 
 def emit(row: dict) -> None:
     """One JSON line to ~/kit-results/<kit>.jsonl (common.write_row; arm = foldjet or kit)."""
-    write_row(results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row)
+    write_row(
+        results_path(KIT), arm="foldjet" if row["mode"] == "foldjet" else "kit", **row
+    )
+
 
 KDIR = KROOT / KIT
 PARAMS = KROOT / "weights"
@@ -44,9 +52,13 @@ SETTINGS = KDIR / "stock/src/bindcraft/settings_advanced/default_4stage_multimer
 FJ_WT = Path(os.environ.get("FJ_WT", HOME / "kw-kitC/foldjet"))
 ENGINE = Path(os.environ.get("FJ_ENGINE", HOME / "foldjet-engine"))
 PIXI = ENGINE / ".pixi/envs/default"
-BC_PROBE = HOME / "bc-probe/venv/bin"  # python with ml_collections (system-site-packages venv over the engine env): the env bc2.sbatch (tools/design_measure/meas2) ran FoldJet BindCraft2 in
+BC_PROBE = (
+    HOME / "bc-probe/venv/bin"
+)  # python with ml_collections (system-site-packages venv over the engine env): the env bc2.sbatch (tools/design_measure/meas2) ran FoldJet BindCraft2 in
 EXTRA = HOME / "util-audit/idle5/extra"
-AF2_WEIGHTS = Path(os.environ.get("AF2_WEIGHTS", HOME / "ext/bc2/weights/alphafold"))  # same released v3 files the kit's downloader fetches
+AF2_WEIGHTS = Path(
+    os.environ.get("AF2_WEIGHTS", HOME / "ext/bc2/weights/alphafold")
+)  # same released v3 files the kit's downloader fetches
 LICENCE = "AlphaFold-Multimer v3 parameters: CC BY 4.0 (DeepMind); ColabDesign: Beerware; BindCraft: MIT; Anthropic kit: Apache-2.0"
 
 
@@ -117,12 +129,22 @@ def median_warm(values: list[float]) -> float | None:
 
 def run_kit(mode: str, n: int, binder_len: int, work: Path) -> None:
     rows = []
-    for seed in range(int(os.environ.get("KIT_SEED0", "0")), int(os.environ.get("KIT_SEED0", "0")) + n):
+    for seed in range(
+        int(os.environ.get("KIT_SEED0", "0")), int(os.environ.get("KIT_SEED0", "0")) + n
+    ):
         out = work / f"{mode}_s{seed}"
-        res = run_kit_command(kit_cmd(mode, seed, out, binder_len), env=kit_env(), log=work / f"{mode}_s{seed}.log", cwd=KDIR)
+        res = run_kit_command(
+            kit_cmd(mode, seed, out, binder_len),
+            env=kit_env(),
+            log=work / f"{mode}_s{seed}.log",
+            cwd=KDIR,
+        )
         info = parse_kit_log(res.text())
         rows.append((res, info))
-        print(f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} {info['run'][:200]}", flush=True)
+        print(
+            f"[kit {mode} seed {seed}] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} {info['run'][:200]}",
+            flush=True,
+        )
     last, info = rows[-1]
     per = median_warm([i["total_s"] for _, i in rows])
     emit({
@@ -157,18 +179,26 @@ def fj_work(out: Path) -> dict:
         "steps": [r.get("steps") for r in rows],
         "terminate": [r.get("terminate") for r in rows],
         "plddt": [r.get("plddt") for r in rows],
-        "s_per_step": [round(r["seconds"] / r["steps"], 4) if r.get("steps") else None for r in rows],
+        "s_per_step": [
+            round(r["seconds"] / r["steps"], 4) if r.get("steps") else None
+            for r in rows
+        ],
     }
 
 
 def run_foldjet(n: int, binder_len: int, work: Path) -> None:
     out = work / "foldjet"
-    res = run_foldjet_command(fj_cmd(n, out, binder_len), env=fj_env(), log=work / "foldjet.log", cwd=FJ_WT)
+    res = run_foldjet_command(
+        fj_cmd(n, out, binder_len), env=fj_env(), log=work / "foldjet.log", cwd=FJ_WT
+    )
     text = res.text()
     secs = re.search(r"design seconds: (\[[^\]]*\])", text)
     per_rep = json.loads(secs.group(1)) if secs else []
     backend = next((ln for ln in text.splitlines() if "backend" in ln.lower()), "")
-    print(f"[foldjet bindcraft] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} design seconds={per_rep}", flush=True)
+    print(
+        f"[foldjet bindcraft] rc={res.rc} wall={res.wall_s:.1f}s steady={res.stats['steady']} whole={res.stats['whole']} design seconds={per_rep}",
+        flush=True,
+    )
     emit({
         "kit": KIT, "mode": "foldjet", "model": "bindcraft(FoldJet native AF2-multimer port)", "input": f"PDL1 chain A, binder {binder_len}, no hotspot, 4stage_multimer",
         "n": n, "wall_s": round(res.wall_s, 1), "per_design_s": median_warm(per_rep), "steady": res.stats["steady"], "whole": res.stats["whole"], "backend_line": backend.strip(),
@@ -182,12 +212,18 @@ def main() -> int:
     ap.add_argument("--modes", default="off,exact,fast")
     ap.add_argument("--n", type=int, default=3)
     ap.add_argument("--binder-len", type=int, default=65)
-    ap.add_argument("--foldjet", action="store_true", help="also run the FoldJet command")
+    ap.add_argument(
+        "--foldjet", action="store_true", help="also run the FoldJet command"
+    )
     ap.add_argument("--foldjet-only", action="store_true")
     ap.add_argument("--work", type=Path, default=HOME / "kitcmp/work_colabdesign")
     a = ap.parse_args()
     a.work.mkdir(parents=True, exist_ok=True)
-    print("licences/terms (non-commercial research use where applicable):", LICENCE, flush=True)
+    print(
+        "licences/terms (non-commercial research use where applicable):",
+        LICENCE,
+        flush=True,
+    )
     if not a.foldjet_only:
         for mode in a.modes.split(","):
             run_kit(mode, a.n, a.binder_len, a.work)

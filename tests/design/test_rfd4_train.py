@@ -32,7 +32,11 @@ def test_arguments_place_one_process_per_gpu(tmp_path):
     assert "+single=true" in one
     assert "opt.dist_strategy=auto" in one
     assert "+single=true" not in four
-    assert {"opt.dist_strategy=ddp", "hardware.ngpus_per_node_=4", "hardware.nnodes_=1"} <= set(four)
+    assert {
+        "opt.dist_strategy=ddp",
+        "hardware.ngpus_per_node_=4",
+        "hardware.nnodes_=1",
+    } <= set(four)
 
 
 def test_recipes_keep_the_papers_global_batch(tmp_path):
@@ -111,7 +115,10 @@ def test_lora_adapter_reaches_the_tied_engine_layer():
     # as the engine's kernels take it: the weight tensor itself
     got = torch.nn.functional.linear(x, target.to_qkv.weight, target.to_qkv.bias)
     torch.testing.assert_close(got, expected, rtol=1e-4, atol=1e-4)
-    a, b = source.to_qkv.lora_A["default"].weight, source.to_qkv.lora_B["default"].weight
+    a, b = (
+        source.to_qkv.lora_A["default"].weight,
+        source.to_qkv.lora_B["default"].weight,
+    )
     want = torch.autograd.grad(expected.square().sum(), (a, b))
     have = torch.autograd.grad(got.square().sum(), (a, b))
     for w, h in zip(want, have, strict=True):
@@ -123,9 +130,13 @@ def _ranks(rank, world, port, results):  # a spawned rank
     import torch
     import torch.distributed as dist
 
-    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world)
+    dist.init_process_group(
+        "gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world
+    )
     torch.manual_seed(rank)  # different initial weights on each rank
-    model = torch.nn.Sequential(torch.nn.Linear(6, 5), torch.nn.Linear(5, 3, bias=False)).cuda()
+    model = torch.nn.Sequential(
+        torch.nn.Linear(6, 5), torch.nn.Linear(5, 3, bias=False)
+    ).cuda()
     model[0].weight.grad = torch.full_like(model[0].weight, float(rank + 1))
     model[0].bias.grad = torch.arange(5.0, device="cuda") * (rank + 1)
     # model[1].weight: no gradient on any rank
@@ -136,7 +147,9 @@ def _ranks(rank, world, port, results):  # a spawned rank
         rfd4_train._all_reduce_gradients(model)
     finally:
         rfd4_train._BUCKET = old
-    results[rank] = [t.detach().cpu() for t in model.parameters()] + [p.grad.cpu() for p in model.parameters()]
+    results[rank] = [t.detach().cpu() for t in model.parameters()] + [
+        p.grad.cpu() for p in model.parameters()
+    ]
     dist.destroy_process_group()
 
 
@@ -152,7 +165,9 @@ def test_ranks_start_equal_and_average_their_gradients():
         port = s.getsockname()[1]
     world = 2
     results = mp.Manager().dict()
-    procs = [mp.Process(target=_ranks, args=(r, world, port, results)) for r in range(world)]
+    procs = [
+        mp.Process(target=_ranks, args=(r, world, port, results)) for r in range(world)
+    ]
     for p in procs:
         p.start()
     for p in procs:
@@ -160,7 +175,9 @@ def test_ranks_start_equal_and_average_their_gradients():
         assert p.exitcode == 0
     a, b = results[0], results[1]
     for x, y in zip(a, b, strict=True):
-        assert torch.equal(x, y)  # rank 0's weights everywhere, the same averaged gradients
+        assert torch.equal(
+            x, y
+        )  # rank 0's weights everywhere, the same averaged gradients
     grads = a[3:]
     assert torch.equal(grads[0], torch.full_like(grads[0], 1.5))  # (1 + 2) / 2
     assert torch.equal(grads[1], torch.arange(5.0) * 1.5)
@@ -276,7 +293,11 @@ def test_optimizer_graph_follows_upstream_with_accumulation(tmp_path):
     """Accumulated micro-steps, then the optimizer graph's update and zeroing at the
     boundary: the weights move as upstream's optimizers move them."""
     # steps_per_epoch counts optimizer steps: 3 updates of 2 micro-steps
-    overrides = ("opt.steps_per_epoch=3", "opt.accumulate_grad_batches=2", "opt.lr=1e-4")
+    overrides = (
+        "opt.steps_per_epoch=3",
+        "opt.accumulate_grad_batches=2",
+        "opt.lr=1e-4",
+    )
     eager = _losses(tmp_path / "eager", "--no-graph", overrides=overrides)
     graph = _losses(tmp_path / "graph", overrides=overrides)
     assert len(graph) == 6
@@ -327,8 +348,18 @@ def test_the_release_recipes_run_and_the_adapters_train(tmp_path):
     start = pre / "checkpoints" / "last.ckpt"
     assert start.exists()
     out = tmp_path / "ft"
-    _losses(out, "--recipe", "finetune", "--init", str(start), overrides=_TEST_DATASET, logged=False)
-    state = torch.load(out / "checkpoints" / "last.ckpt", map_location="cpu", weights_only=False)
+    _losses(
+        out,
+        "--recipe",
+        "finetune",
+        "--init",
+        str(start),
+        overrides=_TEST_DATASET,
+        logged=False,
+    )
+    state = torch.load(
+        out / "checkpoints" / "last.ckpt", map_location="cpu", weights_only=False
+    )
     adapters = {k: v for k, v in state["state_dict"].items() if ".lora_B." in k}
     # 14 blocks x (to_qkv, to_out_node); B starts at zero, so a nonzero one is a
     # gradient that reached it through the engine trunk
@@ -350,10 +381,12 @@ def test_lora_finetune_follows_upstream(tmp_path):
         "++training.n_recycle_sync=true",
     )
     trained = (*lora, "opt.lr=1e-2")
-    upstream = _losses(tmp_path / "off", "--engine", "off", "--no-graph", overrides=trained)
+    upstream = _losses(
+        tmp_path / "off", "--engine", "off", "--no-graph", overrides=trained
+    )
     graph = _losses(tmp_path / "graph", overrides=trained)
     frozen = _losses(tmp_path / "frozen", overrides=(*lora, "opt.lr=0.0"))
-    print("upstream", upstream, "graph", graph, "frozen", frozen)  # noqa: T201
+    print("upstream", upstream, "graph", graph, "frozen", frozen)
     assert len(graph) == 4
     apart = max(abs(g - u) / abs(u) for g, u in zip(graph, upstream, strict=True))
     assert apart < 5e-3
@@ -383,17 +416,32 @@ def test_direct_checkpoint_write_matches_upstream_atomic_save(tmp_path):
     cloud_io = pytest.importorskip("lightning.fabric.utilities.cloud_io")
     import zipfile
 
-    state = {"state_dict": {"w": torch.arange(12.0).reshape(3, 4), "b": torch.ones(3)}, "epoch": 3}
-    cloud_io._atomic_save(state, tmp_path / "upstream.ckpt")  # noqa: SLF001
-    with rfd4_train._direct_checkpoint_write():  # noqa: SLF001
+    state = {
+        "state_dict": {"w": torch.arange(12.0).reshape(3, 4), "b": torch.ones(3)},
+        "epoch": 3,
+    }
+    cloud_io._atomic_save(state, tmp_path / "upstream.ckpt")
+    with rfd4_train._direct_checkpoint_write():
         from lightning.fabric.plugins.io import torch_io
 
-        torch_io._atomic_save(state, tmp_path / "direct.ckpt")  # noqa: SLF001
-    assert cloud_io._atomic_save.__name__ == "_atomic_save"  # noqa: SLF001  (restored)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["direct.ckpt", "upstream.ckpt"]  # no temporary left behind
-    a, b = zipfile.ZipFile(tmp_path / "upstream.ckpt"), zipfile.ZipFile(tmp_path / "direct.ckpt")
-    assert [(i.filename, i.file_size) for i in a.infolist()] == [(i.filename, i.file_size) for i in b.infolist()]
-    crc = lambda z: {i.filename: i.CRC for i in z.infolist() if not i.filename.endswith("serialization_id")}  # noqa: E731
+        torch_io._atomic_save(state, tmp_path / "direct.ckpt")
+    assert cloud_io._atomic_save.__name__ == "_atomic_save"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "direct.ckpt",
+        "upstream.ckpt",
+    ]  # no temporary left behind
+    a, b = (
+        zipfile.ZipFile(tmp_path / "upstream.ckpt"),
+        zipfile.ZipFile(tmp_path / "direct.ckpt"),
+    )
+    assert [(i.filename, i.file_size) for i in a.infolist()] == [
+        (i.filename, i.file_size) for i in b.infolist()
+    ]
+    crc = lambda z: {
+        i.filename: i.CRC
+        for i in z.infolist()
+        if not i.filename.endswith("serialization_id")
+    }
     assert crc(a) == crc(b)
 
 
@@ -412,12 +460,23 @@ def test_overwritten_init_skips_draws_only_when_a_strict_load_follows(monkeypatc
     owner.get_model_n_ckpt_resume = build
     monkeypatch.setitem(sys.modules, "fake_rfproteina_train", owner)
     with rfd4_train.overwritten_init("fake_rfproteina_train"):
-        owner.get_model_n_ckpt_resume({"hf_ckpt_path": "bundle"})  # strict full load follows
+        owner.get_model_n_ckpt_resume(
+            {"hf_ckpt_path": "bundle"}
+        )  # strict full load follows
         owner.get_model_n_ckpt_resume({})  # from scratch: the draws are the weights
-        owner.get_model_n_ckpt_resume({"hf_ckpt_path": "bundle", "lora": {"r": 8}})  # adapters are drawn
-        owner.get_model_n_ckpt_resume({"pretrain_ckpt_path": "p", "weight_loading": {"x": 1}})  # policy re-initialises
+        owner.get_model_n_ckpt_resume(
+            {"hf_ckpt_path": "bundle", "lora": {"r": 8}}
+        )  # adapters are drawn
+        owner.get_model_n_ckpt_resume(
+            {"pretrain_ckpt_path": "p", "weight_loading": {"x": 1}}
+        )  # policy re-initialises
     assert owner.get_model_n_ckpt_resume is build  # restored
-    assert seen == ["_undrawn", "kaiming_uniform_", "kaiming_uniform_", "kaiming_uniform_"]
+    assert seen == [
+        "_undrawn",
+        "kaiming_uniform_",
+        "kaiming_uniform_",
+        "kaiming_uniform_",
+    ]
 
 
 def _module_named(name, *, tied=False, frozen=()):
@@ -432,7 +491,9 @@ def _module_named(name, *, tied=False, frozen=()):
             if tied:
                 self.second.weight = self.first.weight
             for parameter, flag in frozen:
-                getattr(self, parameter.split(".")[0]).get_parameter(parameter.split(".")[1]).requires_grad_(flag)
+                getattr(self, parameter.split(".")[0]).get_parameter(
+                    parameter.split(".")[1]
+                ).requires_grad_(flag)
 
     Model.__name__ = name
     return Model()
@@ -446,12 +507,16 @@ def _state(model):
 def test_assigned_load_makes_the_parameters_the_checkpoint_tensors_and_keeps_requires_grad():
     model = _module_named("Proteina", frozen=[("first.bias", False)])
     state = _state(model)
-    with rfd4_train._assigned_load():  # noqa: SLF001
+    with rfd4_train._assigned_load():
         model.load_state_dict(state, strict=True)
     assert model.first.weight.data_ptr() == state["first.weight"].data_ptr()
     assert model.first.weight.requires_grad
-    assert not model.first.bias.requires_grad  # the module's own flag, not the checkpoint tensor's
-    assert [p.dtype for p in model.parameters()] == [state[k].dtype for k, _ in model.named_parameters()]
+    assert (
+        not model.first.bias.requires_grad
+    )  # the module's own flag, not the checkpoint tensor's
+    assert [p.dtype for p in model.parameters()] == [
+        state[k].dtype for k, _ in model.named_parameters()
+    ]
     assert type(model.first.weight).__name__ == "Parameter"
 
 
@@ -459,15 +524,29 @@ def test_assigned_load_copies_for_other_models_tied_parameters_and_non_strict_lo
     torch = pytest.importorskip("torch")
     for model, kwargs in (
         (_module_named("Other"), {}),  # not one of the two models
-        (_module_named("Proteina", tied=True), {}),  # an assigned tensor would break the tie
-        (_module_named("Proteina"), {"strict": False}),  # a partial load is not the full load this is for
+        (
+            _module_named("Proteina", tied=True),
+            {},
+        ),  # an assigned tensor would break the tie
+        (
+            _module_named("Proteina"),
+            {"strict": False},
+        ),  # a partial load is not the full load this is for
     ):
         state = _state(model)
         if model.second.weight is model.first.weight:
-            state["second.weight"] = state["first.weight"].clone()  # a consistent checkpoint of a tied model
+            state["second.weight"] = state[
+                "first.weight"
+            ].clone()  # a consistent checkpoint of a tied model
         before = {k: v.data_ptr() for k, v in model.named_parameters()}
-        with rfd4_train._assigned_load():  # noqa: SLF001
+        with rfd4_train._assigned_load():
             model.load_state_dict(state, **kwargs)
         assert {k: v.data_ptr() for k, v in model.named_parameters()} == before
-        assert all(torch.equal(model.state_dict()[k], v) for k, v in state.items() if k in model.state_dict())
-    assert torch.nn.Module.load_state_dict.__qualname__ == "Module.load_state_dict"  # restored
+        assert all(
+            torch.equal(model.state_dict()[k], v)
+            for k, v in state.items()
+            if k in model.state_dict()
+        )
+    assert (
+        torch.nn.Module.load_state_dict.__qualname__ == "Module.load_state_dict"
+    )  # restored
