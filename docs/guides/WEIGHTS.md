@@ -50,10 +50,10 @@ The default location is `paths.checkpoint_dir`, else `$FOLDJET_HOME/checkpoints`
 `--root /data/foldjet/checkpoints` sets it for one call; inference then needs the same `paths.checkpoint_dir`.
 
 ```python
-import foldjet as ff
+import foldjet as fj
 
-model = ff.load_model("boltz2")
-inputs = ff.load_inputs("input.yaml")
+model = fj.load_model("boltz2")
+inputs = fj.load_inputs("input.yaml")
 result = model(inputs)
 ```
 

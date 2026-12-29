@@ -27,9 +27,9 @@ def seed_name(pair: tuple[int, int]) -> str:
 
 def load_any(path: str | Path, samples: int | None = None) -> Any:
     """`foldjet.load_inputs` of a YAML spec or an AF3 JSON input, with ``samples`` applied as ``foldjet fold --samples`` applies it."""
-    import foldjet as ff  # noqa: PLC0415
+    import foldjet as fj
 
-    inputs = ff.load_inputs(path)
+    inputs = fj.load_inputs(path)
     if samples is None or inputs.target is None:
         return inputs
     spec = inputs.target.spec
@@ -199,10 +199,10 @@ class StandardLayout:
 
 def _write_inputs(model: Any, trunk: Any, pair: tuple[int, int], out: Path) -> None:
     """The input records ``foldjet fold`` writes next to its outputs (config, spec, adapter input, prepared MSA), for a grouped seed."""
-    from foldjet.api import PredictionPlan, prepare_prediction  # noqa: PLC0415
-    from foldjet.models.io.paths import output_directory  # noqa: PLC0415
+    from foldjet.api import PredictionPlan, prepare_prediction
+    from foldjet.models.io.paths import output_directory
 
-    record = trunk._require()  # noqa: SLF001 - the worker owns this predictor and trunk
+    record = trunk._require()
     request = replace(
         record.request,
         diffusion_seed=pair[1],
@@ -210,5 +210,5 @@ def _write_inputs(model: Any, trunk: Any, pair: tuple[int, int], out: Path) -> N
         write_outputs=True,
     )
     prepare_prediction(
-        PredictionPlan(request, request.to_config(), model._options.cache)  # noqa: SLF001
+        PredictionPlan(request, request.to_config(), model._options.cache)
     )

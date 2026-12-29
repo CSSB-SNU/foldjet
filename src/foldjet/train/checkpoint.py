@@ -2,7 +2,7 @@
 
 The model file is the format of :mod:`foldjet.models.checkpoints.miniworld`
 (``{"format": "miniworld", "version": 1, "family", "source", "state_dict"}``, an fp32
-state_dict with the graph's own keys), loadable by ``ff.load_model(checkpoint=...)``.
+state_dict with the graph's own keys), loadable by ``fj.load_model(checkpoint=...)``.
 The training state (optimizer, EMA, step) is a separate ``<name>.train.pt`` next to
 it. Converting back to the released ``protenix1.bin.zst`` layout is NOT supported.
 """

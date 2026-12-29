@@ -13,7 +13,6 @@ requeues the target (flagged no-graphs); a sticky CUDA error -> report, flush th
 PYTORCH_CUDA_ALLOC_CONF comes from the parent (the FoldJet default expandable_segments:True unless the user set one).
 FF_ALLOW_SIZE_MISMATCH=1 skips the checkpoint blob size check (a local blob of another converter version; off by default).
 """
-# ruff: noqa: PLR0912, PLR0915, T201, ANN, D103 - one long-lived process loop, kept linear like the runner it replaced
 
 from __future__ import annotations
 
@@ -250,7 +249,7 @@ def main(argv: list[str] | None = None) -> None:
     WID = args.wid
     out = Path(args.out)
 
-    import foldjet as ff
+    import foldjet as fj
     from foldjet.models.grouped import GroupedUnsupported
     from foldjet.models.io import dense_atoms
     from foldjet.models.io.runtime import DeferredFinish
@@ -501,7 +500,7 @@ def main(argv: list[str] | None = None) -> None:
     pending: list = []
     exit_code = 0
     busy_s = 0.0
-    with ff.load_model(
+    with fj.load_model(
         args.model,
         config=config,
         checkpoint=args.checkpoint,
@@ -531,7 +530,9 @@ def main(argv: list[str] | None = None) -> None:
         # FP8 guard contract (foldjet_engine/fp8.py): after every forward, outside any graph, fp8.check() once; True = a static-scale route saturated
         # and was rescaled -> run that forward again (at most 3 times). Active only when FOLDJET_ENGINE_FP8 is set; the counts go to run.json ("fp8").
         fp8_mod = None
-        if FP8 is not None:  # the engine's own FOLDJET_ENGINE_FP8 switch is set (preset())
+        if (
+            FP8 is not None
+        ):  # the engine's own FOLDJET_ENGINE_FP8 switch is set (preset())
             fp8_mod = FP8
 
         gstate = {"res_bucket": None, "graphs": True}

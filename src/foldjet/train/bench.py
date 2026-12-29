@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-import foldjet as ff
+import foldjet as fj
 from foldjet.train.bucket_batch import BucketSpec, bucket_example, count_signatures
 from foldjet.train.data import TrainBatch, features_to_device, fixed_atom_index
 from foldjet.utils import seed as seedlib
@@ -160,7 +160,7 @@ def standin_example(
     real ground-truth atoms are not mapped to the dense layout in phase 0/1). ``seed``
     seeds the torch RNG before the prediction.
     """
-    net = pred._network  # noqa: SLF001 - the stand-in wraps the predictor's network
+    net = pred._network
     captured: dict = {}
     original = net.run_trunk
 
@@ -172,12 +172,12 @@ def standin_example(
 
     net.run_trunk = wrapped
     try:
-        state = pred.run_trunk(ff.load_inputs(SPECS / f"{target}.yaml"))
+        state = pred.run_trunk(fj.load_inputs(SPECS / f"{target}.yaml"))
     finally:
         net.run_trunk = original
     if seed is not None:
         seedlib.seed_all(seed)
-    with torch.no_grad(), pred._scope():  # noqa: SLF001 - the predictor's run scope
+    with torch.no_grad(), pred._scope():
         samples = net.sample_diffusion(captured["trunk"])["diffusion_samples"][
             "atom_positions"
         ]
@@ -198,7 +198,7 @@ def standin_example(
     )
 
 
-def build_pool(  # noqa: C901 - two small closures (build / finish) share the arguments
+def build_pool(
     pred: Predictor,
     targets: Sequence[str],
     info: WorldInfo,

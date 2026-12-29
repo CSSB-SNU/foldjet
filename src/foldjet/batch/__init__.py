@@ -10,7 +10,6 @@ Outputs: ``<out>/<target>/seed-<s>/`` holds exactly the files of ``foldjet fold 
 predictions, byte for byte, with the same configuration; see docs/guides/BATCH.md), and ``<out>/<target>/`` adds ``ranking.csv`` (every
 sample of every seed, best first), ``batch.json`` and ``done``.
 """
-# ruff: noqa: PLC0415 - the GPU-free parent imports the input stack lazily
 
 from __future__ import annotations
 
@@ -164,7 +163,7 @@ def plan_batch(
     """Load every input (validating it), name it, size it and bucket it -> the scheduler items (dicts t, path, tokens, atoms, bucket, cost,
     idx). Names come from the inputs (``name`` of a YAML spec / AF3 JSON), else the file name; two inputs of one name are an error.
     """
-    import foldjet as ff
+    import foldjet as fj
     from foldjet.batch import schedule
     from foldjet.batch.sizes import HeavyAtoms, estimate_size
     from foldjet.models.bucketing import BucketShape
@@ -172,7 +171,7 @@ def plan_batch(
     heavy: dict[str, HeavyAtoms] = {}
 
     def one(path: Path) -> tuple[str, int, int]:
-        inputs = ff.load_inputs(path)
+        inputs = fj.load_inputs(path)
         db = (
             str(inputs.target.spec.ccd_db)
             if inputs.target is not None

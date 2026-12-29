@@ -7,10 +7,10 @@ to turn that off (`predict_batch` fetches them in the calling process, because i
 download off: without that a first batch died with every worker's reason in its own log). They never run an MSA or template search.
 
 ```python
-import foldjet as ff
+import foldjet as fj
 
-inputs = ff.load_inputs("input.yaml")
-with ff.load_model("boltz2", config="config.yaml", device="cuda:0") as boltz:
+inputs = fj.load_inputs("input.yaml")
+with fj.load_model("boltz2", config="config.yaml", device="cuda:0") as boltz:
     result = boltz(inputs)
 
 coords = result.coords       # CPU [samples, atoms, 3], angstroms
@@ -19,10 +19,10 @@ cif = result.cifs[0]         # mmCIF text
 saved = result.save("./results/boltz2")
 ```
 
-`ff.load_inputs(path)` takes a FASTA file (the same `>A|protein` / RCSB headers, inline `(SEP)` modified residues, `>B|smiles` ligands and
+`fj.load_inputs(path)` takes a FASTA file (the same `>A|protein` / RCSB headers, inline `(SEP)` modified residues, `>B|smiles` ligands and
 `>C|ccd` ligands as the CLI; see the [README](../../README.md#inputs)), an AlphaFold 3 JSON file or a YAML spec, and also a dict in AF3
-JSON form or an `Inputs`. `ff.protein(sequence)` builds a single protein. `ff.__version__` is the installed version.
-Malformed input raises `ff.InputError` (a `ValueError`) naming the record or chain. `ff.predict_batch` takes the same files, FASTA included
+JSON form or an `Inputs`. `fj.protein(sequence)` builds a single protein. `fj.__version__` is the installed version.
+Malformed input raises `fj.InputError` (a `ValueError`) naming the record or chain. `fj.predict_batch` takes the same files, FASTA included
 ([BATCH.md](BATCH.md)).
 
 The predictor loads its structure weights and execution wrappers once. The same
@@ -39,10 +39,10 @@ heads from that state; it performs no input featurization, language-model forwar
 or trunk rerun.
 
 ```python
-import foldjet as ff
+import foldjet as fj
 
-inputs = ff.load_inputs("input.yaml")
-with ff.load_model("boltz2", config="config.yaml", device="cuda:0") as boltz:
+inputs = fj.load_inputs("input.yaml")
+with fj.load_model("boltz2", config="config.yaml", device="cuda:0") as boltz:
     with boltz.run_trunk(inputs, recycles=10, seed=0) as trunk:
         for seed in range(10):
             result = boltz.sample_diffusion(
@@ -65,10 +65,10 @@ states when their candidates are no longer needed. Neither a later trunk run nor
 sampling override changes the predictor's loaded `config`.
 
 ```python
-import foldjet as ff
+import foldjet as fj
 
-inputs = ff.load_inputs("input.yaml")
-with ff.load_model("opendde", config="config.yaml") as model:
+inputs = fj.load_inputs("input.yaml")
+with fj.load_model("opendde", config="config.yaml") as model:
     for trunk_seed in range(3):
         with model.run_trunk(inputs, seed=trunk_seed, recycles=10) as trunk:
             result = model.sample_diffusion(trunk, seed=0, samples=5)
@@ -77,7 +77,7 @@ with ff.load_model("opendde", config="config.yaml") as model:
 
 Each state belongs to the exact predictor that created it, including its checkpoint,
 mode, precision and CUDA device. Passing it to another predictor raises
-`ff.TrunkStateError`. A closed state cannot be sampled. Closing the predictor also
+`fj.TrunkStateError`. A closed state cannot be sampled. Closing the predictor also
 closes its surviving states. CPU results remain valid after either is closed.
 `trunk.embeddings` exposes a read-only mapping of residue tensors for inspection;
 the tensors themselves are borrowed and must not be mutated. `trunk.report` records
@@ -105,27 +105,27 @@ conditioning fields mean empty conditioning, with no search.
 For a protein without conditioning:
 
 ```python
-import foldjet as ff
+import foldjet as fj
 
-inputs = ff.load_inputs(ff.protein("MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ", name="example"))
-config = ff.Config.model_validate({
+inputs = fj.load_inputs(fj.protein("MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ", name="example"))
+config = fj.Config.model_validate({
     "precision": "bf16",
     "trunk": {"recycles": 10},
     "diffusion": {"steps": 200},
 })
-with ff.load_model("boltz2", config=config) as model:
+with fj.load_model("boltz2", config=config) as model:
     result = model(inputs, samples=5)
 ```
 
-`config` accepts `ff.Config`, a mapping, a YAML path or `None` for defaults. It
+`config` accepts `fj.Config`, a mapping, a YAML path or `None` for defaults. It
 contains execution policy; the model name stays an explicit `load_model()` argument.
 Omitted call options preserve their defaults. YAML sample counts come from the
 input spec unless `samples=` overrides them; a FASTA path and a JSON / mapping input
-(including what `ff.protein(...)` builds) have no such field and sample five, as
+(including what `fj.protein(...)` builds) have no such field and sample five, as
 `foldjet fold` does (`foldjet.api.DEFAULT_SAMPLES`) -- `predict`, `Predictor.__call__`
 and `sample_diffusion` with no count alike, so a staged caller that wants one structure
 passes `samples=1`. A bare sequence is a CLI input only: in Python write
-`ff.protein("MQIF...")`.
+`fj.protein("MQIF...")`.
 All counts must be positive integers. Unknown config fields are rejected.
 
 An AF3 JSON input's `modelSeeds` is the seed the fold runs when the caller sets none
@@ -140,7 +140,7 @@ is chosen that way, a file naming several seeds is ignored rather than refused.
 
 | Operation | Options |
 | --- | --- |
-| `ff.load_model(name, config=None)` | `checkpoint` (default: `<name>.miniworld.pt` in the checkpoint directory; a missing file is downloaded first (`download=False` raises with `foldjet weights download <name>` instead), see [CHECKPOINT-FORMAT.md](CHECKPOINT-FORMAT.md)), `device`, `engine_cache_dir` (deprecated, ignored: the engine has no autotune cache) |
+| `fj.load_model(name, config=None)` | `checkpoint` (default: `<name>.miniworld.pt` in the checkpoint directory; a missing file is downloaded first (`download=False` raises with `foldjet weights download <name>` instead), see [CHECKPOINT-FORMAT.md](CHECKPOINT-FORMAT.md)), `device`, `engine_cache_dir` (deprecated, ignored: the engine has no autotune cache) |
 | `model(inputs)` | `samples`, `out`, `ccd_db`, `base_dir`, `verbose` |
 | `model.run_trunk(inputs)` | `recycles`, `seed`, `ccd_db`, `base_dir`, `verbose` |
 | `model.sample_diffusion(trunk)` | `samples`, `steps`, `seed`, `out` |
@@ -161,14 +161,14 @@ owned references; normal Torch/engine caches can still retain reserved GPU memor
 The objects are process-bound and are not portable serialized inference jobs.
 
 Overlapping operations on the same predictor or state raise
-`ff.ConcurrentCallError` before preparation. Different predictors may be called
+`fj.ConcurrentCallError` before preparation. Different predictors may be called
 from threads, but their operations serialize because engine policy, chemistry
 scopes, matmul precision and RNGs are process-global. Use worker processes for
-parallel predictions across GPUs; `ff.predict_batch(inputs, out, model=...)` does that
+parallel predictions across GPUs; `fj.predict_batch(inputs, out, model=...)` does that
 for a set of inputs (one worker process per GPU, outputs as `out=` writes them;
 [BATCH.md](BATCH.md)). Caller settings and RNGs restore on failures too.
 Library calls raise Python exceptions instead of exiting the process. Lifecycle and
-input errors have public `ff.FoldJetError` subclasses; missing resources retain
+input errors have public `fj.FoldJetError` subclasses; missing resources retain
 standard filesystem exceptions and invalid configurations use Pydantic validation.
 
 ## Saving and the CLI
@@ -181,9 +181,9 @@ to the working directory. `save()` returns a new result with an output manifest;
 it leaves the original result unchanged. `out=` additionally saves resolved input
 and configuration artifacts during the inference request.
 
-`ff.predict(inputs, config, model="boltz2", device="cuda:0")` is the one-shot
+`fj.predict(inputs, config, model="boltz2", device="cuda:0")` is the one-shot
 convenience function: it opens a predictor, runs the same pipeline and closes it.
-For raw tensor batches, the lower-level `ff.load()` network loader remains available.
+For raw tensor batches, the lower-level `fj.load()` network loader remains available.
 
 The CLI writes to `--out` (any path; default `./foldjet_out/<input name>`).
 Explicit CLI flags override config values; omitted flags preserve YAML/defaults.

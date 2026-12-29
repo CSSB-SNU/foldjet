@@ -1,4 +1,4 @@
-# Many inputs: `foldjet fold-batch` / `ff.predict_batch`
+# Many inputs: `foldjet fold-batch` / `fj.predict_batch`
 
 `foldjet fold` loads the model, folds one input and exits. For a set of inputs (a directory, a list, a screen) use the batch runner: it
 loads the model once per GPU, keeps the GPUs busy and writes, for every input and seed, exactly the files `foldjet fold` writes. It is the
@@ -11,9 +11,9 @@ foldjet fold-batch af3 inputs/ --out screen-1 --seeds 1,2,3 --gpus 0,1 \
 ```
 
 ```python
-import foldjet as ff
+import foldjet as fj
 
-result = ff.predict_batch("inputs/", "results/screen-1", model="af3", seeds=[1, 2, 3], gpus=[0, 1],
+result = fj.predict_batch("inputs/", "results/screen-1", model="af3", seeds=[1, 2, 3], gpus=[0, 1],
                           config="docs/examples/inference/graph-buckets-bf16.yaml")
 print(result.done, result.failed)            # target names
 print(result.target_dir("5i28") / "ranking.csv")

@@ -13,7 +13,7 @@ class Forbid(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in FORBIDDEN:
             raise AssertionError('Forbidden import: ' + fullname)
 sys.meta_path.insert(0, Forbid())
-import foldjet as ff
+import foldjet as fj
 from foldjet.data.featurise import pipeline, templates, msa, ref
 from foldjet.data.features import (
     bond_orders,
@@ -24,10 +24,10 @@ from foldjet.data.features import (
 from foldjet.eval import ranking
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.io import dense_atoms
-assert ff.load_inputs(ff.protein('AG')).payload['sequences']
+assert fj.load_inputs(fj.protein('AG')).payload['sequences']
 assert not any(k.split('.')[0] in FORBIDDEN for k in sys.modules)
 """
-    subprocess.run([sys.executable, "-c", script], check=True)  # noqa: S603
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 def test_package_dependencies_exclude_jax_and_alphafold3():

@@ -8,8 +8,8 @@ digraph FoldJet {
     label="00  사용자가 호출하는 API"; fontsize=19; color="#b9cae4"; style="rounded,filled"; fillcolor="#edf3fd";
     cli [label="foldjet fold MODEL", URL="../../src/foldjet/cli.py"];
     one_shot [label="predict(inputs, config)\n한 번 실행하는 편의 함수", URL="../../src/foldjet/api.py"];
-    input_api [label="ff.load_inputs(source) → Inputs\n입력·리소스 검증과 원점 보관\n여러 모델에 같은 입력 재사용", fillcolor="#e1f4ed", URL="../../src/foldjet/inputs.py"];
-    model_api [label="ff.load_model(name, config, device) → Predictor\nGPU 고정 · 가중치·실행 래퍼 1회 구성\n호출 보호 · 전역 설정/RNG 복원", fillcolor="#e1f4ed", URL="../../src/foldjet/api.py"];
+    input_api [label="fj.load_inputs(source) → Inputs\n입력·리소스 검증과 원점 보관\n여러 모델에 같은 입력 재사용", fillcolor="#e1f4ed", URL="../../src/foldjet/inputs.py"];
+    model_api [label="fj.load_model(name, config, device) → Predictor\nGPU 고정 · 가중치·실행 래퍼 1회 구성\n호출 보호 · 전역 설정/RNG 복원", fillcolor="#e1f4ed", URL="../../src/foldjet/api.py"];
     cli -> one_shot;
     one_shot -> input_api; one_shot -> model_api;
     {rank=same; input_api; model_api;}

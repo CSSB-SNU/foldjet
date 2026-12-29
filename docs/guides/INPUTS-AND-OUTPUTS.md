@@ -95,9 +95,9 @@ NC(=N)c1ccccc1
 An AlphaFold 3 JSON input says the same with a `ligand` entry that takes `smiles` (or `ccdCodes`), for the CLI and the Python API:
 
 ```python
-import foldjet as ff
-with ff.load_model("boltz2", device="cuda:0") as model:
-    result = model(ff.load_inputs("docs/examples/inference/3ptb/3ptb-smiles.json"), samples=5)
+import foldjet as fj
+with fj.load_model("boltz2", device="cuda:0") as model:
+    result = model(fj.load_inputs("docs/examples/inference/3ptb/3ptb-smiles.json"), samples=5)
     result.save("results/3ptb-smiles")
 ```
 
@@ -174,9 +174,9 @@ foldjet fold boltz2 my/input.yaml --config my-config.yaml --out ...             
 ```
 
 ```python
-import foldjet as ff
-with ff.load_model("boltz2", device="cuda:0") as model:
-    result = model(ff.load_inputs("docs/examples/inference/3ptb/3ptb.yaml"))
+import foldjet as fj
+with fj.load_model("boltz2", device="cuda:0") as model:
+    result = model(fj.load_inputs("docs/examples/inference/3ptb/3ptb.yaml"))
     result.save("results/3ptb")
 ```
 

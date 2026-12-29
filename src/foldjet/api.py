@@ -1,5 +1,4 @@
 """Reusable prediction and staged sampling; the package root imports this lazily."""
-# ruff: noqa: PLC0415, TC001, SLF001 - public runtime hints and private state ownership
 
 from __future__ import annotations
 
@@ -232,7 +231,7 @@ def many_seeds_error(seeds: list[int], *, model: str = "af3") -> InputError:
     message = (
         f"The input's modelSeeds asks for {len(seeds)} seeds ({listed}), and one fold "
         f"runs one seed. Fold them all with `foldjet fold-batch {model} INPUT --out "
-        f"DIR --seeds {option}` (in Python: `ff.predict_batch(inputs, out, "
+        f"DIR --seeds {option}` (in Python: `fj.predict_batch(inputs, out, "
         f'model="{model}", seeds=[{option}])`), or keep one seed in the file and fold '
         "the others one at a time with --seed."
     )
@@ -880,7 +879,7 @@ def _rank_in_parallel(samples: int) -> Iterator[None]:
 
     from foldjet.eval import ranking
 
-    if samples < 2 or "fork" not in mp.get_all_start_methods():  # noqa: PLR2004 - one sample ranks in-thread
+    if samples < 2 or "fork" not in mp.get_all_start_methods():
         yield
         return
     pool = mp.get_context("fork").Pool(min(samples, os.cpu_count() or 1))

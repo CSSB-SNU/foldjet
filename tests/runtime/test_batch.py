@@ -256,7 +256,7 @@ def test_real_worker_fails_a_rejected_first_target_once_without_respawn(tmp_path
     the worker and the runner respawned it until its retry cap (9 spawns in a
     calibration run) instead of recording one InputError.
     """
-    import foldjet as ff
+    import foldjet as fj
 
     src = Path(__file__).parents[1] / "release_references" / "inputs" / "5i28"
     spec = (src / "foldjet.yaml").read_text()
@@ -271,7 +271,7 @@ def test_real_worker_fails_a_rejected_first_target_once_without_respawn(tmp_path
         .replace("template_db: null", "template_db: unread.lmdb")
     )
     out = tmp_path / "out"
-    result = ff.predict_batch(
+    result = fj.predict_batch(
         [str(tmp_path / "in" / "t5i28" / "foldjet.yaml")],
         out,
         model="esmfold2",

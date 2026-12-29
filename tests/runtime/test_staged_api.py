@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 import pytest
 import torch
 
-import foldjet as ff
+import foldjet as fj
 from foldjet import api
 from foldjet.models import execution, loading
 from foldjet.models.io import runtime
@@ -112,8 +112,8 @@ def staged(tmp_path, monkeypatch):
         "trunk": {"recycles": 2},
         "diffusion": {"steps": 4},
     }
-    model = ff.load_model("boltz2", config, checkpoint=checkpoint)
-    return model, ff.load_inputs(ff.protein("AG")), {"ccd_db": database}, load, active
+    model = fj.load_model("boltz2", config, checkpoint=checkpoint)
+    return model, fj.load_inputs(fj.protein("AG")), {"ccd_db": database}, load, active
 
 
 def test_staged_matches_whole_and_reuses_trunk_with_independent_sampling(staged):
@@ -141,7 +141,7 @@ def test_staged_matches_whole_and_reuses_trunk_with_independent_sampling(staged)
     assert active == [0]
     assert load.call_count == 1
     assert torch.equal(torch.random.get_rng_state(), original_rng)
-    with pytest.raises(ff.TrunkStateError, match="closed"):
+    with pytest.raises(fj.TrunkStateError, match="closed"):
         model.sample_diffusion(state)
     assert torch.isfinite(first.coords).all()
 
@@ -168,8 +168,8 @@ def test_multiple_trunks_restore_schedule_and_close_with_model(staged):
 def test_trunk_is_bound_to_exact_predictor(staged):
     model, inputs, options, _, _ = staged
     state = model.run_trunk(inputs, **options)
-    other = ff.load_model("boltz2", checkpoint=model._options.checkpoint)
-    with pytest.raises(ff.TrunkStateError, match="exact"):
+    other = fj.load_model("boltz2", checkpoint=model._options.checkpoint)
+    with pytest.raises(fj.TrunkStateError, match="exact"):
         other.sample_diffusion(state)
     state.close()
     other.close()
@@ -190,9 +190,9 @@ def test_concurrent_call_rejected_during_preparation(staged, monkeypatch):
         first = pool.submit(model, inputs, **options)
         try:
             assert entered.wait(10)
-            with pytest.raises(ff.ConcurrentCallError):
+            with pytest.raises(fj.ConcurrentCallError):
                 model(inputs, **options)
-            with pytest.raises(ff.ConcurrentCallError):
+            with pytest.raises(fj.ConcurrentCallError):
                 model.close()
         finally:
             release.set()
@@ -204,8 +204,8 @@ def test_concurrent_call_rejected_during_preparation(staged, monkeypatch):
     [{"sequences": []}, {"sequences": [{"protein": {"id": "A", "sequence": ""}}]}],
 )
 def test_bad_input_fails_before_loading_a_model(source):
-    with pytest.raises(ff.InputError):
-        ff.load_inputs(source)
+    with pytest.raises(fj.InputError):
+        fj.load_inputs(source)
 
 
 @pytest.mark.parametrize("value", [True, 0, -1, 1.5])
@@ -222,15 +222,15 @@ def test_sampling_options_are_strict_positive_integers(staged, value):
 
 def test_public_runtime_annotations_resolve():
     for function in (
-        ff.load_model,
-        ff.load_inputs,
-        ff.predict,
-        ff.Predictor.run_trunk,
-        ff.Predictor.sample_diffusion,
-        ff.PredictionResult.save,
+        fj.load_model,
+        fj.load_inputs,
+        fj.predict,
+        fj.Predictor.run_trunk,
+        fj.Predictor.sample_diffusion,
+        fj.PredictionResult.save,
     ):
         assert get_type_hints(function)
-    assert get_type_hints(ff.Prediction)
+    assert get_type_hints(fj.Prediction)
 
 
 def test_library_output_is_owned_by_the_caller(staged, tmp_path, monkeypatch, set_runs):
@@ -248,7 +248,7 @@ def test_library_output_is_owned_by_the_caller(staged, tmp_path, monkeypatch, se
 
 def test_distinct_predictors_serialize_global_execution_policy(staged):
     model, inputs, options, _, _ = staged
-    other = ff.load_model("boltz2", checkpoint=model._options.checkpoint)
+    other = fj.load_model("boltz2", checkpoint=model._options.checkpoint)
     entered, attempted, second_entered, release = Event(), Event(), Event(), Event()
     original_first, original_second = model._network.forward, other._network.forward
 
@@ -264,7 +264,7 @@ def test_distinct_predictors_serialize_global_execution_policy(staged):
     model._network.forward = first_forward
     other._network.forward = second_forward
 
-    def second_call() -> ff.PredictionResult:
+    def second_call() -> fj.PredictionResult:
         attempted.set()
         return other(inputs, **options)
 
