@@ -9,16 +9,16 @@ import sys
 import numpy as np
 import pytest
 
-from foldjet.design import terms as design_terms
-from foldjet.design.apnovo import TermsNotAccepted, features
-from foldjet.design.apnovo.checkpoint import read_checkpoint, write_checkpoint
-from foldjet.design.apnovo.constants import RESIDUE_ATOM37_MASK
-from foldjet.design.apnovo.postprocess import parse
-from foldjet.design.apnovo.sampler import (
+from foldjet.design.models.apnovo import TermsNotAccepted, features, ligand
+from foldjet.design.models.apnovo.checkpoint import read_checkpoint, write_checkpoint
+from foldjet.design.models.apnovo.constants import RESIDUE_ATOM37_MASK
+from foldjet.design.models.apnovo.postprocess import parse
+from foldjet.design.models.apnovo.sampler import (
     SamplingConfig,
     lognormal_timesteps,
     sequence_alpha,
 )
+from foldjet.design.shared import terms as design_terms
 
 
 def test_refuses_without_flag_and_prints_terms() -> None:
@@ -128,8 +128,26 @@ def _cif(tmp_path):
     return path
 
 
+class _ThreeAtomLig(ligand.ComponentSource):
+    """`LIG` as this fixture writes it: the three atoms of its one HETATM residue.
+
+    The code `LIG` is a real CCD entry of eighteen heavy atoms, and a component is
+    resolved against the wwPDB file or the CCD database before an input file's own
+    table (`ComponentSource.record`), so without this the featuriser builds the
+    entry's eighteen tokens and masks fifteen of them -- correctly, and about the
+    CCD rather than about the featuriser.
+    """
+
+    def record(self, code: str) -> dict[str, list[str]]:
+        assert code == "LIG"
+        return {
+            "_chem_comp_atom.atom_id": ["C1", "C2", "O1"],
+            "_chem_comp_atom.type_symbol": ["C", "C", "O"],
+        }
+
+
 def test_featuriser_on_a_small_structure(tmp_path) -> None:
-    struct = features.read_structure(_cif(tmp_path))
+    struct = features.read_structure(_cif(tmp_path), _ThreeAtomLig())
     assert struct.auth_to_internal[("A", 12)] == ("A", 2)
     job = features.Job("t", tmp_path / "t.cif", "3,A12-13,2/B1", "", 1, None, 0, 10)
     p = features.prepare(
@@ -151,7 +169,7 @@ def test_featuriser_on_a_small_structure(tmp_path) -> None:
 
 
 def test_internal_numbering_matches_author_numbering(tmp_path) -> None:
-    struct = features.read_structure(_cif(tmp_path))
+    struct = features.read_structure(_cif(tmp_path), _ThreeAtomLig())
     kw = {"sampled": "3,A2-3,2/B1", "rotation": np.eye(3)}
     a = features.prepare(
         features.Job("t", tmp_path / "t.cif", "3,A12-13,2/B1", "", 1, None, 0, 10),
@@ -220,7 +238,7 @@ def test_timesteps_and_alpha() -> None:
 
 def test_write_complex_goes_through_foldjets_own_writer(tmp_path) -> None:
     """Protein rows as ATOM, the fixed ligand as HETATM, read back by the repository's own reader."""
-    from foldjet.design.apnovo.postprocess import write_complex
+    from foldjet.design.models.apnovo.postprocess import write_complex
     from foldjet.structure import read_structure_file
 
     length = 3
