@@ -27,16 +27,56 @@ PyPI dependencies come with their own licences; `pip show <package>` prints each
 
 ## Model weights
 
-FoldJet downloads no weights unless you run `foldjet weights download`, and each model's weights stay under the terms of their
-release. The release of every model (link and pinned revision) is in [WEIGHTS.md](WEIGHTS.md#where-each-model-is-installed);
-read its terms before using it. In particular:
+The package contains no weights. Each model's weights stay under the terms of their release, and FoldJet handles them in one of
+three ways ([WEIGHTS.md](WEIGHTS.md)):
 
-- **AF3**: a public download from Google DeepMind, under its
+**Hosted by FoldJet** (downloaded automatically on first use). FoldJet publishes converted copies of these releases at
+[PSK1123/foldjet-weights](https://huggingface.co/PSK1123/foldjet-weights) because their licences allow redistribution. Each is a
+conversion to another file format of the original release, not an official release; each folder carries the upstream licence text and
+a notice naming the original authors, the source, its revision and SHA-256. Chai-1's ESM2 language model and ESM-C 6B are not hosted
+and are downloaded from their publishers.
+
+| model | licence of the weights | basis |
+|---|---|---|
+| `boltz2` | MIT | Boltz README and model card |
+| `chai1` | Apache-2.0 | chai-lab README: "both code and model weights" |
+| `intellifold2` | Apache-2.0 | IntelliFold README: "including code and model parameters"; NOTICE kept |
+| `protenix1` | Apache-2.0 | Protenix README: "code and model parameters" (this does **not** cover Protenix-v2) |
+| `rosettafold3` | BSD-3-Clause | Foundry `LICENSE.md`: "covers both the source code and model weights" |
+| `esmfold2`, `esmfold2-fast` | MIT | model cards (`license: mit`) and the Biohub/esm README; Biohub also asks you to follow its [Acceptable Use Policy](https://biohub.org/acceptable-use-policy/) |
+
+**OpenDDE-v2** (`opendde-v2`; downloaded from the publisher on first use, not hosted by FoldJet): the OpenDDE code and the v1 weights (`opendde`) are Apache-2.0, but the v2 weights
+  (`opendde_v2.pt`, Hugging Face `aurekaresearch/OpenDDE` revision `e37b53cd`) are under the
+  [OpenDDE-v2 Community License](https://github.com/aurekaresearch/OpenDDE/blob/main/LICENSE-OpenDDE-v2.md) of Aureka
+  Biotechnologies (copy as of upstream `bc9ebfa`:
+  [`provenance/opendde-v2/LICENSE-OpenDDE-v2.md`](../../src/foldjet/models/checkpoints/provenance/opendde-v2/LICENSE-OpenDDE-v2.md);
+  Aureka may revise it, the version in its repository applies). In short, and the licence text governs:
+  research, internal use, fine-tuning and drug discovery / development (including commercial) need no fee or registration;
+  running the model as an **External Model Service** for any party outside your organisation (an API, website, hosted endpoint
+  or agent, or commissioned / CRO model work, paid or free) needs a written agreement with Aureka or, except for a hosting
+  provider, prior notice to Aureka under the licence's interim authorisation (Section 7); a hosting provider needs a signed
+  agreement before offering it; the acceptable-use and biosecurity terms of Section 7 apply to every use; a voluntary
+  publication of how a drug candidate was found must acknowledge OpenDDE-v2 where it contributed materially (Section 5).
+  Redistributing the weights requires the licence and copyright notice to go with them; FoldJet does not redistribute
+  them (yet): the first `foldjet fold opendde-v2` fetches them from Aureka's repository to your machine. A hosted copy would carry the licence text and a notice of the changes.
+
+**Registered by you** (`foldjet weights register <model> <file>`). FoldJet does not download these, never accepts terms for you and
+prints the official page and the terms to read before you fetch the file:
+
+- **AF3**: Google DeepMind's
   [weights terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) and
   [prohibited use policy](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_PROHIBITED_USE_POLICY.md): non-commercial use
   by non-commercial organisations only, no sharing of the parameters. Predictions made with them follow the
   [output terms of use](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) (for example, not for training
-  similar structure predictors). `foldjet weights download af3` prints this notice; FoldJet accepts no terms on your behalf.
+  similar structure predictors).
+- **Protenix2**: the Protenix README states that the v2 weights are proprietary and confidential and may not be passed on without the
+  rights holder's written consent; there is no public download. Register a copy only if you are permitted to use it.
+- **OpenDDE** (v1): the model page's licence for the `opendde.pt` checkpoint; the v2 checkpoint is the separate model `opendde-v2` below.
+- **OpenFold3, OpenFold3-preview2**: the terms on the official page and its parameter documentation.
+- **Mol-1** (register yourself): `mol-1-base.pt`, from the URL in [Mol-1's README](https://github.com/molence/Mol-1). Mol-1's
+  repository is Apache-2.0; neither it, its documentation nor its technical report states separate terms for the weights, so check
+  with Molence Bio before relying on them for anything the repository licence does not plainly cover. Only the base model is released
+  (Mol-1-constraint runs only on Molence's web platform).
 - **ESM3-open (`esm3-sm-open-v1`)**: you download it yourself from [Hugging Face](https://huggingface.co/biohub/esm3-sm-open-v1);
   FoldJet does not ship or redistribute it. Two licence histories were found. The repository was gated under the *Cambrian
   Non-Commercial License Agreement* (non-commercial use by users at non-commercial organisations only; outputs not offered as a
@@ -44,13 +84,9 @@ read its terms before using it. In particular:
   is ungated and the upstream code repository is MIT. **You must check which applies to the copy you hold**; if it carries the
   non-commercial terms, use it for non-commercial purposes at a non-commercial organisation only. The licensor's
   [acceptable use policy](https://biohub.org/acceptable-use-policy/) applies either way. `foldjet design generate esm3` prints this notice
-  on every run and runs only with `--accept-terms`; FoldJet accepts no terms on your behalf.
-- **Protenix2**: not a public download; you import weights you are entitled to use.
-- **ESMFold2 / ESMFold2-Fast / ESM-C 6B, Chai-1, Boltz-2, OpenDDE, OpenFold3, RF3, IntelliFold2, Protenix1**: the terms on the
-  release pages linked from WEIGHTS.md (Hugging Face model cards, GitHub repositories). Some are gated and need you to accept
-  conditions on Hugging Face first.
+  on every run and runs only with `--accept-terms` typed on that command line; FoldJet accepts no terms on your behalf.
 
 ## Data
 
-The CCD database built by `foldjet ccd download` comes from the wwPDB Chemical Component Dictionary (as redistributed with OpenDDE);
+The CCD database `foldjet ccd download` installs is built from the wwPDB Chemical Component Dictionary (`components.cif`);
 the wwPDB data are free of all copyright restrictions ([wwPDB usage policy](https://www.wwpdb.org/about/usage-policies)).

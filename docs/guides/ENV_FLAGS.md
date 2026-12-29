@@ -22,6 +22,10 @@ The variables below used to override a config field. They are no longer read: on
 | `FOLDJET_CHECKPOINT_DIR` | `paths.checkpoint_dir` |
 | `FOLDJET_CCD_DB` | `paths.ccd_db` |
 | `FOLDJET_RUNS` | `paths.runs` |
+| `FOLDJET_MSA_SERVER` | `runtime.msa_server` |
+| `FOLDJET_MSA_TIMEOUT` | `runtime.msa_timeout` |
+| `FOLDJET_KEEP_ORIGINALS` | `runtime.keep_originals` |
+| `FOLDJET_DEBUG` | `runtime.debug` |
 | `FOLDJET_RELEASE_ROOT` | `paths.release_root` |
 | `FOLDJET_BENCHMARKS` | `paths.benchmarks` |
 | `FOLDJET_CCD_CIF` | `paths.ccd_cif` |

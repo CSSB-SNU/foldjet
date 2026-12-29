@@ -1,9 +1,7 @@
-# Optional chemistry/GPU backends load at the selected execution boundary.
-# ruff: noqa: PLC0415
 """MiniWorld-compatible, per-component BioMol LMDB access.
 
 The default LMDB database contains only CCD IDs and BioMol.to_bytes records.
-Model-specific full CIF and reference-conformer views live in record metadata;
+The full CIF categories live in record metadata;
 the atom/residue/chain schema remains readable by MiniWorld CCDMol.from_bytes.
 """
 
@@ -15,17 +13,16 @@ import weakref
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import lmdb
 import numpy as np
 
 from foldjet.data.ccd.mol import CCDMol
 
-if TYPE_CHECKING:
-    from foldjet.data.ccd.fragmented_mol import FragmentedCCDMol
-
-SCHEMA = "miniworld.ccd.biomol.v1"
+#: Schema of new databases. v1 also carried RDKit molecules and the ring /
+#: conjugation features derived from them, which nothing in FoldJet reads.
+SCHEMA = "miniworld.ccd.biomol.v2"
+READABLE_SCHEMAS = frozenset({"miniworld.ccd.biomol.v1", SCHEMA})
 
 _LOCK = threading.RLock()
 _ENVS: weakref.WeakValueDictionary[tuple[int, Path], _Reader] = (
@@ -97,7 +94,6 @@ class CCDLookup(Mapping):
         self._pid = None
         self._ccdmol_cache = {}
         self._residue_cache = {}
-        self._fragments_cache = {}
 
     @property
     def _env(self) -> lmdb.Environment:
@@ -156,21 +152,6 @@ class CCDLookup(Mapping):
         return self._ccdmol_cache[key]
 
     _load_ccdmol = ccdmol
-
-    def fragments(self, key: str) -> dict[int, FragmentedCCDMol]:
-        """MiniWorld v2 merge levels, with explicit unavailable-chemistry errors."""
-        from foldjet.data.ccd.fragment import fragment_ccdmol_all_merges
-
-        if key not in self._fragments_cache:
-            mol = self.ccdmol(key)
-            if (
-                len(mol.atoms) == 0
-                or mol.metadata.get("fragmentation_available") is False
-            ):
-                msg = f"CCD {key} lacks valid heavy-atom fragmentation chemistry"
-                raise ValueError(msg)
-            self._fragments_cache[key] = fragment_ccdmol_all_merges(mol)
-        return self._fragments_cache[key]
 
     def __getitem__(self, key: str) -> CCDResidue:
         if key not in self._residue_cache:

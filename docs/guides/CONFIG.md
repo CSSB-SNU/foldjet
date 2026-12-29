@@ -1,7 +1,7 @@
 # Configuration
 
 Every option that changes what a fold computes or how it runs is a key of the nested Pydantic `Config`
-(`src/foldjet/models/config/runtime.py`), given with `foldjet fold <model> --spec input.yaml --config runtime.yaml`.
+(`src/foldjet/models/config/runtime.py`), given with `foldjet fold <model> input.yaml --config runtime.yaml`.
 A key left out has its default, and the defaults are the behaviour without any override. The config written next to a
 run (`model.config.json`) records every key.
 
@@ -13,14 +13,14 @@ trunk: {recycles: null, msa_depth: null}
 diffusion: {steps: null}
 execution:
   compile: false
-  cuda_graph: false
+  cuda_graph: false         # `foldjet fold` / `fold-batch` turn it on unless the key or flag is given, compile is on, or scope is not denoiser
   scope: denoiser           # denoiser | trunk | model
   confidence_sample_chunk: null   # samples per confidence-head call; null = the head's rule, 1 = sequential
   graph_pool_snapshot: false    # read each captured graph's memory pool (off: crashed a long run, see below)
 engine:
   skip: []                  # [engine_modules]: every engine module on its pytorch backend, see below
   ops: {}                   # {op: backend}: single ops on another backend than `backend`, e.g. {trimul: anthropic}
-  unsupported: fallback     # fallback | error: an op the backend has no kernel for
+  unsupported: fallback     # fallback | pytorch | error: an op the backend has no kernel for
   skip_dead_modules: true   # skip residual modules whose weights are ~1e-37 at inference, see below
 debug:
   dense_spec_override: null # DenseSpec fields to replace, e.g. {confidence_reembed_pair: true}
@@ -64,8 +64,8 @@ fp32 (a bf16 value is exact in fp32) and runs the diffusion head (denoiser, cond
 
 `backend` is the kernel source of every op of the model: an engine backend (`pytorch`, `cuda`, `triton`, `anthropic`, `cueq`) or one of the two
 policy aliases (`miniworld` = the engine's own kernels, per class `cuda` on an H100 else `triton` else `pytorch`; `cuequivariance` = `cueq`).
-`engine.ops` pins single ops to another one; `engine.unsupported` says what an op does for a call its backend refuses (`fallback`: the engine's
-`pytorch` backend of that module after one log line; `error`: raise). The ops, names and how to compare backends: [BACKENDS.md](BACKENDS.md).
+`engine.ops` pins single ops to another one; `engine.unsupported` says what an op does for a call its backend refuses (`fallback`: the next backend
+of the engine ladder, cuda -> triton -> pytorch, after one log line; `pytorch`: the engine `pytorch` backend directly; `error`: raise). The ops, names and how to compare backends: [BACKENDS.md](BACKENDS.md).
 
 ## `engine.skip`
 

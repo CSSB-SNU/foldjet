@@ -208,6 +208,52 @@ class RefinementSpec(BaseModel):
         return self
 
 
+class ConstraintSelector(BaseModel):
+    """Tokens of one chain for a ``distance_constraint``.
+
+    The chain's index (0-based, in the order of ``chain_letters``) and, optionally,
+    residue numbers (1-based in the chain); no ``positions`` selects the whole chain.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    chain: int = Field(ge=0)
+    positions: list[int] | None = Field(default=None, min_length=1)
+
+
+class PairConstraintSpec(BaseModel):
+    """Each ``left`` token within [min_distance, max_distance] A of each ``right``."""
+
+    model_config = ConfigDict(extra="forbid")
+    left: list[ConstraintSelector] = Field(min_length=1)
+    right: list[ConstraintSelector] = Field(min_length=1)
+    min_distance: float = 0.0
+    max_distance: float
+
+
+class SiteConstraintSpec(BaseModel):
+    """Each ``site`` token within ``max_distance`` A of its nearest ``source``."""
+
+    model_config = ConfigDict(extra="forbid")
+    source: list[ConstraintSelector] = Field(min_length=1)
+    site: list[ConstraintSelector] = Field(min_length=1)
+    max_distance: float
+
+
+class DistanceConstraintSpec(BaseModel):
+    """Distance conditioning, for the model with a trained constraint embedder."""
+
+    model_config = ConfigDict(extra="forbid")
+    pair: list[PairConstraintSpec] = Field(default_factory=list)
+    site: list[SiteConstraintSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> DistanceConstraintSpec:
+        if not (self.pair or self.site):
+            msg = "distance_constraint needs at least one pair or site entry"
+            raise ValueError(msg)
+        return self
+
+
 class InferenceSpec(BaseModel):
     """YAML schema for inference inputs.
 
@@ -313,9 +359,10 @@ class InferenceSpec(BaseModel):
           the N samples into ``ceil(N / diffusion_batch_size)`` chunks and
           concatenates the results. Clamped to ``n_diffusion_samples`` if
           larger. Default 1.
-      save_trajectory: when True (default), write per-step trajectory CIFs
+      save_trajectory: when True, write per-step trajectory CIFs (default False;
+          the released adapters refuse True)
           (``x0hat`` / ``xt`` / ``x_with_noise``) for every produced
-          structure. Set to False to skip trajectory I/O when only the
+          structure. Leave it False when only the
           final predicted structure is needed.
       residue_indices: ``{chain_index_str: [r_1, r_2, ...]}`` per-chain
           override for the **original** residue positions (1-based) of
@@ -376,6 +423,9 @@ class InferenceSpec(BaseModel):
     flexible_docking: FlexibleDockingSpec | None = None
     refinement: RefinementSpec | None = None
     contacts: ContactsSpec = Field(default_factory=ContactsSpec)
+    #: OpenDDE-v2 only: pair / site distance bounds for its trained constraint embedder
+    #: (see ``foldjet.data.features.distance_constraint``); refused for any other model.
+    distance_constraint: DistanceConstraintSpec | None = None
     template_as_contact: bool = False
     paired_msa_only: bool = False
     no_pairing_msa: bool = False
@@ -417,6 +467,30 @@ class InferenceSpec(BaseModel):
                     seen.add(ci)
         return self
 
+    @model_validator(mode="after")
+    def _check_distance_constraint_chains(self) -> InferenceSpec:
+        constraint = self.distance_constraint
+        if constraint is None:
+            return self
+        known = {int(k) for k in self.chain_letters}
+        selectors = [
+            selector
+            for entry in constraint.pair
+            for selector in (*entry.left, *entry.right)
+        ] + [
+            selector
+            for entry in constraint.site
+            for selector in (*entry.source, *entry.site)
+        ]
+        for selector in selectors:
+            if selector.chain not in known:
+                msg = (
+                    f"distance_constraint selects chain index {selector.chain}, "
+                    f"but chain_letters has {sorted(known)}."
+                )
+                raise ValueError(msg)
+        return self
+
     @property
     def msa_pairing_mode(self) -> str:
         """Compute msa pairing mode.
@@ -452,7 +526,7 @@ class InferenceSpec(BaseModel):
     n_trunk_samples: int = Field(default=1, ge=1)
     n_diffusion_samples: int = Field(default=1, ge=1)
     diffusion_batch_size: int = Field(default=1, ge=1)
-    save_trajectory: bool = True
+    save_trajectory: bool = False
 
     @field_validator("chain_letters", mode="before")
     @classmethod

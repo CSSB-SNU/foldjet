@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import warnings
 from importlib import import_module
 from typing import Any
 
@@ -13,9 +14,11 @@ import rich_click as click
 
 from foldjet.batch.cli import fold_batch_command
 from foldjet.design.cli_v2 import design_v2
+from foldjet.errors import InputError, InputWarning
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
 from foldjet.models.io.options import FoldArguments, fold_command
+from foldjet.msa_server import MSAServerError
 from foldjet.scaling import scaling_command
 
 
@@ -24,11 +27,17 @@ from foldjet.scaling import scaling_command
 )
 @click.version_option(package_name="foldjet")
 def app() -> None:
-    """FoldJet — one prediction API, many structure models.
+    """FoldJet: structure prediction with Boltz-2, OpenFold3, Protenix, Chai-1, ...
 
-    Predict: foldjet fold MODEL --spec input.yaml --config config.yaml
-    Python:  import foldjet as ff; model = ff.load_model(MODEL)
-    """
+    \b
+    Start here:
+      foldjet gpu                       check this machine
+      foldjet models                    list the models
+      foldjet fold boltz2 in.fasta      predict (downloads weights once)
+      foldjet weights list              weights: installed or not, size
+      foldjet fold boltz2 SEQ --msa-server
+                                        add an MSA from ColabFold
+    """  # noqa: D301 - "\b" is click's keep-line-breaks marker
 
 
 app.add_command(fold_command)
@@ -53,8 +62,10 @@ def dispatch(result: Any, **_: Any) -> int:
             message = (
                 f"GPU out of memory: {str(error).splitlines()[0]}\n"
                 "Try fewer samples (--samples), a shallower MSA (--msa-depth), "
-                "execution.confidence_sample_chunk: 1, or a larger GPU; sizes that "
-                "fit each model: docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory"
+                "--no-cuda-graph, execution.confidence_sample_chunk: 1, or a larger "
+                "GPU; sizes that fit each model: "
+                "https://github.com/CSSB-SNU/foldjet/blob/main/"
+                "docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory"
             )
             raise click.ClickException(message) from error
         except (OSError, ValueError, yaml.YAMLError) as error:
@@ -93,16 +104,31 @@ def models(*, as_json: bool, plain: bool) -> int:
 
         table = Table(title="FoldJet models", header_style="bold cyan")
         table.add_column("Model", style="bold")
-        table.add_column("Status")
+        # "implemented" in every row says nothing: show the column only if one differs
+        show_status = not all(row["implemented"] for row in rows)
+        if show_status:
+            table.add_column("Status")
         table.add_column("Description")
         for row in rows:
-            table.add_row(
-                row["model"],
-                "implemented" if row["implemented"] else "not ported",
-                row["description"],
-            )
+            cells = [row["model"]]
+            if show_status:
+                cells.append("implemented" if row["implemented"] else "not ported")
+            table.add_row(*cells, row["description"])
         Console().print(table)
     return 0
+
+
+@app.command("gpu")
+def gpu() -> int:
+    """Show the GPUs, driver and torch CUDA build, and whether FoldJet runs here."""
+    from foldjet.gpu import describe, detect, warn_if_untested
+
+    report = detect()
+    for line in describe(report):
+        click.echo(line)
+    for card in report.gpus:
+        warn_if_untested(report, card)
+    return 1 if report.problem else 0
 
 
 def _utility(name: str, module: str, help_text: str) -> None:
@@ -130,8 +156,30 @@ _utility(
 )
 
 
+def _show_warning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    file: Any = None,
+    line: str | None = None,
+) -> None:
+    """Print an `InputWarning` as one `Warning:` line; other warnings as Python does."""
+    if issubclass(category, InputWarning):
+        click.secho(f"Warning: {message}", fg="yellow", err=True)
+    else:
+        _DEFAULT_SHOWWARNING(message, category, filename, lineno, file, line)
+
+
+_DEFAULT_SHOWWARNING = warnings.showwarning
+
+
 def main(argv: list[str] | None = None) -> int:
     """Console and module entry point with concise user errors."""
+    # Kernel launch diagnostics of the engine's C++ code are for developers;
+    # set TORCH_CPP_LOG_LEVEL=WARNING to see them.
+    os.environ.setdefault("TORCH_CPP_LOG_LEVEL", "ERROR")
+    warnings.showwarning = _show_warning
     try:
         result = app.main(args=argv, prog_name="foldjet", standalone_mode=False)
         return result if isinstance(result, int) else 0
@@ -141,6 +189,15 @@ def main(argv: list[str] | None = None) -> int:
     except click.Abort:
         click.echo("Aborted.", err=True)
         return 130
+    except (InputError, FileNotFoundError, MSAServerError) as error:
+        # A user mistake, not a bug: one line instead of a traceback
+        # (config runtime.debug keeps the traceback).
+        from foldjet.config import get_config
+
+        if get_config().runtime.debug:
+            raise
+        click.ClickException(str(error)).show()
+        return 1
 
 
 #: The commands whose process may be ended without finalising the interpreter. A

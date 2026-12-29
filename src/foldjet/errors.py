@@ -19,3 +19,10 @@ class ConcurrentCallError(FoldJetError, RuntimeError):
 
 class TrunkStateError(FoldJetError, ValueError):
     """A trunk state is closed or belongs to another predictor."""
+
+
+class InputWarning(UserWarning):
+    """An input is accepted but probably not what was meant.
+
+    The CLI prints it as `Warning: ...`.
+    """

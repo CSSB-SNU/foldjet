@@ -2,7 +2,7 @@
 # FASTA chain letter to an A3M file whose first record is the query sequence
 # (6,789 rows). FoldJet does not search for MSAs; any tool that writes A3M works.
 # Same input as tests/release_references/inputs/5i28-msa.
-#   foldjet fold protenix1 --spec docs/examples/inference/5i28-msa/5i28-msa.yaml --out protenix1-5i28
+#   foldjet fold protenix1 docs/examples/inference/5i28-msa/5i28-msa.yaml --out protenix1-5i28
 name: 5i28-msa
 chain_letters:
   0: A

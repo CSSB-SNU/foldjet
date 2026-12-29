@@ -67,6 +67,8 @@ def fallback_backend(module: nn.Module, backend: str, *args: Any, **kwargs: Any)
     ``triton`` when the class has it and its own range takes the call (``_supports_triton``; without one it claims every call), else the
     reference ``pytorch``. E.g. MSAPairWeightedAveraging past 2048 tokens: the H100 kernels hold a row of N logits (N <= 2048 in
     inference), the Triton kernels have no such limit."""
+    if getattr(module, "foldjet_unsupported", "fallback") == "pytorch":
+        return "pytorch"
     if backend == "cuda" and "triton" in getattr(module, "backends", ()):
         check = getattr(module, "_supports_triton", None)
         if check is None or check(*args, **kwargs) is None:

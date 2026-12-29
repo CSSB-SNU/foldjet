@@ -32,6 +32,8 @@ PATTERNS = {
     "intellifold2": "**/predictions/*/*_sample-*.cif",
     "chai1": "**/pred.model_idx_*.cif",
     "opendde": "**/predictions/*_sample_*.cif",
+    "opendde-v2": "**/predictions/*_sample_*.cif",
+    "mol1": "**/predictions/*_sample_*.cif",
     "esmfold2": "sample_*.cif",
 }
 
@@ -87,9 +89,11 @@ def main() -> None:
     for i, cif in enumerate(cifs):
         with gzip.open(dest / f"sample{i}.cif.gz", "wb", compresslevel=9) as fh:
             fh.write(cif.read_bytes())
-        plddt = {"intellifold2": json_plddt, "opendde": summary_plddt}.get(
-            family, lambda _: None
-        )(cif)
+        plddt = {
+            "intellifold2": json_plddt,
+            "opendde": summary_plddt,
+            "opendde-v2": summary_plddt,
+        }.get(family, lambda _: None)(cif)
         if plddt is None:
             plddt = bfactor_plddt(cif)
         samples.append(

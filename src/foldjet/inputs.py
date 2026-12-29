@@ -154,6 +154,52 @@ def _validate_chain(chain: Any, used: set[str]) -> None:
     if not valid:
         message = f"Invalid {kind} sequence; ligands require either ccdCodes or smiles"
         raise InputError(message)
+    if kind == "ligand":
+        check_smiles(ids[0], body.get("smiles"))
+    else:
+        check_residues(ids[0], kind, body["sequence"])
+
+
+#: Residue letters FoldJet folds: the 20 amino acids and X (unknown); N for DNA / RNA.
+RESIDUES = {
+    "protein": "ACDEFGHIKLMNPQRSTVWYX",
+    "dna": "ACGTN",
+    "rna": "ACGUN",
+}
+
+
+def check_residues(chain: str, kind: str, sequence: str) -> None:
+    """Refuse a polymer letter that is no residue of its type (chain, place)."""
+    allowed = RESIDUES[kind]
+    bad = [(i, c) for i, c in enumerate(sequence.upper(), 1) if c not in allowed]
+    if not bad:
+        return
+    position, letter = bad[0]
+    more = f" (and {len(bad) - 1} more)" if len(bad) > 1 else ""
+    message = (
+        f"Chain {chain}: invalid {kind} residue {letter!r} at position "
+        f"{position}{more}. Allowed: {', '.join(allowed)}"
+        + (" (X = unknown)" if kind == "protein" else " (N = unknown)")
+        + ". Write a modified residue inline as its CCD code, e.g. (SEP)."
+    )
+    raise InputError(message)
+
+
+def check_smiles(chain: str, smiles: str | None) -> None:
+    """Refuse a SMILES string RDKit cannot read: one line, without RDKit's log."""
+    if not smiles:
+        return
+    from rdkit import Chem, rdBase
+
+    with rdBase.BlockLogs():
+        molecule = Chem.MolFromSmiles(smiles)
+    if molecule is None:
+        message = (
+            f"Chain {chain}: invalid SMILES {smiles!r}. Give one complete SMILES "
+            "string, e.g. NC(=N)c1ccccc1 (check brackets and ring closures), "
+            "or a CCD code with '>ID|ccd'."
+        )
+        raise InputError(message)
 
 
 def read_inputs(
@@ -172,6 +218,18 @@ def read_inputs(
     origin = Path(source).expanduser().resolve()
     if origin.suffix.lower() == ".json":
         return None, json.loads(origin.read_text()), origin
+    from foldjet.query import FASTA_SUFFIXES, YAML_SUFFIXES, from_fasta, target_name
+
+    if origin.suffix.lower() in FASTA_SUFFIXES or (
+        origin.suffix.lower() not in YAML_SUFFIXES
+        and origin.is_file()
+        and origin.read_text().lstrip().startswith(">")
+    ):
+        text = origin.read_text()
+        payload = from_fasta(
+            text, name=target_name(origin.stem), base_dir=origin.parent
+        )
+        return None, payload, origin
     return load(origin), None, origin
 
 
@@ -208,3 +266,40 @@ def load_inputs(
     except (ValueError, KeyError, TypeError) as error:
         raise InputError(str(error)) from error
     return Inputs(None, json.loads(parsed.filled().to_json()), origin)
+
+
+def _ids(body: dict[str, Any]) -> str:
+    ids = body.get("id")
+    return ", ".join(ids) if isinstance(ids, list) else str(ids)
+
+
+def check_ccd_codes(known: Any, payload: dict[str, Any]) -> None:
+    """Raise `InputError` naming the chain of a CCD code not in ``known``.
+
+    The code may be a ligand, a PTM or a base.
+
+    ``known`` supports ``code in known`` (the CCD lookup). Codes of SMILES ligands
+    and plain residues are not looked up.
+    """
+    for chain in payload.get("sequences", []):
+        if not isinstance(chain, dict) or len(chain) != 1:
+            continue
+        kind, body = next(iter(chain.items()))
+        if not isinstance(body, dict):
+            continue
+        codes = list(body.get("ccdCodes") or [])
+        what = "ligand"
+        codes.extend(
+            mod.get("ptmType") or mod.get("modificationType")
+            for mod in body.get("modifications") or []
+        )
+        if kind != "ligand":
+            what = f"{kind} modification"
+        for code in codes:
+            if isinstance(code, str) and code not in known:
+                message = (
+                    f"Chain {_ids(body)}: unknown CCD code {code!r} in the {what}. "
+                    "Check the spelling (CCD codes are 1-5 letters/digits, e.g. ATP, "
+                    "NAG, SEP) or describe a ligand with '>ID|smiles'."
+                )
+                raise InputError(message)

@@ -1,0 +1,441 @@
+{
+  "repository": "https://github.com/molence/Mol-1",
+  "revision": "442a4df50f0b299c52dc89d0fd30491cae39f0a8",
+  "derived_from": {
+    "repository": "https://github.com/bytedance/Protenix",
+    "revision": "bd54a05d047b8925a241056f36d619700604068a"
+  },
+  "weights": {
+    "name": "mol-1-base.pt",
+    "url": "https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt",
+    "sha256": "d5b83a86884aa6870565b1a249e8f13c232dfc6dfa311089ab0c7868212b6bd6",
+    "size": 2393615173,
+    "terms": "none stated separately from the repository licence (Apache-2.0); not redistributed by FoldJet"
+  },
+  "files": {
+    "config/base.py": {
+      "source": "mol/config/base.py",
+      "sha256": "37e4cc962be1f729ad348e6a8324938b75aaf1f512b21967b0c66d3bdc5e1bb6"
+    },
+    "config/data.py": {
+      "source": "mol/config/data.py",
+      "sha256": "d88266ffd0a1c43a6e6da2e50e891064206907836597b535e485a4d83b1a4eee"
+    },
+    "config/inference.py": {
+      "source": "mol/config/inference.py",
+      "sha256": "e9858102883719cac3d91027904ffee2bd7e4fcf9bbd6e835549490bd86add70"
+    },
+    "config/__init__.py": {
+      "source": "mol/config/__init__.py",
+      "sha256": "ccdfb38aafca808193bfb2d0262749c6e31f3f686967d98df94c2fda19d28df7"
+    },
+    "config/model_type.py": {
+      "source": "mol/config/model_type.py",
+      "sha256": "9672d40a1dc1f765b08e48d7e5774795bc3beab5bc691dd320fa2fd083d4ceeb"
+    },
+    "config/parser.py": {
+      "source": "mol/config/parser.py",
+      "sha256": "2d219be8c562ecda3a48877f2e6ded41b5632d2acf9020cd861702f31f85d63e"
+    },
+    "config/types.py": {
+      "source": "mol/config/types.py",
+      "sha256": "279c6eff86e90ca22bbd91e904a1c748773a745b92ab0735d0ec7325f1baeba4"
+    },
+    "data/constants.py": {
+      "source": "mol/data/constants.py",
+      "sha256": "10a526bd64e1206052c307239ff92109c245aec3d2c10e6ef0d4deae295092a4"
+    },
+    "data/core/ccd.py": {
+      "source": "mol/data/core/ccd.py",
+      "sha256": "12c76127f4e5477b9289ecc5862870f2e29f8af7ca66e4c4a1bcece2b577b599"
+    },
+    "data/core/featurizer.py": {
+      "source": "mol/data/core/featurizer.py",
+      "sha256": "fa2cbe6eec60b4b6fc2b19c005995c7141270466d90c6606fb3110f9b11e5810"
+    },
+    "data/core/filter.py": {
+      "source": "mol/data/core/filter.py",
+      "sha256": "95dd9b2be4951cec33416090b15c8af66c48bba6e86f59742043e9845388ea61"
+    },
+    "data/core/__init__.py": {
+      "source": "mol/data/core/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "data/core/parser.py": {
+      "source": "mol/data/core/parser.py",
+      "sha256": "ccee8e1a54d262dfd6c3c20a2cb5ec09309674bd3c5258bf0a9c154f951ff612"
+    },
+    "data/core/substructure_perms.py": {
+      "source": "mol/data/core/substructure_perms.py",
+      "sha256": "da92fbb4fcaca716a9e7f32eff4119375e131b4684ca5a33f84c5cdcc98709a6"
+    },
+    "data/inference/infer_dataloader.py": {
+      "source": "mol/data/inference/infer_dataloader.py",
+      "sha256": "0295da995b4041f02f464fc793f3ebdc4aaf1b32f1e84753739fe751ac8d1b46"
+    },
+    "data/inference/__init__.py": {
+      "source": "mol/data/inference/__init__.py",
+      "sha256": "beeabcb42895075d0b6d5ab678307bbdfc87820273374dd5b685618272ecdbce"
+    },
+    "data/inference/json_maker.py": {
+      "source": "mol/data/inference/json_maker.py",
+      "sha256": "86cbfe33fabfece369cb35c16ae57dfb6bd626b01dd7b74aee9bb202be27a5d0"
+    },
+    "data/inference/json_parser.py": {
+      "source": "mol/data/inference/json_parser.py",
+      "sha256": "36aab5818e8db157431b16372cb138b20e85c10cfa7155f303d86068d5648581"
+    },
+    "data/inference/json_to_feature.py": {
+      "source": "mol/data/inference/json_to_feature.py",
+      "sha256": "46995e8fac9e4d08d055ffef7b13b395077c0c36c10ed0188b860d88361f0d62"
+    },
+    "data/__init__.py": {
+      "source": "mol/data/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "data/msa/__init__.py": {
+      "source": "mol/data/msa/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "data/msa/msa_featurizer.py": {
+      "source": "mol/data/msa/msa_featurizer.py",
+      "sha256": "f6f6c390766d95688c1031f5370ba24908ef95067191eeb5ae21f3cf6873b676"
+    },
+    "data/msa/msa_utils.py": {
+      "source": "mol/data/msa/msa_utils.py",
+      "sha256": "3b7a1a34e2ce8442a995f609d29a543822f7347deec9c2b93235142f7881d11f"
+    },
+    "data/pipeline/dataloader.py": {
+      "source": "mol/data/pipeline/dataloader.py",
+      "sha256": "c7310565d24267190f422ee5d55a0d9b43853cbfb0f0d594bef559049fb96508"
+    },
+    "data/pipeline/data_pipeline.py": {
+      "source": "mol/data/pipeline/data_pipeline.py",
+      "sha256": "2342bb80707179b9088154ea3a48d3e2daae94c43507712bcf12a09c72d883e5"
+    },
+    "data/pipeline/dataset.py": {
+      "source": "mol/data/pipeline/dataset.py",
+      "sha256": "83e1fddb3104c69bcc2f93b8e3c794dc64ad8d9c1a9ac213cc5ed6b583100c53"
+    },
+    "data/pipeline/__init__.py": {
+      "source": "mol/data/pipeline/__init__.py",
+      "sha256": "61b7184ce678a06c93ae88d2e1a27d00fa3621d3da15959f7b276c353e63bc2a"
+    },
+    "data/sources.py": {
+      "source": "mol/data/sources.py",
+      "sha256": "1561bd6b962d86761f48e333b9c1c4e37a357cd2d28f520ade7f3498751fc0eb"
+    },
+    "data/template/__init__.py": {
+      "source": "mol/data/template/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "data/template/template_featurizer.py": {
+      "source": "mol/data/template/template_featurizer.py",
+      "sha256": "9cf9933a5410a99af8ead4f4866a0b68d63a5ebc3018b298afea7f7a9963c329"
+    },
+    "data/template/template_parser.py": {
+      "source": "mol/data/template/template_parser.py",
+      "sha256": "a88bc5ac17fbf9b6cb913df670f45da7cdcb084171f76ef567006baf7abf4c29"
+    },
+    "data/template/template_utils.py": {
+      "source": "mol/data/template/template_utils.py",
+      "sha256": "3d9009ecfb3c2e7f4c8f9063325dce92fb8e90a713035596aac46feea7debc52"
+    },
+    "data/tokenizer.py": {
+      "source": "mol/data/tokenizer.py",
+      "sha256": "6877c5ecfa6739acde3b7ba018c1c4b1bafacd52912bb0baa2f43a9afdcc768c"
+    },
+    "data/tools/common.py": {
+      "source": "mol/data/tools/common.py",
+      "sha256": "833ceeb47c1460a1ac7bed498a536284f30e6af3e9bbf43a74cd03aefdd6c14b"
+    },
+    "data/tools/__init__.py": {
+      "source": "mol/data/tools/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "data/tools/kalign.py": {
+      "source": "mol/data/tools/kalign.py",
+      "sha256": "f16695772f1c90ab922a8ae49f372f5fcd70125e1810cba79136d3f23b8d9d80"
+    },
+    "data/tools/logger.py": {
+      "source": "mol/data/tools/logger.py",
+      "sha256": "dd64a21a725e5d0fe3584f53829a5ddfa3eee773ab52b0f8ba11dd64a279978c"
+    },
+    "data/tools/rewrite_biotite.py": {
+      "source": "mol/data/tools/rewrite_biotite.py",
+      "sha256": "ff473f606f7751fedd604e8c5292b7b83621d3a71c3857d631a53bdfa38e3922"
+    },
+    "data/tools/search.py": {
+      "source": "mol/data/tools/search.py",
+      "sha256": "f9979a72476cc6d8559021f503f664f7bd1e1903beffe23fd38759d2d7d70741"
+    },
+    "data/utils.py": {
+      "source": "mol/data/utils.py",
+      "sha256": "09b39883e9c171817316923e553c5298d836c3c3461ec9d4407da5a24da9edd4"
+    },
+    "__init__.py": {
+      "source": "mol/__init__.py",
+      "sha256": "2736ff45f82f5c2ae6fd243801f786562d4ddfa6326f19cce66a72c6b9e28602"
+    },
+    "metrics/clash.py": {
+      "source": "mol/metrics/clash.py",
+      "sha256": "1bc6a721908e6a9c392cc7b2258602ceaaee92a00a159c5a5cb8fa1cce9cf6a7"
+    },
+    "metrics/__init__.py": {
+      "source": "mol/metrics/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "metrics/lddt_metrics.py": {
+      "source": "mol/metrics/lddt_metrics.py",
+      "sha256": "012d4984ffa5bc2cf6db4cf73183807b1987c3fe57a7655b14252723f2e4338b"
+    },
+    "metrics/rmsd.py": {
+      "source": "mol/metrics/rmsd.py",
+      "sha256": "23ec3fc1993fafa6323fb6fc2a4662212e5f7ba667f12b3e9922bf8bbac6ff46"
+    },
+    "model/generator.py": {
+      "source": "mol/model/generator.py",
+      "sha256": "56e665ccdc4c1489ed0157b2682d29bf40c0f458f4bd76e7e089ec7ec1b37bbb"
+    },
+    "model/__init__.py": {
+      "source": "mol/model/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "model/layer_norm/build_utils.py": {
+      "source": "mol/model/layer_norm/build_utils.py",
+      "sha256": "5cc472cf75f0eb3c043cb0006d5c783c0e8ada67d1a3caad4f5549bd3dc6120f"
+    },
+    "model/layer_norm/__init__.py": {
+      "source": "mol/model/layer_norm/__init__.py",
+      "sha256": "1c21a7a0bf9787f07c68caf16dfe80c7451bc28ff138bc8510cb9e0712a4333d"
+    },
+    "model/layer_norm/layer_norm.py": {
+      "source": "mol/model/layer_norm/layer_norm.py",
+      "sha256": "3192f3fc248721a639dbba625614c820bbf4a7bce761d09f82dcf934d103c7ba"
+    },
+    "model/layer_norm/torch_ext_compile.py": {
+      "source": "mol/model/layer_norm/torch_ext_compile.py",
+      "sha256": "1a0fc08fa7949cca57e7b1b838970cbc6edea577b2df96a3e55cd0dfeb8f9ae7"
+    },
+    "model/loss.py": {
+      "source": "mol/model/loss.py",
+      "sha256": "23fb7ffefae5efddb3c3989778615d8bf172542b1fa25828bb1a7cf34c55bf7e"
+    },
+    "model/modules/confidence.py": {
+      "source": "mol/model/modules/confidence.py",
+      "sha256": "4ae99f25be7514245b989be2e47837ab1f96948a4613c02e23ee833c3fc4a5d3"
+    },
+    "model/modules/diffusion.py": {
+      "source": "mol/model/modules/diffusion.py",
+      "sha256": "fe96eed844a17776517ad0f2b363f0d5e9c3992dd7361ceb1506961c3838004c"
+    },
+    "model/modules/embedders.py": {
+      "source": "mol/model/modules/embedders.py",
+      "sha256": "7c6dbffa8deae5d63657cfe40923e724344804782d990b8a03ceb3dba635d286"
+    },
+    "model/modules/frames.py": {
+      "source": "mol/model/modules/frames.py",
+      "sha256": "00893680a412a14215945f560ae6b3510fb6388a22351f0bc93506b80b715b78"
+    },
+    "model/modules/fused_ops.py": {
+      "source": "mol/model/modules/fused_ops.py",
+      "sha256": "89d80eae7d5fd688fac7c2c3f956de943022acd486427047eb1c584b0b58cd23"
+    },
+    "model/modules/head.py": {
+      "source": "mol/model/modules/head.py",
+      "sha256": "69c53ca7e553d69697cd93a364ef0d77a47c2862a61925d0e85e681a0da42ef6"
+    },
+    "model/modules/__init__.py": {
+      "source": "mol/model/modules/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "model/modules/pairformer.py": {
+      "source": "mol/model/modules/pairformer.py",
+      "sha256": "ee2eba3fc64a1f94754f1f2e922b49726fa83190f5b1c73dc1e92eeeedcb0068"
+    },
+    "model/modules/primitives.py": {
+      "source": "mol/model/modules/primitives.py",
+      "sha256": "65af9f8db4c1ed19d91e06d6554291b2e634deabf4bfc11f0abc7cd2646749c9"
+    },
+    "model/modules/transformer.py": {
+      "source": "mol/model/modules/transformer.py",
+      "sha256": "353bb8d437bf8a9a8144a3b0e435908af0f5e9d0c02cc3cb673fb83735a41527"
+    },
+    "model/mol.py": {
+      "source": "mol/model/mol.py",
+      "sha256": "d3bca687669e715b2405fbd4cd3bd8bf1b038e5fe7679fea28f932de94eabf65"
+    },
+    "model/sample_confidence.py": {
+      "source": "mol/model/sample_confidence.py",
+      "sha256": "eac78c998f4187f786f66287f8f951f1fe3d78228f310f3002ee31ac3d5a654c"
+    },
+    "model/triangular/flashpairformer.py": {
+      "source": "mol/model/triangular/flashpairformer.py",
+      "sha256": "83b3249c64eaaea4a20856fb73250342df0adac1e90b3fca9cb7226a295b673c"
+    },
+    "model/triangular/__init__.py": {
+      "source": "mol/model/triangular/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "model/triangular/layers.py": {
+      "source": "mol/model/triangular/layers.py",
+      "sha256": "c6e4f208216aac88fbd04974c03c503e70c027cd246b63fc4a90a9362908482e"
+    },
+    "model/triangular/triangular.py": {
+      "source": "mol/model/triangular/triangular.py",
+      "sha256": "9aa8c9e1590611ab7dca91fecdea3ef2101d16bed9d193d21a180d2307222e03"
+    },
+    "model/tri_attention/autotune_helpers.py": {
+      "source": "mol/model/tri_attention/autotune_helpers.py",
+      "sha256": "d217d799b9cfba2d2351a085c8f5a91d1091bd6621a7b19433a4b51bf0ae7f16"
+    },
+    "model/tri_attention/autotune.py": {
+      "source": "mol/model/tri_attention/autotune.py",
+      "sha256": "63058488522b89b4a7a150d6834cde6d515ab6bca041c61635b08d446550be66"
+    },
+    "model/tri_attention/backward.py": {
+      "source": "mol/model/tri_attention/backward.py",
+      "sha256": "d5b627f0fe926278299a56a8e3c799a50868315b007bf7e193f1cfbdf7c872cc"
+    },
+    "model/tri_attention/forward.py": {
+      "source": "mol/model/tri_attention/forward.py",
+      "sha256": "7bafb7e49de2c6abbbc0fef88da13ada2c073ef0ce7707ea84002db7dc46d564"
+    },
+    "model/tri_attention/__init__.py": {
+      "source": "mol/model/tri_attention/__init__.py",
+      "sha256": "d8b4ae34b891010bb4408eb491cdd82577bc069e1aeea0d63f120f9844e9aac0"
+    },
+    "model/tri_attention/op.py": {
+      "source": "mol/model/tri_attention/op.py",
+      "sha256": "36ff973fbc8f7d00b8c9c8c2d7a79c8c8f5131067c28c3c24665718423bc236b"
+    },
+    "model/utils.py": {
+      "source": "mol/model/utils.py",
+      "sha256": "fa09faaecb643dc387819c33a06a2177401ce242671ae94559bcc60f344f96e6"
+    },
+    "runner/batch_inference.py": {
+      "source": "mol/runner/batch_inference.py",
+      "sha256": "cbc45e671aa7f4560d985d07d76836fa79cd9813b4738fa24b14f1a58abf6ecb"
+    },
+    "runner/dumper.py": {
+      "source": "mol/runner/dumper.py",
+      "sha256": "9616e79eadb3a940e4016657c8e1bdde0c1d30bb6e3dc6e94310e6e2357d6e0d"
+    },
+    "runner/ema.py": {
+      "source": "mol/runner/ema.py",
+      "sha256": "8c138bd04bcbe1add0a2c4b12f547999e2990e4811aa3119531857d204db7028"
+    },
+    "runner/inference.py": {
+      "source": "mol/runner/inference.py",
+      "sha256": "dde469885b663c570fbea149a6bf19a410d6567c47cf21172d704fca69e4d550"
+    },
+    "runner/__init__.py": {
+      "source": "mol/runner/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "runner/msa_search.py": {
+      "source": "mol/runner/msa_search.py",
+      "sha256": "1a92d250a2ad51ef23d42e559e8fe53286a6ad146f8b3700c9695fea6a87b334"
+    },
+    "runner/rna_msa_search.py": {
+      "source": "mol/runner/rna_msa_search.py",
+      "sha256": "cfe46479d6cf0aa4d83d69ad4eadadda32a0b5e238237ca5576ba3827325b8cd"
+    },
+    "runner/template_search.py": {
+      "source": "mol/runner/template_search.py",
+      "sha256": "e265174ac4c82d2ef4b79cd3d6cb6955702189ed14bc0d1983441a2b41c846ac"
+    },
+    "runner/train.py": {
+      "source": "mol/runner/train.py",
+      "sha256": "0128b6533200c2d7e0061f14a11388b35515430a7e465d3f1856a5044ec05214"
+    },
+    "utils/cropping.py": {
+      "source": "mol/utils/cropping.py",
+      "sha256": "2f02a7a4fc92ff1a62eddd2fb4de0082463d441ea33f7bc55f430a23f866997a"
+    },
+    "utils/distributed.py": {
+      "source": "mol/utils/distributed.py",
+      "sha256": "dcd8ebe609a59888e836e3c6b0d3f10e56c13a87582cbd482706fbdf070b0973"
+    },
+    "utils/environment.py": {
+      "source": "mol/utils/environment.py",
+      "sha256": "ebb662bba21794f29521bf2050066b072f7a183b03cdad9df0996288ff582a2a"
+    },
+    "utils/file_io.py": {
+      "source": "mol/utils/file_io.py",
+      "sha256": "a5101a3e69a59dfa4fda33b7c2e184b31042d1c9a3b5ee7c36c6555fee63b970"
+    },
+    "utils/geometry.py": {
+      "source": "mol/utils/geometry.py",
+      "sha256": "18bf79f41026e8211196ae8d789849252e5b93f54c19ca94179ed8e7e6ca9622"
+    },
+    "utils/__init__.py": {
+      "source": "mol/utils/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "utils/logger.py": {
+      "source": "mol/utils/logger.py",
+      "sha256": "d4597c92f044ea5a3c9954e44824928aeb7f6f222e0050754eb495025280995a"
+    },
+    "utils/lr_scheduler.py": {
+      "source": "mol/utils/lr_scheduler.py",
+      "sha256": "a4758ed1e3df0d623b5ca3c829edb88dd027624178ecc17aea6baf43b5487ba0"
+    },
+    "utils/metrics.py": {
+      "source": "mol/utils/metrics.py",
+      "sha256": "5aab4fe3bbaf5731bd14b15d635f151479daa59db977f1b12239dfc0a4c1618b"
+    },
+    "utils/permutation/atom_permutation.py": {
+      "source": "mol/utils/permutation/atom_permutation.py",
+      "sha256": "650479d6ffe2b8648a8225f3d972ee33ed792d63d14a472e07bd617a204c6d28"
+    },
+    "utils/permutation/chain_permutation/heuristic.py": {
+      "source": "mol/utils/permutation/chain_permutation/heuristic.py",
+      "sha256": "47facc93bf7c8bc3c087157145c1a6ebf4d00258ce154104512ab2d168abf3d5"
+    },
+    "utils/permutation/chain_permutation/__init__.py": {
+      "source": "mol/utils/permutation/chain_permutation/__init__.py",
+      "sha256": "598c259a627787447db5984bdaa15f4a879e016ea0aff9803ebf96aa644ad7e9"
+    },
+    "utils/permutation/chain_permutation/pocket_based_permutation.py": {
+      "source": "mol/utils/permutation/chain_permutation/pocket_based_permutation.py",
+      "sha256": "10e90255603a24cc9dc1b08704be09d5322da3fcd0bd061afad7783ca3671510"
+    },
+    "utils/permutation/chain_permutation/utils.py": {
+      "source": "mol/utils/permutation/chain_permutation/utils.py",
+      "sha256": "fc4cd8d0f0ea762d349cc62f2b0f41cf2f70014dc68785a9abd1eb2bb735d26c"
+    },
+    "utils/permutation/__init__.py": {
+      "source": "mol/utils/permutation/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "utils/permutation/permutation.py": {
+      "source": "mol/utils/permutation/permutation.py",
+      "sha256": "6a6ba5264a85719cbcd97d1f42618c99be2f7c974f194b3984e0b25b887e867d"
+    },
+    "utils/permutation/utils.py": {
+      "source": "mol/utils/permutation/utils.py",
+      "sha256": "22549e0cc17fecde6e37804a0c651da9a1d62f20a6c4ce12378b30bbe31685b7"
+    },
+    "utils/scatter_utils.py": {
+      "source": "mol/utils/scatter_utils.py",
+      "sha256": "5a4683c560140529f2ffc9e948206d46d80586c2a06ca17a9d498fc2e8917dad"
+    },
+    "utils/seed.py": {
+      "source": "mol/utils/seed.py",
+      "sha256": "dfb5611fd421d1316eafde5ecc82879a736682b4613ad9465a3982059148e744"
+    },
+    "utils/torch_utils.py": {
+      "source": "mol/utils/torch_utils.py",
+      "sha256": "f7e60efd6c069c71cf7d2accb9204441168763c7629e723b8c93a3dcad8aa5c8"
+    },
+    "utils/training.py": {
+      "source": "mol/utils/training.py",
+      "sha256": "b97c8904f6a7517e592b1730fb9cf74299717ca057400529dc116cef3498742f"
+    },
+    "version.py": {
+      "source": "mol/version.py",
+      "sha256": "26dd1ebe132289b3b7c78eb2b6f11c5b6fdb4d669ac6e096ed2f655262bd5857"
+    }
+  }
+}

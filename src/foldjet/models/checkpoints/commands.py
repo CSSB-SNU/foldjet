@@ -12,14 +12,44 @@ import rich_click as click
 
 @click.group()
 def weights() -> None:
-    """Download, convert and verify model weights explicitly."""
+    """Get, convert and verify model weights."""
+
+
+def model_lists() -> tuple[list[str], list[str]]:
+    """(automatic models, models you register yourself), from the source catalog."""
+    from foldjet.models.checkpoints.download import catalog
+
+    models = catalog()["models"]
+    automatic = sorted(name for name, spec in models.items() if not spec.get("manual"))
+    manual = sorted(name for name, spec in models.items() if spec.get("manual"))
+    return automatic, manual
+
+
+def _group_help() -> str:
+    automatic, manual = model_lists()
+    return (
+        "Get, convert and verify model weights.\n\n\b\n"
+        "Downloaded automatically (also on first `foldjet fold`):\n"
+        f"  {' '.join(automatic)}\n"
+        "Downloaded by you, then registered once with `foldjet weights register`:\n"
+        f"  {' '.join(manual)}"
+    )
+
+
+weights.help = _group_help()  # the lists come from the catalog `weights list` shows
 
 
 @weights.command("list")
 @click.option("--json", "as_json", is_flag=True, help="Show pinned sources and hashes.")
 def list_weights(*, as_json: bool) -> None:
-    """List automatic and local-import models and required language models."""
-    from foldjet.models.checkpoints.download import catalog, model_pin
+    """List the models, how each gets its weights and whether they are installed."""
+    from foldjet import paths
+    from foldjet.models.checkpoints.download import (
+        catalog,
+        download_size,
+        model_pin,
+        native_path,
+    )
 
     data = catalog()
     if as_json:
@@ -28,32 +58,104 @@ def list_weights(*, as_json: bool) -> None:
     from rich.console import Console
     from rich.table import Table
 
-    table = Table(title="FoldJet weight sources")
-    for name in ("Model", "Provisioning", "Blob GB", "Additional weights"):
+    root = paths.checkpoints().expanduser()
+    table = Table(title="FoldJet weights")
+    for name in (
+        "Model",
+        "Weights",
+        "Installed",
+        "File GB",
+        "Download GB",
+        "Additional weights",
+    ):
         table.add_column(name)
     for model, spec in data["models"].items():
         extra = [*spec["aux"], *(item["name"] for item in spec.get("extras", []))]
         table.add_row(
             model,
-            "local import"
-            if spec["reason"]
-            else (
-                "download"
-                if spec.get("format") == "converted"
-                else "download + convert"
-            ),
+            "register yourself" if spec.get("manual") else "automatic",
+            "yes" if native_path(model, root).exists() else "no",
             f"{model_pin(model).size / 1e9:.2f}",
+            f"{download_size([model], official=True) / 1e9:.2f}",
             ", ".join(extra) or "—",
         )
     Console().print(table)
-    click.echo("See docs/guides/WEIGHTS.md for access and conversion requirements.")
+    click.echo(
+        "File GB: the weights file the model loads. Download GB: everything its "
+        "install fetches, shared language models included (several models that "
+        "share one fetch it once; foldjet weights download MODEL... --dry-run "
+        "adds them up)."
+    )
+    click.echo("automatic: foldjet weights download MODEL (or just foldjet fold MODEL)")
+    click.echo(
+        "register yourself: foldjet weights register MODEL FILE "
+        "(foldjet weights register MODEL says where to get FILE)"
+    )
+
+
+@weights.command("register")
+@click.argument("model")
+@click.argument("path", required=False, type=click.Path(path_type=Path, dir_okay=False))
+@click.option(
+    "--root",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Checkpoint destination; default: paths.checkpoint_dir or cache.",
+)
+def register(model: str, path: Path | None, root: Path | None) -> None:
+    """Install MODEL from the official weight file PATH that you downloaded.
+
+    For the models FoldJet does not download (`foldjet weights list` shows them).
+    Without PATH, prints where to get the file and
+    which terms to read.
+
+    PATH is checked by SHA-256 (its name does not matter) and converted once, on the
+    CPU, to the file inference loads. It is not modified or deleted.
+
+    \b
+    Examples:
+      foldjet weights register openfold3
+      foldjet weights register openfold3 ~/Downloads/of3-ob-2025-06-30-174k.pt
+    """  # noqa: D301 - "\b" is click's keep-line-breaks marker
+    from foldjet.models.checkpoints.download import (
+        catalog,
+        manual_instructions,
+        manual_models,
+        register_weights,
+    )
+
+    manual = manual_models()
+    if model not in catalog()["models"]:
+        message = f"Unknown model: {model}; models to register: {', '.join(manual)}"
+        raise click.UsageError(message)
+    if model not in manual:
+        message = (
+            f"{model} needs no registration: FoldJet downloads its weights on first "
+            f"use (or now: foldjet weights download {model})."
+        )
+        raise click.UsageError(message)
+    if path is None:
+        click.echo(manual_instructions(model))
+        return
+    if root is not None:
+        destination = root.expanduser().resolve()
+        click.echo(f"For inference, set paths.checkpoint_dir = {destination} in the FoldJet config")
+    try:
+        native = register_weights(model, path, root=root, report=click.echo)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(f"OK {model}: {native}")
 
 
 @weights.command("download")
 @click.argument("models", nargs=-1)
-@click.option("--all", "all_models", is_flag=True, help="Attempt all twelve models.")
 @click.option(
-    "--all-public", is_flag=True, help="Select all automatically available releases."
+    "--all",
+    "all_models",
+    is_flag=True,
+    help="Every model that downloads automatically; lists the ones to register.",
+)
+@click.option(
+    "--all-public", is_flag=True, help="Every model that downloads automatically."
 )
 @click.option(
     "--dry-run", is_flag=True, help="Print the plan without I/O or downloads."
@@ -69,6 +171,11 @@ def list_weights(*, as_json: bool) -> None:
     type=click.Path(path_type=Path, file_okay=False, exists=True),
     help="Import an authorized locked checkpoint tree without network access.",
 )
+@click.option(
+    "--keep-originals",
+    is_flag=True,
+    help="Keep the downloaded release files after conversion (deleted by default).",
+)
 def download(
     models: tuple[str, ...],
     *,
@@ -77,12 +184,16 @@ def download(
     dry_run: bool,
     root: Path | None,
     source_dir: Path | None,
+    keep_originals: bool,
 ) -> None:
-    """Fetch MODELS and their language models, convert and check SHA-256.
+    """Install the weights of MODELS and their language models, checked by SHA-256.
 
-    Examples: foldjet weights download boltz2 opendde
+    Examples: foldjet weights download boltz2 chai1
 
     foldjet weights download --all --dry-run
+
+    Models you register yourself (`foldjet weights list`) are not downloaded:
+    see foldjet weights register.
     """
     from foldjet import paths
     from foldjet.models.checkpoints.download import (
@@ -103,14 +214,32 @@ def download(
         return
     try:
         results = download_weights(
-            selected, root=destination, source_dir=source_dir, report=click.echo
+            selected,
+            root=destination,
+            source_dir=source_dir,
+            report=click.echo,
+            keep_originals=keep_originals,
         )
     except OSError as error:
         raise click.ClickException(str(error)) from error
+    # --all asks for what can be had: a model to register is listed, not a failure
+    skipped = [
+        result.model
+        for result in results
+        if all_models and source_dir is None and result.manual
+    ]
+    results = [result for result in results if result.model not in skipped]
     for result in results:
         click.echo(
             f"{'OK' if result.installed else 'FAILED'} {result.model}: {result.message}"
         )
+    if skipped:
+        click.echo(
+            "Not installed, you download and register these yourself "
+            "(foldjet weights register MODEL says how):"
+        )
+        for model in skipped:
+            click.echo(f"  {model}")
     failures = sum(not result.installed for result in results)
     if failures:
         message = f"{failures}/{len(results)} model(s) could not be provisioned."
@@ -127,7 +256,9 @@ def _select_models(
     if all_models:
         selected = list(data["models"])
     elif all_public:
-        selected = [name for name, spec in data["models"].items() if not spec["reason"]]
+        selected = [
+            name for name, spec in data["models"].items() if not spec.get("manual")
+        ]
     if not selected:
         message = (
             "Provide model names, --all or --all-public; see foldjet weights list."
@@ -145,39 +276,33 @@ def _select_models(
 def _print_plan(
     selected: list[str], data: dict[str, Any], *, source_dir: Path | None
 ) -> None:
-    from foldjet.models.checkpoints.download import model_pin
+    from foldjet.models.checkpoints.download import (
+        download_size,
+        hosted_files,
+        model_pin,
+    )
 
-    artifacts = {}
     for model in selected:
         spec = data["models"][model]
-        action = _plan_action(spec, source_dir=source_dir)
+        hosted = hosted_files(model)
+        action = _plan_action(model, spec, hosted=bool(hosted), source_dir=source_dir)
         click.echo(f"{model}: {action} -> {model_pin(model).path}")
-        if not spec["reason"]:
-            for artifact in spec["files"]:
-                artifacts[artifact["sha256"]] = artifact
-        for artifact in spec.get("extras", []):
-            if artifact.get("url") or artifact.get("repo"):
-                artifacts[artifact["sha256"]] = artifact
         for dependency in spec["aux"]:
             click.echo(f"  requires shared {dependency}")
-            for artifact in data["aux"][dependency]:
-                artifacts[artifact["sha256"]] = artifact
-    size = sum(item["size"] for item in artifacts.values()) / 1e9
     if source_dir is None:
+        size = download_size(selected) / 1e9
         click.echo(f"Pinned source files: {size:.2f} GB (before cache reuse).")
         click.echo("Allow extra space for caches, conversion and installed weights.")
 
 
-def _plan_action(spec: dict[str, Any], *, source_dir: Path | None) -> str:
+def _plan_action(
+    model: str, spec: dict[str, Any], *, hosted: bool, source_dir: Path | None
+) -> str:
     if source_dir is not None:
         return "local import"
-    if spec["reason"]:
-        return f"BLOCKED: {spec['reason']}"
-    return (
-        "download (already converted)"
-        if spec.get("format") == "converted"
-        else "download + convert"
-    )
+    if spec.get("manual"):
+        return f"not downloaded: foldjet weights register {model} FILE"
+    return "download (already converted)" if hosted else "download + convert"
 
 
 @weights.command("convert")
@@ -238,16 +363,16 @@ def convert(
     selected = list(NATIVE_FILES) if all_models else list(dict.fromkeys(models))
     failures = 0
     for model in selected:
-        try:
+        if blob is None and not _present(model, DEFAULT_FILES[model]):
+            if _present(model, NATIVE_FILES[model]):
+                click.echo(
+                    f"OK {model}: {resolve(model, NATIVE_FILES[model])} "
+                    "(already converted)"
+                )
+                continue
             if all_models:
-                # --all: skip the models whose blob is not installed
-                resolve(model, DEFAULT_FILES[model])
-        except FileNotFoundError:
-            click.echo(
-                f"SKIP {model}: no released blob ({DEFAULT_FILES[model]}); "
-                f"foldjet weights download {model}"
-            )
-            continue
+                click.echo(f"SKIP {model}: not installed; {_install_command(model)}")
+                continue
         try:
             report = convert_model(model, blob=blob, out=out, mode=mode)
         except Exception as error:  # noqa: BLE001 - report each model, keep going
@@ -258,3 +383,54 @@ def convert(
     if failures:
         message = f"{failures} conversion(s) failed."
         raise click.ClickException(message)
+
+
+def _install_command(model: str) -> str:
+    from foldjet.models.checkpoints.download import manual_models
+
+    if model in manual_models():
+        return f"foldjet weights register {model} FILE"
+    return f"foldjet weights download {model}"
+
+
+def _present(model: str, filename: str) -> bool:
+    from foldjet.models.checkpoints import resolve
+
+    try:
+        resolve(model, filename)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+@weights.command("clean")
+@click.argument("models", nargs=-1)
+@click.option(
+    "--dry-run", is_flag=True, help="Say what would be freed, delete nothing."
+)
+@click.option(
+    "--root",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Checkpoint directory; default: paths.checkpoint_dir or cache.",
+)
+def clean(models: tuple[str, ...], *, dry_run: bool, root: Path | None) -> None:
+    """Delete the files installed models no longer need (default: all models).
+
+    For each model whose <model>.miniworld.pt exists: its release files, their
+    download cache, and a <model>.bin.zst an older FoldJet left behind (only if it is
+    exactly the pinned file). Models that are not converted yet are not touched.
+    """
+    from foldjet.models.checkpoints.download import catalog, clean_weights
+
+    known = catalog()["models"]
+    selected = _select_models(
+        catalog(), models, all_models=not models, all_public=False
+    )
+    freed = clean_weights(
+        [name for name in selected if name in known], root=root, dry_run=dry_run
+    )
+    verb = "would free" if dry_run else "freed"
+    for model, size in freed.items():
+        if size:
+            click.echo(f"{model}: {verb} {size / 1e9:.2f} GB")
+    click.echo(f"Total {verb}: {sum(freed.values()) / 1e9:.2f} GB")

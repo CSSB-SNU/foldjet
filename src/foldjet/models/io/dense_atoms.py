@@ -277,10 +277,17 @@ def prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[
     yield from _prepare(args, database, runtime)
 
 
-def _log_checkpoint(report: Any, *, verbose: bool) -> None:
+def _log_checkpoint(model: str, report: Any, *, verbose: bool) -> None:
     """Keep adapter progress optional for library callers."""
-    if verbose:
-        print("Loaded", report, flush=True)  # noqa: T201 - CLI progress
+    if not verbose:
+        return
+    if isinstance(report, dict) and "checkpoint" in report:
+        # The full report (spec, per-module backends) is in the run's JSON report.
+        # The name the user asked for: several models share one family.
+        line = f"Loaded {model} weights: {report['checkpoint']}"
+    else:
+        line = f"Loaded {report}"
+    print(line, flush=True)  # noqa: T201 - CLI progress
 
 
 def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator[Case]:  # noqa: PLR0915, C901, PLR0912 - case tensors stay alive through the decode closure
@@ -465,7 +472,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
 
     runtime.bind(model)
 
-    _log_checkpoint(model.foldjet_load_report, verbose=args.verbose)
+    _log_checkpoint(args.model, model.foldjet_load_report, verbose=args.verbose)
     from foldjet.data.features import dense_conventions
 
     for example_index, (seed, raw_example) in enumerate(
@@ -518,6 +525,24 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
                     getattr(model, "foldjet_backend_plan", None),
                 )
             )
+
+        constraint = getattr(
+            getattr(args.resolved_input, "spec", None), "distance_constraint", None
+        )
+        if constraint is not None:
+            # OpenDDE-v2's trained constraint embedder: its pair feature, resolved
+            # on the (bucketed) residue tokens of this example
+            if not model.spec.distance_constraint_channels:
+                message = (
+                    f"{args.model} has no distance-constraint embedder: remove "
+                    "distance_constraint from the input (only opendde-v2 reads it)"
+                )
+                raise ValueError(message)
+            from foldjet.data.features import distance_constraint
+
+            tensors["distance_constraint"] = distance_constraint.build(
+                tensors, constraint
+            ).to(runtime.device)
 
         from foldjet.models.io.images import input_images
 

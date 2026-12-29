@@ -34,9 +34,9 @@ Do not use `pixi run` on an environment other jobs are using at the same time: i
 #!/bin/bash
 #SBATCH -p h100 -A cssb --gres=gpu:h100:1 -c 8 --mem=64G -t 01:00:00 -J fold
 source tools/activate_env.sh
-foldjet fold boltz2 --spec docs/examples/inference/1ubq.yaml --out boltz2-1ubq
+foldjet fold boltz2 docs/examples/inference/1ubq.yaml --out boltz2-1ubq
 ```
 
-Outputs go under `paths.runs` (default `$FOLDJET_HOME/runs`). Put `FOLDJET_HOME` on a shared file system when jobs run on
+Outputs go to `--out` (default `./foldjet_out/<input name>`, or under `paths.runs` when set). Put `FOLDJET_HOME` on a shared file system when jobs run on
 several nodes; the engine's kernel cache (`$XDG_CACHE_HOME/foldjet_engine_jit`, default `~/.cache`) is only used where a card has
 no prebuilt kernels.

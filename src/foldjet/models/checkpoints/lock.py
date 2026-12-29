@@ -98,13 +98,47 @@ def sha256(path: Path, chunk: int = 1 << 24) -> str:
     return digest.hexdigest()
 
 
+def _native_problem(path: Path, *, quick: bool) -> str | None:
+    """Check a miniworld-format file against the SHA-256 recorded when it was written.
+
+    ``""`` if it matches (or predates the record), a problem word if not, ``None`` if
+    there is no such file.
+    """
+    if not path.is_file():
+        return None
+    record = path.with_name(path.name + ".sha256")
+    if not record.is_file():
+        return ""
+    digest, size = record.read_text().split()
+    if path.stat().st_size != int(size):
+        return "size"
+    if not quick and sha256(path) != digest:
+        return "sha256"
+    return ""
+
+
 def verify(root: Path, *, quick: bool = False) -> list[str]:
-    """Problems with the blobs under ``root``: missing, resized or rehashed."""
+    """Problems with the weights under ``root``: missing, resized or rehashed.
+
+    A model whose blob was converted and deleted is checked through its
+    miniworld-format file.
+    """
+    from foldjet.models.checkpoints import (  # noqa: PLC0415 - keep lock importable alone
+        DEFAULT_FILES,
+        NATIVE_FILES,
+    )
+
+    natives = {DEFAULT_FILES[model]: name for model, name in NATIVE_FILES.items()}
     problems = []
     for pin in pins().values():
         path = root / pin.path
         if not path.is_file():
-            problems.append(f"missing  {pin.path}")
+            native = path.parent / natives.get(path.name, path.name)
+            state = _native_problem(native, quick=quick) if native != path else None
+            if state is None:
+                problems.append(f"missing  {pin.path}")
+            elif state:
+                problems.append(f"{state:<8} {native.relative_to(root)}")
         else:
             matching = [
                 version
@@ -129,9 +163,21 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--quick", action="store_true", help="sizes only")
     parser.add_argument("--root", type=Path, default=DEFAULT_DIR)
     args = parser.parse_args(argv)
-    problems = verify(args.root, quick=args.quick)
+    from foldjet.models.checkpoints.download import (  # noqa: PLC0415 - imports this module
+        manual_models,
+        model_pin,
+    )
+
+    # A model the user registers themselves is allowed to be absent.
+    optional = {f"missing  {model_pin(m).path}": m for m in manual_models()}
+    found = verify(args.root, quick=args.quick)
+    unregistered = [optional[p] for p in found if p in optional]
+    problems = [p for p in found if p not in optional]
     for problem in problems:
         print(problem)  # noqa: T201 - CLI output contract
+    for model in unregistered:
+        print(f"not registered  {model}  (foldjet weights register {model})")  # noqa: T201
     if not problems:
-        print(f"{len(pins())} checkpoints match checkpoints.lock")  # noqa: T201
+        count = len(pins()) - len(unregistered)
+        print(f"{count} checkpoints match checkpoints.lock")  # noqa: T201
     return 1 if problems else 0

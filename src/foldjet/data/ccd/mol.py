@@ -38,14 +38,6 @@ class CCDAtomView(
         """Model coordinates of atoms."""
 
     @property
-    def sssr_idx(self) -> NodeFeature:
-        """SSSR ring indices."""
-
-    @property
-    def hybridization(self) -> NodeFeature:
-        """Hybridization states of atoms. Example: 'SP3', 'SP2', etc."""
-
-    @property
     def bond_type(self) -> EdgeFeature:
         """Bond types between atoms. Example: 'SING', 'DOUB', etc."""
 
@@ -57,14 +49,6 @@ class CCDAtomView(
     def bond_stereo(self) -> EdgeFeature:
         """Stereochemistry information for bonds between atoms."""
 
-    @property
-    def bond_conjugation(self) -> EdgeFeature:
-        """Conjugation flag for bonds between atoms."""
-
-    @property
-    def bond_aromaticity(self) -> EdgeFeature:
-        """Aromaticity flag for bonds between atoms."""
-
 
 class CCDResidueView(
     View["CCDAtomView", "CCDResidueView", "CCDChainView", "CCDMol"],
@@ -74,10 +58,6 @@ class CCDResidueView(
     @property
     def id(self) -> NodeFeature:
         """Residue IDs. Example: 'PROTOPORPHYRIN IX CONTAINING FE'."""
-
-    @property
-    def rdkit_smiles(self) -> NodeFeature:
-        """RDKit SMILES representation of the residue."""
 
 
 class CCDChainView(

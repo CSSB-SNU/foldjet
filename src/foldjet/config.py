@@ -62,6 +62,14 @@ class RuntimeConfig:
     #: Optimisations to switch off for a measurement (names as in the code:
     #: sampler, overlap, writers, ...).
     off: tuple[str, ...] = ()
+    #: ColabFold-compatible MMseqs2 server for ``--msa-server`` ("": the public one).
+    msa_server: str = ""
+    #: Longest wait for one MSA search in seconds (None: 600).
+    msa_timeout: float | None = None
+    #: Keep the downloaded release files after a weight conversion.
+    keep_originals: bool = False
+    #: Show the traceback of a user-input error instead of one line.
+    debug: bool = False
 
 
 @dataclass(frozen=True)
@@ -393,6 +401,10 @@ REMOVED_ENVIRONMENT: dict[str, str] = {
     "FJ_DESIGN_ACT_SHARE": "design.hallucination.activation_share",
     "FJ_EF2_RAGGED": "design.hallucination.ragged_rows",
     "FJ_AF2_SHALLOW_MSA": "design.hallucination.af2_shallow_msa",
+    "FOLDJET_MSA_SERVER": "runtime.msa_server",
+    "FOLDJET_MSA_TIMEOUT": "runtime.msa_timeout",
+    "FOLDJET_KEEP_ORIGINALS": "runtime.keep_originals",
+    "FOLDJET_DEBUG": "runtime.debug",
 }
 
 #: ``FOLDJET_STATIC_<MODEL>`` (one model's capture scope) became ``design.static_models``.

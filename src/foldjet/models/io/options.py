@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,11 +14,34 @@ from foldjet.models.config.runtime import IMAGE_KINDS
 from foldjet.modules.engine.backends import BACKENDS
 
 
+class ModelChoice(click.Choice):
+    """A model name; a typo gets the closest names instead of the whole list."""
+
+    def __init__(self) -> None:
+        """Accept the registered model names."""
+        super().__init__(known_models())
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> Any:
+        """Return ``value`` if it names a model, else fail with suggestions."""
+        if value in self.choices:
+            return value
+        close = difflib.get_close_matches(str(value), list(self.choices), n=3)
+        hint = f" Did you mean {' or '.join(repr(c) for c in close)}?" if close else ""
+        self.fail(
+            f"Unknown model {value!r}.{hint} `foldjet models` lists all.", param, ctx
+        )
+        return None  # unreachable: fail() raises
+
+
 @dataclass(frozen=True)
 class FoldArguments:
     """Explicit CLI overrides; None means preserve the YAML/default value."""
 
     model: str
+    query: str | None = None
+    name: str | None = None
+    msa_server: bool = False
+    download: bool = True
     spec: Path | None = None
     input: Path | None = None
     config: Path | None = None
@@ -91,59 +115,82 @@ class FoldCommand(click.RichCommand):
                     "name": "Input and output",
                     "options": [
                         "model",
-                        "--spec",
-                        "--input",
+                        "input",
+                        "--out",
+                        "--name",
+                        "--msa-server",
+                        "--download",
+                        "--samples",
+                        "--seed",
+                        "--device",
+                        "--cuda-graph",
+                    ],
+                },
+                {
+                    "name": "Model",
+                    "options": [
+                        "--recycles",
+                        "--steps",
+                        "--msa-depth",
+                        "--precision",
+                        "--mode",
+                        "--backend",
+                        "--ref-conformers",
+                        "--trunk-seed",
+                        "--diffusion-seed",
+                    ],
+                },
+                {
+                    "name": "Advanced",
+                    "options": [
                         "--config",
                         "--checkpoint",
                         "--ccd-db",
-                        "--out",
-                    ],
-                },
-                {
-                    "name": "Model and sampling",
-                    "options": [
-                        "--backend",
-                        "--precision",
-                        "--mode",
-                        "--ref-conformers",
-                        "--recycles",
-                        "--steps",
-                        "--samples",
-                        "--msa-depth",
-                        "--trunk-seed",
-                        "--diffusion-seed",
-                        "--seed",
-                    ],
-                },
-                {
-                    "name": "Execution",
-                    "options": [
                         "--compile",
-                        "--cuda-graph",
                         "--bucketing",
                         "--tf32",
                         "--execution-scope",
                         "--max-graphs",
                         "--benchmark-repeats",
-                        "--engine-cache-dir",
-                        "--device",
+                        "--save-images",
+                        "--help",
                     ],
                 },
-                {"name": "Diagnostics", "options": ["--save-images", "--help"]},
             ]
         }
     }
 )
-@click.argument("model", type=click.Choice(known_models()), metavar="MODEL")
+@click.argument("model", type=ModelChoice(), metavar="MODEL")
+@click.argument("input", required=False, metavar="INPUT")
+@click.option(
+    "--msa-server",
+    is_flag=True,
+    default=False,
+    help="Fetch MSAs for protein chains that have none from the ColabFold "
+    "MMseqs2 server (sends the sequences to that external service).",
+)
+@click.option(
+    "--download/--no-download",
+    default=True,
+    help="Fetch missing weights on first use (default: on).",
+)
+@click.option(
+    "--name",
+    help="Name of the outputs and of the default output directory "
+    "(default: the file name; a bare sequence: query).",
+)
 @click.option(
     "--spec",
     type=click.Path(path_type=Path, dir_okay=False),
-    help="MiniWorld YAML input specification.",
+    hidden=True,
+    help="FoldJet YAML input (same as giving it as INPUT).",
 )
 @click.option(
     "--input",
+    "input_json",
     type=click.Path(path_type=Path, dir_okay=False),
-    help="Existing adapter JSON input (compatibility).",
+    hidden=True,
+    help="AlphaFold 3 JSON input (same as giving it as INPUT).",
 )
 @click.option(
     "--config",
@@ -163,7 +210,7 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--out",
     type=click.Path(path_type=Path),
-    help="Run name or path within the configured runs directory.",
+    help="Output directory (default: ./foldjet_out/<input name>).",
 )
 @click.option(
     "--backend",
@@ -197,7 +244,7 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--samples",
     type=click.IntRange(min=1),
-    help="Override samples and batch size in YAML; adapter default: 5.",
+    help="Structures to sample (default: 5; a YAML input keeps its own).",
 )
 @click.option(
     "--msa-depth", type=click.IntRange(min=1), help="Maximum prepared MSA depth."
@@ -215,7 +262,7 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--seed",
     type=click.IntRange(0, 2**32 - 1),
-    help="Compatibility shorthand for both seeds.",
+    help="Random seed (default: 0).",
 )
 @click.option(
     "--compile/--no-compile",
@@ -223,7 +270,10 @@ class FoldCommand(click.RichCommand):
     help="Compile the configured execution boundary.",
 )
 @click.option(
-    "--cuda-graph/--no-cuda-graph", default=None, help="Capture and replay CUDA graphs."
+    "--cuda-graph/--no-cuda-graph",
+    default=None,
+    help="Sample with CUDA graphs: faster, same outputs "
+    "(default: on, except with --compile or another --execution-scope).",
 )
 @click.option(
     "--bucketing/--no-bucketing",
@@ -254,6 +304,7 @@ class FoldCommand(click.RichCommand):
 @click.option(
     "--engine-cache-dir",
     type=click.Path(path_type=Path, file_okay=False),
+    hidden=True,
     help="Deprecated and ignored: the engine has no autotune cache.",
 )
 @click.option(
@@ -263,20 +314,34 @@ class FoldCommand(click.RichCommand):
     help="Save diagnostic images; repeat for multiple kinds.",
 )
 def fold_command(model: str, **options: Any) -> FoldArguments:
-    """Predict a structure with any supported model.
+    """Predict the structure of INPUT with MODEL.
 
-    For example:
-      foldjet fold chai1 --spec input.yaml --config config.yaml --out run-1
-      foldjet fold af3 --spec input.yaml --recycles 10 --compile --cuda-graph
+    INPUT is a FASTA file, an AlphaFold 3 JSON file, a FoldJet YAML file, or a
+    sequence (chains separated by ':'). Weights and the chemical component
+    database are downloaded on first use.
 
-    Choose exactly one of --spec or --input. Omitted flags preserve configuration.
-    """
+    \b
+    Examples:
+      foldjet fold boltz2 complex.fasta
+      foldjet fold openfold3 complex.fasta --msa-server --out results/complex
+      foldjet fold af3 input.json --samples 5 --seed 1
+      foldjet fold protenix1 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQ
+
+    \b
+    FASTA headers (optional): >ID|TYPE or >ID|TYPE|MSA (an .a3m path), TYPE:
+    protein, dna, rna, ccd (a CCD code such as ATP), smiles.
+    """  # noqa: D301 - "\b" is click's keep-line-breaks marker
+    options["query"] = options.pop("input")
+    options["input"] = options.pop("input_json")
     arguments = FoldArguments(model=model, **options)
-    if (arguments.spec is None) == (arguments.input is None):
-        message = "Choose exactly one of --spec or --input."
-        raise click.UsageError(message)
-    if arguments.input is not None and arguments.checkpoint is None:
-        message = "--input requires --checkpoint."
+    given = [
+        a for a in (arguments.query, arguments.spec, arguments.input) if a is not None
+    ]
+    if len(given) != 1:
+        message = (
+            "Give one input: foldjet fold MODEL INPUT (a FASTA, JSON or YAML file, "
+            "or a sequence)."
+        )
         raise click.UsageError(message)
     if arguments.seed is not None and (
         arguments.trunk_seed is not None or arguments.diffusion_seed is not None

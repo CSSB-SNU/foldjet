@@ -1,8 +1,9 @@
 # Python API
 
-Load a model and its inputs independently. Inference requires CUDA, an available
-checkpoint (the converted `<model>.miniworld.pt`; loading never converts) and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold) (`foldjet ccd download`). Loading performs no weight
-download, MSA search or template search.
+Load a model and its inputs independently. Inference requires CUDA, the model's
+checkpoint and the [CCD database](INPUTS-AND-OUTPUTS.md#before-the-first-fold). `load_model` and `predict`
+download whichever is missing on first use, as the CLI does; pass `download=False` (or an explicit `checkpoint`)
+to turn that off. They never run an MSA or template search.
 
 ```python
 import foldjet as ff
@@ -16,6 +17,12 @@ plddt = result.plddt         # CPU token confidence [0, 1], or None
 cif = result.cifs[0]         # mmCIF text
 saved = result.save("./results/boltz2")
 ```
+
+`ff.load_inputs(path)` takes a FASTA file (the same `>A|protein` / RCSB headers, inline `(SEP)` modified residues, `>B|smiles` ligands and
+`>C|ccd` ligands as the CLI; see the [README](../../README.md#inputs)), an AlphaFold 3 JSON file or a YAML spec, and also a dict in AF3
+JSON form or an `Inputs`. `ff.protein(sequence)` builds a single protein. `ff.__version__` is the installed version.
+Malformed input raises `ff.InputError` (a `ValueError`) naming the record or chain. `ff.predict_batch` takes the same files, FASTA included
+([BATCH.md](BATCH.md)).
 
 The predictor loads its structure weights and execution wrappers once. The same
 predictor accepts different targets; the same `Inputs` may be passed to different
@@ -117,7 +124,7 @@ All counts must be positive integers. Unknown config fields are rejected.
 
 | Operation | Options |
 | --- | --- |
-| `ff.load_model(name, config=None)` | `checkpoint` (default: `<name>.miniworld.pt` in the checkpoint directory; a missing file raises with the exact `foldjet weights convert <name>`, see [CHECKPOINT-FORMAT.md](CHECKPOINT-FORMAT.md)), `device`, `engine_cache_dir` (deprecated, ignored: the engine has no autotune cache) |
+| `ff.load_model(name, config=None)` | `checkpoint` (default: `<name>.miniworld.pt` in the checkpoint directory; a missing file is downloaded first (`download=False` raises with `foldjet weights download <name>` instead), see [CHECKPOINT-FORMAT.md](CHECKPOINT-FORMAT.md)), `device`, `engine_cache_dir` (deprecated, ignored: the engine has no autotune cache) |
 | `model(inputs)` | `samples`, `out`, `ccd_db`, `base_dir`, `verbose` |
 | `model.run_trunk(inputs)` | `recycles`, `seed`, `ccd_db`, `base_dir`, `verbose` |
 | `model.sample_diffusion(trunk)` | `samples`, `steps`, `seed`, `out` |
@@ -162,17 +169,17 @@ and configuration artifacts during the inference request.
 convenience function: it opens a predictor, runs the same pipeline and closes it.
 For raw tensor batches, the lower-level `ff.load()` network loader remains available.
 
-The CLI chooses a run inside `paths.runs` (default `$FOLDJET_HOME/runs`) before
-calling the library. Its path containment rule is separate from library saving.
+The CLI writes to `--out` (any path; default `./foldjet_out/<input name>`).
 Explicit CLI flags override config values; omitted flags preserve YAML/defaults.
 
 ```bash
 foldjet models
 foldjet fold --help
-foldjet fold boltz2 --spec input.yaml --config config.yaml --device cuda:1 --out my-run
-foldjet fold boltz2 --spec input.yaml --config config.yaml --no-compile --recycles 10
+foldjet fold boltz2 input.yaml --config config.yaml --device cuda:1 --out my-run
+foldjet fold boltz2 input.yaml --config config.yaml --no-compile --recycles 10
 ```
 
-`models --json` and `models --plain` are available for scripts. Legacy
-`--input input.json --checkpoint weights.pt` is retained, with five samples by
-default. Both input forms use the public inference lifecycle.
+`models --json` and `models --plain` are available for scripts. An AlphaFold 3 JSON file
+is given the same way as a YAML file (`foldjet fold boltz2 input.json --checkpoint weights.pt`,
+five samples by default); `--checkpoint` is only needed for a weights file of your own.
+The hidden `--spec` and `--input` options are the old spelling of the positional INPUT.

@@ -36,10 +36,10 @@ if TYPE_CHECKING:
     from foldjet.train.config import TrainConfig
     from foldjet.train.dist import WorldInfo
 
-SPECS = Path("/home/psk6950/foldforge-scratch/foldbench/specs_all")
+SPECS = Path.home() / "foldforge-scratch/foldbench/specs_all"
 #: ``target<TAB>tokens<TAB>atoms<TAB>...`` of every FoldBench target
 #: (``foldbench/size_scan.py``: tokens / atoms after FoldJet's featurisation).
-SIZE_TSV = Path("/home/psk6950/foldforge-scratch/foldbench/size_sorted.tsv")
+SIZE_TSV = Path.home() / "foldforge-scratch/foldbench/size_sorted.tsv"
 #: MiniWorld's recipe crop (configs/miniworld/data/H100_default.yaml: crop.max_tokens
 #: 384, max_atoms 4096; phase2a_*_b200_joint: crop L384).
 RECIPE_TOKENS = 384

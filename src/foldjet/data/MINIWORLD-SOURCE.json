@@ -6,14 +6,6 @@
       "source": "src/miniworld/data/mols/ccd_mol.py",
       "sha256": "1f57ecc45409d2ecd960b2207c38a478dbcff154974c2ec793df5d23fbd4c8c9"
     },
-    "data/ccd/fragmented_mol.py": {
-      "source": "src/miniworld/data/mols/fragmented_mol.py",
-      "sha256": "8e496118c4a747c5dca3c15635d002fb72699ec13f1bc276b928da36b068cf42"
-    },
-    "data/ccd/fragment.py": {
-      "source": "src/miniworld/data/pipeline/frament.py",
-      "sha256": "95af4c62257d7e9a7ba805b34abed7e0ffc8746b9479e0b167e387706a55751e"
-    },
     "data/inputs/spec.py": {
       "source": "src/miniworld/data/inference/spec.py",
       "sha256": "cc061233cf572fca80e262d2bb23c6c9c1b55f8b4fa3cad4d3bd0d7757493d8e"

@@ -13,6 +13,9 @@ a conversion are a function of its parameters alone.
 # sokrypton/colabfold-jax). Notice: licenses/THIRD_PARTY_NOTICES.md.
 from __future__ import annotations
 
+import contextlib
+import hashlib
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +29,7 @@ from foldjet.models.checkpoints.legacy.haiku import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Iterable, Iterator, Mapping
 
     import torch
 
@@ -107,19 +110,89 @@ def write_blob(
     ordered = sorted((*split_key(key), key) for key in params)
     if identifier is None:
         identifier = path.name.split(".")[0]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL)
-    with path.open("wb") as handle, compressor.stream_writer(handle) as stream:
-        stream.write(
-            encode_record("__meta__", "__identifier__", identifier_record(identifier))
+    meta = [("__meta__", "__identifier__", identifier_record(identifier))]
+    if convention is not None:
+        meta.append(
+            ("__meta__", "__convention__", np.asarray([convention], dtype=np.int32))
         )
-        if convention is not None:
-            value = np.asarray([convention], dtype=np.int32)
-            stream.write(encode_record("__meta__", "__convention__", value))
+
+    def records() -> Iterator[tuple[str, str, np.ndarray]]:
+        yield from meta
         for scope, name, key in ordered:
-            value = np.asarray(params[key], dtype=dtype)
-            stream.write(encode_record(scope, name, value))
+            yield scope, name, np.asarray(params[key], dtype=dtype)
+
+    capture = _capture.get()
+    if capture is not None:
+        capture.take(path.name, records())
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        _compress(records(), handle)
     return path
+
+
+def _compress(records: Iterable[tuple[str, str, np.ndarray]], handle: Any) -> None:
+    compressor = zstandard.ZstdCompressor(level=ZSTD_LEVEL)
+    with compressor.stream_writer(handle, closefd=False) as stream:
+        for scope, name, value in records:
+            stream.write(encode_record(scope, name, value))
+
+
+class _HashSink:
+    """A writable that keeps only the SHA-256 and the length of what it is given."""
+
+    def __init__(self) -> None:
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def write(self, data: bytes) -> int:
+        self.digest.update(data)
+        self.size += len(data)
+        return len(data)
+
+
+class Capture:
+    """A blob a converter produced without writing it.
+
+    ``sha256`` and ``size`` are those of the file :func:`write_blob` would have
+    written, so the pinned hash of a conversion is checked as before; ``params`` is
+    what reading that file back would return.
+    """
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.sha256 = ""
+        self.size = 0
+        self.params: dict[str, torch.Tensor] = {}
+
+    def take(self, name: str, records: Iterable[tuple[str, str, np.ndarray]]) -> None:
+        """Hash the blob's bytes and keep its records as tensors."""
+        import torch  # noqa: PLC0415 - importing this module stays light
+
+        def kept() -> Iterator[tuple[str, str, np.ndarray]]:
+            for scope, record, value in records:
+                # a copy: the release checkpoint the array may view can then be freed
+                owned = np.array(value, order="C", copy=True)
+                self.params[f"{scope}/{record}"] = torch.from_numpy(owned)
+                yield scope, record, value
+
+        sink = _HashSink()
+        _compress(kept(), sink)
+        self.name, self.sha256, self.size = name, sink.digest.hexdigest(), sink.size
+
+
+_capture: ContextVar[Capture | None] = ContextVar("_capture", default=None)
+
+
+@contextlib.contextmanager
+def capture_blob() -> Iterator[Capture]:
+    """Within the context, :func:`write_blob` fills the yielded Capture, no file."""
+    capture = Capture()
+    token = _capture.set(capture)
+    try:
+        yield capture
+    finally:
+        _capture.reset(token)
 
 
 def iter_blob(path: Path) -> Iterator[tuple[str, str, torch.Tensor]]:

@@ -1,13 +1,17 @@
-"""The ESM-C tower loads from the Transformers-port checkpoint layout.
+"""The ESM-C tower loads from both checkpoint layouts, without Transformers.
 
 Every weight is accounted for. The published ``esmc-6b`` directory carries
-``esmc.layers.{i}.self_attn.q_proj`` ...; the vendored model reads
-``transformer.blocks.{i}.attn.layernorm_qkv`` ... . A loader that matched neither left
-the tower at its random initialisation with a warning only (every ESMFold2 fold since
-2026-10-19 ran on it), so the layout is converted and anything unmatched raises.
+``esmc.layers.{i}.self_attn.q_proj`` ... (the Transformers port); the vendored model
+reads ``transformer.blocks.{i}.attn.layernorm_qkv`` ... (the retired Biohub fork). A
+loader that matched neither left the tower at its random initialisation with a warning
+only (every ESMFold2 fold since 2026-10-19 ran on it), so the port layout is converted
+and anything unmatched raises.
 """
 
 from __future__ import annotations
+
+import subprocess
+import sys
 
 import pytest
 import torch
@@ -16,17 +20,12 @@ from safetensors.torch import save_file
 from foldjet.modules import language_model as tower
 from foldjet.modules.esmc import ESMCConfig, ESMCModel
 
-D_MODEL, HEADS, LAYERS, FFN = 64, 4, 2, 96
+D_MODEL, HEADS, LAYERS = 64, 4, 2
 
 
 def _tiny() -> ESMCModel:
     torch.manual_seed(0)
     config = ESMCConfig(d_model=D_MODEL, n_heads=HEADS, n_layers=LAYERS)
-    config.hidden_size, config.intermediate_size, config.num_hidden_layers = (
-        D_MODEL,
-        FFN,
-        LAYERS,
-    )
     model = ESMCModel(config).eval()
     for parameter in (
         model.parameters()
@@ -76,15 +75,35 @@ def _to_port_layout(model: ESMCModel) -> dict[str, torch.Tensor]:
     return {key: value.contiguous().clone() for key, value in out.items()}
 
 
-def _write(directory, state: dict[str, torch.Tensor], config: ESMCConfig) -> str:
+def _to_layout(model: ESMCModel, layout: str) -> dict[str, torch.Tensor]:
+    if layout == "port":
+        return _to_port_layout(model)
+    prefix = "esmc." if layout == "fork-prefixed" else ""
+    state = {prefix + k: v.clone() for k, v in model.state_dict().items()}
+    state["lm_head.0.weight"] = torch.zeros(D_MODEL, D_MODEL)
+    return state
+
+
+def _write(
+    directory, state: dict[str, torch.Tensor], config: ESMCConfig, shards: int = 1
+) -> str:
     config.save_pretrained(directory)
-    save_file(state, str(directory / "model.safetensors"))
+    keys = sorted(state)
+    for i in range(shards):
+        name = (
+            "model.safetensors"
+            if shards == 1
+            else f"model-{i + 1:05d}-of-{shards:05d}.safetensors"
+        )
+        save_file({k: state[k] for k in keys[i::shards]}, str(directory / name))
     return str(directory)
 
 
-def test_port_layout_loads_to_the_same_weights(tmp_path):
+@pytest.mark.parametrize("shards", [1, 3])
+@pytest.mark.parametrize("layout", ["fork", "fork-prefixed", "port"])
+def test_every_layout_loads_to_the_same_weights(tmp_path, layout, shards):
     reference = _tiny()
-    path = _write(tmp_path, _to_port_layout(reference), reference.config)
+    path = _write(tmp_path, _to_layout(reference, layout), reference.config, shards)
 
     loaded = tower._load_esmc_weights(ESMCModel, path)
 
@@ -93,9 +112,33 @@ def test_port_layout_loads_to_the_same_weights(tmp_path):
     assert expected.keys() == got.keys()
     for key, value in expected.items():
         torch.testing.assert_close(got[key], value, rtol=0, atol=0, msg=key)
-    assert not any(bool((p == 0).all()) for p in loaded.parameters()), (
-        "a weight was left at zero / uninitialised"
+    assert not any(t.is_meta for t in (*loaded.parameters(), *loaded.buffers()))
+
+
+def test_bfloat16_checkpoints_load_as_float32(tmp_path):
+    reference = _tiny()
+    state = {k: v.bfloat16() for k, v in _to_port_layout(reference).items()}
+    loaded = tower._load_esmc_weights(
+        ESMCModel, _write(tmp_path, state, reference.config)
     )
+    assert {p.dtype for p in loaded.parameters()} == {torch.float32}
+    torch.testing.assert_close(
+        loaded.embed.weight, state["esmc.embed_tokens.weight"].float(), rtol=0, atol=0
+    )
+
+
+def test_loading_needs_no_transformers(tmp_path):
+    reference = _tiny()
+    path = _write(tmp_path, _to_port_layout(reference), reference.config)
+    script = (
+        "import sys; sys.modules['transformers'] = None\n"
+        "import torch\n"
+        "from foldjet.modules.language_model import load_esmc\n"
+        "model = load_esmc(sys.argv[1], dtype=torch.float32)\n"
+        "out = model(torch.tensor([[0, 5, 6, 2]]), output_hidden_states=True)\n"
+        "assert torch.isfinite(out.hidden_states).all()\n"
+    )
+    subprocess.run([sys.executable, "-c", script, path], check=True)  # noqa: S603
 
 
 def test_port_layout_gives_the_same_forward(tmp_path):

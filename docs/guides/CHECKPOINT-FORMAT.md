@@ -18,7 +18,7 @@ torch.save({"format": "miniworld", "version": 1, "family": "alphafold3", "source
 
 ## Files
 
-All twelve registered models have one (`miniworld.NATIVE_FILES`), next to their released blob in the model's checkpoint directory:
+All fourteen registered models have one (`miniworld.NATIVE_FILES`), next to their released blob in the model's checkpoint directory:
 
 | model | file | released blob it is converted from |
 |---|---|---|
@@ -34,6 +34,8 @@ All twelve registered models have one (`miniworld.NATIVE_FILES`), next to their 
 | `protenix1` | `protenix1.miniworld.pt` | `protenix1.bin.zst` |
 | `protenix2` | `protenix2.miniworld.pt` | `protenix2.bin.zst` |
 | `opendde` | `opendde.miniworld.pt` | `opendde.bin.zst` |
+| `opendde-v2` | `opendde_v2.miniworld.pt` | `opendde_v2.bin.zst` |
+| `mol1` | `mol1.miniworld.pt` | `mol1.bin.zst` |
 
 The language-model files (`esmfold2*.lm.npz`, the ESM-C directory) are not part of this format.
 
@@ -48,7 +50,7 @@ no miniworld-format checkpoint (af3.miniworld.pt) for 'af3': the released blob i
 (same as: python -m foldjet.models.checkpoints.miniworld convert af3). The loader never converts at run time.
 ```
 
-(`first fetch the released blob: foldjet weights download af3; then ...` when the blob is missing too.) An explicit `checkpoint=` that is a Haiku
+(`install it: foldjet weights download <model> ...` when the blob is missing too; for af3, opendde, openfold3, openfold3-preview2 and protenix2 the message is the instructions of `foldjet weights register <model>`.) An explicit `checkpoint=` that is a Haiku
 blob is refused with the same command.
 
 ## Converting a released blob

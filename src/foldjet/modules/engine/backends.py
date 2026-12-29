@@ -69,7 +69,9 @@ OP_CLASSES: dict[str, tuple[str, ...]] = {
     "sampler_ops": ("AugmentNoise", "AlignEuler", "PoolAtoms"),
 }
 OPS = tuple(OP_CLASSES)
-UNSUPPORTED = ("fallback", "error")
+#: ``fallback``: the next backend of the engine ladder that takes the call (cuda -> triton -> pytorch); ``pytorch``: the
+#: engine pytorch reference directly (no Triton in the run: a refused cuda call is an engine gap, not a Triton job); ``error``: raise.
+UNSUPPORTED = ("fallback", "pytorch", "error")
 
 
 class BackendUnsupportedError(RuntimeError):

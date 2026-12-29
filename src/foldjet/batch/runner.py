@@ -100,6 +100,16 @@ def run(
         )
         if not quiet:
             print(line, flush=True)
+        elif event == "list":
+            print(
+                f"Batch: {kw.get('targets')} target(s), {kw.get('todo')} to run "
+                f"({kw.get('skipped')} done before); events: {out / 'multi_events.log'}",
+                flush=True,
+            )
+        elif event == "done":
+            print(f"[{kw.get('n_done')}/{kw.get('of')}] {kw.get('t')} done", flush=True)
+        elif event == "failed":
+            print(f"{kw.get('t')} FAILED (see failures.tsv)", flush=True)
         _evf.write(line + "\n")
 
     n_buckets = len({it["bucket"] for it in items})

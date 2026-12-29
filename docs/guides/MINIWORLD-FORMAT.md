@@ -12,37 +12,38 @@ The primary database is a directory LMDB, keyed by UTF-8 CCD ID. Each value is
 `CCDMol.to_bytes()` with `atoms`, `residues`, `chains`, `index_table`, `metadata`.
 MiniWorld's original `CCDMol.from_bytes()` reads these records directly. The core
 atom view excludes H/D and keeps CCD **model** coordinates, charge, aromatic and
-stereo flags. Ring/conjugation fields use the prepared sanitized molecular graph.
-`CCDLookup[key]` and `CCDLookup.fragments(key)` follow MiniWorld's lookup and v2
-fragmentation conventions.
+stereo flags. `CCDLookup[key]` follows MiniWorld's lookup.
 
-Full CIF categories, leaving atoms, hydrogen-bearing topology, prepared RDKit
-conformers and their masks are preserved in each record's metadata. These are
-needed by released checkpoints and do not replace the canonical model coordinates.
-AF3 and Biotite differ in multiline text whitespace; sparse AF3 text overrides
-preserve the exact input of each parser. AF3's `data_` key is restored from the
-record ID. Every model derives its chemistry view from the selected LMDB; runtime
-access does not read a separate CIF, RDKit pickle or AF3 pickle database.
+Full CIF categories, leaving atoms and hydrogen-bearing topology are preserved in
+each record's metadata; reference conformers are generated from them at
+featurisation time. The stored fields keep multiline text with stripped lines (as
+Biotite reads it); sparse AF3 text overrides hold the values as FoldJet's CIF parser
+reads them. AF3's `data_` key is restored from the record ID. Every model derives
+its chemistry view from the selected LMDB; runtime access does not read a separate
+CIF or pickle database.
 
-`manifest.json` records source hashes, LMDB hash, entry count and chemical-component
-sets. It also lists components whose source RDKit chemistry cannot support
-fragmentation: these remain present for ordinary CCD lookup, while fragmentation
-raises an explicit error. No fictitious rings or bonds are substituted.
+`manifest.json` records the schema, the `components.cif` hash, LMDB hash, entry count
+and chemical-component sets. New databases are `miniworld.ccd.biomol.v2`; v1 databases
+(built by earlier FoldJet versions, with additional RDKit molecules and ring /
+conjugation features that FoldJet does not read) keep working.
 
-`foldjet ccd download` fetches the pinned source files (OpenDDE's copies of the wwPDB `components.cif` and its RDKit
-molecules, SHA-256 checked) and prepares the database at the default path. From local copies, on a compute node:
+`foldjet ccd download` installs the pinned prebuilt database (Hugging Face dataset
+`PSK1123/foldjet-ccd`, SHA-256 checked). Where none is pinned or it cannot be fetched,
+it downloads the pinned wwPDB `components.cif` and builds the database. From a local
+copy, on a compute node:
 
 ```bash
 source tools/activate_env.sh
 foldjet ccd prepare \
   --components data/ccd/components.cif \
-  --rdkit data/ccd/molecules.pkl \
   --out $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 foldjet ccd verify --ccd-db $FOLDJET_HOME/ccd/preprocessed_CCD.lmdb
 ```
 
-The old files above are migration inputs only. Preparation uses a temporary sibling
-directory and renames it after success; an existing destination is never overwritten.
+The download archive is written with `foldjet ccd pack --ccd-db <database> --out <file>`
+and can be installed offline with `foldjet ccd download --archive <file>`. Preparation
+and installation use a temporary sibling directory and rename it after success; an
+existing destination is never overwritten.
 The environment pins remain unchanged; `lmdb` is now a direct locked dependency.
 `paths.ccd_db` overrides the CLI default. A plain external MiniWorld LMDB can
 be opened with `CCDLookup`; released-model views additionally require the full
@@ -54,9 +55,9 @@ from pickle transport. Caches belong to the selected lookup/database instance.
 ## Inputs and settings
 
 ```bash
-foldjet fold af3 --spec docs/examples/inference/1ubq.yaml \
+foldjet fold af3 docs/examples/inference/1ubq.yaml \
   --config docs/examples/inference/native-bf16.yaml --out $FOLDJET_HOME/runs/af3
-foldjet fold protenix2 --spec docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/protenix2
+foldjet fold protenix2 docs/examples/inference/1ubq.yaml --out $FOLDJET_HOME/runs/protenix2
 ```
 
 The same `--spec` works with every model `foldjet models` lists. Paths in
@@ -97,16 +98,23 @@ embeddings are computed by default; `--lm-cache <file>` explicitly selects exist
 embeddings. Compile and CUDA graphs remain off in these qualified inference runners.
 
 MiniWorld-specific contact conditioning, fragment-resolution tokenization,
-refinement/docking, chain-group diffusion and branched FASTA bonds
+refinement/docking, chain-group diffusion and bonds written inside a branched FASTA (use `bonded_atom_pairs`)
 are not defined by these released checkpoint adapters. These options raise
 at the adapter boundary rather than being ignored. This runner currently accepts
-one trunk sample, unchunked diffusion samples, and `save_trajectory: false`.
+one trunk sample, unchunked diffusion samples, and `save_trajectory: false` (the default; `true` raises).
 Native checkpoint JSON remains available for model-specific templates and features;
 it uses the same CCD database and precision/block plumbing.
 
+**Glycans and covalent bonds.** A glycan written as several CCD codes (`NAG NAG`, in a FASTA given to `foldjet fold`, or a `ccdCodes`
+list in AF3 JSON) is one multi-component ligand whose components are **not** bonded to each other or to the protein: the model places a
+non-covalent ligand, not a covalent glycan or a glycosylation site. A FASTA header cannot name atoms, so bonds cannot be stated there.
+Covalent bonds are given at atom level, as AF3's `bondedAtomPairs` (JSON) or the spec's `bonded_atom_pairs` (YAML; a `branched` chain
+without them is refused unless `allow_unbonded_branched` is set). There is no way to pass a user template structure either: templates
+come only from a template LMDB (below).
+
 ## MiniWorld MSA-LMDB and template-LMDB
 
-`foldjet fold MODEL --spec input.yaml --out results/target` reads the existing
+`foldjet fold MODEL input.yaml --out results/target` reads the existing
 StructCooker/MiniWorld serialized records directly. Fragment tokenization is not
 required. Add the following fields to the normal FASTA/CCD spec:
 
@@ -313,7 +321,7 @@ seed leaves the trunk's RNG stream untouched. Changing a trunk seed changes the
 conditioning; the same diffusion seed reproduces the noise only when shapes,
 sample count and sampling settings match, not the final predicted coordinates.
 
-Override either value with `foldjet fold <model> --spec input.yaml --config
+Override either value with `foldjet fold <model> input.yaml --config
 config.yaml --trunk-seed 7 --diffusion-seed 19`. The request's trunk seed overrides
 `modelSeeds` in legacy AF3 JSON. Notebook seed lists use the Cartesian product of
 `trunk_seeds` and `diffusion_seeds`.
