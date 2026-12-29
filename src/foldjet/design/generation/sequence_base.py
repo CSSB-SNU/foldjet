@@ -8,7 +8,7 @@ per sample and one temperature, and write the sequences out. That is written onc
   (:func:`sample_streams`, the same function as the structure generators': sample ``i`` is a function of ``(seed, i)``);
 * the **FASTA** writer (:func:`fasta_text`: ``>header`` / sequence records, one place for the byte layout);
 * the **backend line** (:func:`announce_backend`): ``<model>: backends: ...; Triton: none`` for the models that run engine
-  modules. The MPNN family's backend *choice* stays in :mod:`foldjet.design.mpnn_backend`; this only says it.
+  modules. The MPNN family's backend *choice* stays in :mod:`foldjet.design.shared.mpnn_backend`; this only says it.
 
 What a model still supplies: its network and decoding step (the captured graph body), its header text, and how a design
 is read back from the card. To add a model: pad with :func:`round_up`, draw from :func:`sample_streams` /

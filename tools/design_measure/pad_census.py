@@ -153,7 +153,7 @@ if os.environ.get("PAD_STEPS"):
     atexit.register(_report_steps)
 if os.environ.get("PAD_TIGHT"):
     _n = int(os.environ["PAD_TIGHT"])
-    from foldjet.design import connector as _connector
+    from foldjet.design.shared import connector as _connector
     from foldjet.models import bucketing as _bucketing
 
     _connector.BUCKET = _n

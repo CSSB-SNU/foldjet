@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from foldjet.design import dataloader as dl
-from foldjet.design import report
+from foldjet.design.shared import dataloader as dl
+from foldjet.design.shared import report
 from foldjet.design.training import checkpoint
 from foldjet.design.training.logs import Meter, RunLog
 from foldjet.utils import seed as seeding

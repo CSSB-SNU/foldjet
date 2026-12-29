@@ -43,7 +43,7 @@ slice -- which is why they are not in :data:`PAIRFORMER_BLOCK` but in
 :data:`PAIRFORMER_SPLIT`.
 
 The tying, the backend choice, the bucket and the ``connect`` contextmanager itself are
-:mod:`foldjet.design.connector`, the contract every design connector shares; what is
+:mod:`foldjet.design.shared.connector`, the contract every design connector shares; what is
 here is BoltzDesign1's own: the leaf maps, the mask note above, and the bf16 route a
 step's backward takes.
 """
@@ -55,7 +55,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from foldjet.design import connector
+from foldjet.design.shared import connector
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -189,7 +189,7 @@ def _leaves(*, single_track: bool) -> connector.Leaves:
 BUCKET = connector.BUCKET
 
 #: CUDA capability -> the engine backend of the blocks, and the dtype its kernels take.
-#: The same table :mod:`foldjet.design.pxdesign` keeps: the cards these blocks were
+#: The same table :mod:`foldjet.design.models.pxdesign` keeps: the cards these blocks were
 #: measured on. The H100 Pairformer kernels are bf16, forward and backward.
 _BACKENDS = {(9, 0): "cuda"}
 
@@ -492,7 +492,7 @@ def predictor(
 
     ``feats`` is upstream's own batch and is written in place, as upstream writes it.
     """
-    from foldjet.design.readout import Prediction
+    from foldjet.design.shared.readout import Prediction
 
     # a boolean-mask index is a ``nonzero`` and so a host synchronisation, which a CUDA
     # graph refuses; the rows are a fixed set, so they are resolved to indices once, here

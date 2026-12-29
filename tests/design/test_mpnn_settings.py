@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from foldjet.design import fused
-from foldjet.design.mpnn import settings as ms
-from foldjet.design.structure import Structure
+from foldjet.design.models.mpnn import settings as ms
+from foldjet.design.shared import fused
+from foldjet.design.shared.structure import Structure
 
 
 def test_design_sample_defaults_are_the_documented_ones():
@@ -286,7 +286,7 @@ def test_interface_residues_are_the_designed_ones_near_another_chain():
 
 
 def test_layering_puts_the_runs_settings_under_the_designs_own_options():
-    from foldjet.design.inputs import Options
+    from foldjet.design.shared.inputs import Options
 
     s = _structure(offset=2.0)
     own = Options(chains=("B",), fixed=("A:1",), ligand=True)
@@ -453,7 +453,7 @@ def test_the_record_names_every_setting_and_where_it_came_from():
 
 
 def test_design_sample_and_generate_declare_the_same_rows():
-    from foldjet.design import commands
+    from foldjet.design.cli import commands
 
     sample = {p.name for p in commands.design.get_command(None, "sample").params}
     generate = {p.name for p in commands.design.get_command(None, "generate").params}
@@ -467,7 +467,7 @@ def test_design_sample_and_generate_declare_the_same_rows():
 def test_design_sample_still_takes_its_structure_arguments_and_a_settings_file(
     tmp_path,
 ):
-    from foldjet.design import commands
+    from foldjet.design.cli import commands
 
     listing = tmp_path / "l.txt"
     listing.write_text("")
@@ -522,7 +522,7 @@ def test_caliby_defaults_and_validation():
 def test_a_haiku_npz_checkpoint_is_read_through_the_released_state(
     monkeypatch, tmp_path
 ):
-    from foldjet.design.mpnn import haiku, run
+    from foldjet.design.models.mpnn import haiku, run
 
     seen = []
     monkeypatch.setattr(

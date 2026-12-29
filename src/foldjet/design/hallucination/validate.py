@@ -9,7 +9,7 @@ that stage, ported from upstream's ``MPNN_stage.py`` and ``filters.py``:
 
 * **redesign** (:func:`redesign`): the binder residues that touch the target are held
   (``redesign_interface`` false, the default), the rest are decoded by ProteinMPNN with
-  the target as context -- :mod:`foldjet.design.mpnn`'s sampler, the same engine module
+  the target as context -- :mod:`foldjet.design.models.mpnn`'s sampler, the same engine module
   that the ``design sample`` command runs. The MPNN family's own weights are BindCraft2's
   fine-tuned variants (``negative`` by default) which upstream ships as Haiku ``.npz``
   files; :func:`haiku_state_dict` renames them onto the released Dauparas layout the
@@ -87,7 +87,7 @@ _MPNN_ALPHABET = "ACDEFGHIKLMNPQRSTVWYX"
 # --------------------------------------------------------------------------------
 # the weights
 # --------------------------------------------------------------------------------
-from foldjet.design.mpnn.haiku import (
+from foldjet.design.models.mpnn.haiku import (
     haiku_state_dict,
 )
 
@@ -424,7 +424,7 @@ def structure_of(
     residue_index: torch.Tensor,
 ) -> Any:
     """The complex as an MPNN backbone: N, CA, C, O of each residue, the target chain ``A`` then the binder ``B``."""
-    from foldjet.design.structure import Structure
+    from foldjet.design.shared.structure import Structure
 
     pos = positions.float().cpu().numpy()
     mask = atom_mask.float().cpu().numpy() > 0.5
@@ -464,7 +464,7 @@ def redesign(
     Duplicates (of each other and of ``seen``) are redrawn, up to ``redraws`` empty
     rounds in a row, as upstream's ``distinct_sequence_candidates`` does.
     """
-    from foldjet.design.mpnn.generate import generate
+    from foldjet.design.models.mpnn.generate import generate
 
     target_len = len(target_sequence)
     structure = structure_of(

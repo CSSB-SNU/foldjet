@@ -13,7 +13,7 @@ from pathlib import Path
 
 import torch
 
-import foldjet.design.graphs as _graphs
+import foldjet.design.shared.graphs as _graphs
 from foldjet.config import scoped_config
 from foldjet.design.hallucination import targets
 from foldjet.design.hallucination.targets import read_chain

@@ -12,7 +12,7 @@ import time
 
 import torch
 
-from foldjet.design import esmif1
+from foldjet.design.models import esmif1
 
 
 def main() -> None:

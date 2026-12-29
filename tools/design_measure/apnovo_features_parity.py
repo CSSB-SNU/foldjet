@@ -19,7 +19,7 @@ from pathlib import Path
 
 import numpy as np
 
-from foldjet.design.apnovo import features, ligand
+from foldjet.design.models.apnovo import features, ligand
 
 
 def fixed_rotation(seed: int) -> np.ndarray:

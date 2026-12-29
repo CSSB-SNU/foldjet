@@ -1,7 +1,7 @@
 """The losses a binder hallucination descends, as functions of a prediction.
 
-Every term here takes a :class:`foldjet.design.readout.Predicted` -- the AF2
-network's own ``AF2Output``, a :class:`~foldjet.design.readout.Prediction` an
+Every term here takes a :class:`foldjet.design.shared.readout.Predicted` -- the AF2
+network's own ``AF2Output``, a :class:`~foldjet.design.shared.readout.Prediction` an
 adapter built, or a stub with the right attributes -- and returns a scalar, so each
 can be checked on its own. None of them knows which predictor folded the complex.
 
@@ -55,13 +55,13 @@ import torch.nn.functional as F
 from torch import Tensor
 
 from foldjet.design.hallucination.spec import CA_INDEX, ContactSpec
-from foldjet.design.readout import require
+from foldjet.design.shared.readout import require
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from foldjet.design.hallucination.spec import HallucinationSpec
-    from foldjet.design.readout import Predicted
+    from foldjet.design.shared.readout import Predicted
 
 __all__ = [
     "CA_INDEX",

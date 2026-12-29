@@ -9,9 +9,9 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.genie3.backend import load_model, tight_extent
-from foldjet.design.genie3.model import build_static
-from foldjet.design.genie3.sampler import DDIMConfig, Run
+from foldjet.design.models.genie3.backend import load_model, tight_extent
+from foldjet.design.models.genie3.model import build_static
+from foldjet.design.models.genie3.sampler import DDIMConfig, Run
 
 L = int(sys.argv[1])
 B = int(sys.argv[2]) if len(sys.argv) > 2 else 16

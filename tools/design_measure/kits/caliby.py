@@ -39,7 +39,7 @@ def foldjet_cmd(a, weights: Path) -> tuple[list[str] | None, str]:
     if not (FJ_SRC / "foldjet" / "design" / "caliby").exists():
         return (
             None,
-            f"no foldjet.design.caliby in {FJ_SRC}: sync the worktree (the port is merged in `design`)",
+            f"no foldjet.design.models.caliby in {FJ_SRC}: sync the worktree (the port is merged in `design`)",
         )
     if a.variant != "single":
         return (

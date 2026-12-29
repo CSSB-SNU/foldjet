@@ -22,10 +22,10 @@ import torch.nn.functional as F
 from foldjet_engine.kernels.rfd4_step_glue.cuda import ops as step_glue
 from safetensors.torch import load_file
 
-from foldjet.design.connector import tight_extent_on, tight_rows
 from foldjet.design.generation.native import DesignTask, GeneratedDesign
-from foldjet.design.graphs import capture_step
-from foldjet.design.residues import THREE_TO_ONE
+from foldjet.design.shared.connector import tight_extent_on, tight_rows
+from foldjet.design.shared.graphs import capture_step
+from foldjet.design.shared.residues import THREE_TO_ONE
 
 __all__ = ["NativeRFD4Backend"]
 
@@ -214,7 +214,7 @@ class NativeRFD4Backend:
             ("cuda", None) if cap == (9, 0) else ("triton", "cuda")
         )
         self._tight_capable = cap == (9, 0)
-        from foldjet.design.rfd4.core import announce_backends
+        from foldjet.design.models.rfd4.core import announce_backends
 
         announce_backends()
 
@@ -298,7 +298,7 @@ class NativeRFD4Backend:
         key = f"{task.target_cif}:{','.join(task.target_chains)}"
         if key in self._target_cache:
             return self._target_cache[key]
-        from foldjet.design.structure import read_atoms
+        from foldjet.design.shared.structure import read_atoms
 
         atoms = read_atoms(task.target_cif)
         keep = (atoms.atom_name == "CA") & ~atoms.hetero.astype(

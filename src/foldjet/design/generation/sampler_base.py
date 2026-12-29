@@ -7,7 +7,7 @@ What these models have in common is not their network but the statements around 
 * the **per-sample seeded streams** (:func:`sample_streams`): sample ``i`` of a run draws from a stream that is a function
   of ``(seed, i)`` and never of the batch it ran in (:mod:`foldjet.utils.seed`);
 * the **graph-captured step loop** (:class:`StepGraph`): one step body, warmed up and captured through
-  :func:`foldjet.design.graphs.capture_step` (which is :func:`foldjet.models.execution.capture_graph`), replayed once per
+  :func:`foldjet.design.shared.graphs.capture_step` (which is :func:`foldjet.models.execution.capture_graph`), replayed once per
   step, eager when there is no card;
 * **progress and timing** (:func:`timed`): one ``<model>: <what> in <s> s`` line on stderr;
 * **output writing** (:func:`write_design_cif`, :class:`DesignWriter`): the C-alpha mmCIF through :mod:`foldjet.structure`,
@@ -36,9 +36,9 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from foldjet.design import report
-from foldjet.design.connector import BUCKET, round_up, tight_rows
-from foldjet.design.residues import ATOM37, ATOM37_BACKBONE, ONE_TO_THREE
+from foldjet.design.shared import report
+from foldjet.design.shared.connector import BUCKET, round_up, tight_rows
+from foldjet.design.shared.residues import ATOM37, ATOM37_BACKBONE, ONE_TO_THREE
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -85,7 +85,7 @@ class StepGraph:
     the engine's weight packs are the eager ones); measured on AlphaProtein Novo and Genie 3 it changes nothing (no pack is re-run in a replay:
     1.0007x / 1.0001x), so the default is ``None`` (the scopes off). A model whose step reads nothing but conditioning that is fixed for the life
     of the graph passes ``static="inputs"`` (and calls :meth:`refresh` after refilling it); ``model`` names it for the ``design.static_models`` switches. :meth:`prepare` warms it up on a side stream and captures it
-    (:func:`foldjet.design.graphs.capture_step`); :meth:`run` replays it ``steps`` times.
+    (:func:`foldjet.design.shared.graphs.capture_step`); :meth:`run` replays it ``steps`` times.
     """
 
     def __init__(
@@ -108,7 +108,7 @@ class StepGraph:
 
     def prepare(self) -> None:
         """Warm the step up eagerly (cuBLAS handles, lazy kernels) and capture it; the caller restores its buffers after."""
-        from foldjet.design.graphs import (
+        from foldjet.design.shared.graphs import (
             capture_step,
         )
 
@@ -119,7 +119,7 @@ class StepGraph:
 
     def refresh(self) -> int:
         """After the buffers the step reads (its conditioning / pair inputs) were refilled in place for a new batch: re-make the engine tables hoisted from them."""
-        from foldjet.design.graphs import refresh_static
+        from foldjet.design.shared.graphs import refresh_static
 
         return 0 if self.graph is None else refresh_static(self.graph)
 

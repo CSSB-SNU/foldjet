@@ -3,7 +3,7 @@
 from click.testing import CliRunner
 
 from foldjet.design import cli
-from foldjet.design import commands as old
+from foldjet.design.cli import commands as old
 
 
 def _names(command):

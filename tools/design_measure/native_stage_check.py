@@ -22,9 +22,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from foldjet.design.fused import SequenceStage
 from foldjet.design.generation import native
-from foldjet.design.structure import read_structure
+from foldjet.design.shared.fused import SequenceStage
+from foldjet.design.shared.structure import read_structure
 
 
 def main() -> None:

@@ -22,7 +22,7 @@ def synthetic_input(length: int, dev, dtype):
     from apnovo_b2 import synthetic
     from foldjet_engine.modules.apnovo import DenoiserInput
 
-    from foldjet.design.apnovo.sampler import (
+    from foldjet.design.models.apnovo.sampler import (
         SamplingConfig,
         State,
         _model_input,

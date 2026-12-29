@@ -6,8 +6,8 @@ from __future__ import annotations
 import torch
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.apnovo import train as T
-from foldjet.design.apnovo import train_data as D
+from foldjet.design.models.apnovo import train as T
+from foldjet.design.models.apnovo import train_data as D
 
 
 def main() -> None:

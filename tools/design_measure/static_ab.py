@@ -1,5 +1,5 @@
 """static_ab.py ARGS...: the real command (``foldjet ARGS``, or ``script.py ARGS`` for a bench script); at the AB_NTH-th step capture made through
-``foldjet.design.graphs.capture_step`` the SAME step is captured twice -- ``static="inputs"`` (the shared engine scopes, the shipped default) and
+``foldjet.design.shared.graphs.capture_step`` the SAME step is captured twice -- ``static="inputs"`` (the shared engine scopes, the shipped default) and
 ``static=None`` (before) -- and the two graphs are replayed alternating in this process: AB_ALT alternations (default 11) x AB_REPS replays (20),
 256 MiB L2 flush before every block, the first two alternations dropped; prints the median and min-max per replay and the ratio off/on. Then
 exits (the replays mutate the sampler's buffers; never use the output of the command).
@@ -11,7 +11,7 @@ import sys
 
 import torch
 
-import foldjet.design.graphs as graphs
+import foldjet.design.shared.graphs as graphs
 
 ALT = int(os.environ.get("AB_ALT", "11"))
 REPS = int(os.environ.get("AB_REPS", "20"))

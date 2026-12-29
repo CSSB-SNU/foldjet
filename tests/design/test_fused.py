@@ -1,14 +1,14 @@
 """A generator's designs into MPNN in one process: the hand-off is the file route's input, bit for bit, and the files are the same.
 
-The contract (``foldjet.design.fused``): the stage gets the coordinates *as the structure file holds them* (3 decimals), so every field
+The contract (``foldjet.design.shared.fused``): the stage gets the coordinates *as the structure file holds them* (3 decimals), so every field
 of the ``Structure`` equals ``read_structure(file)`` of the file the generator wrote. Tested with FoldJet's own PDB and mmCIF writers.
 """
 
 import numpy as np
 import pytest
 
-from foldjet.design import fused
-from foldjet.design.structure import read_structure
+from foldjet.design.shared import fused
+from foldjet.design.shared.structure import read_structure
 
 
 def _table(coords, chains, numbers, ligand=None, inserted=()):
@@ -203,7 +203,7 @@ def test_the_bounded_writer_never_holds_more_than_it_may_and_reports_a_failure()
 def _model():
     torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design.mpnn import core
+    from foldjet.design.models.mpnn import core
 
     torch.manual_seed(0)
     return core.ProteinMPNN(
@@ -235,11 +235,11 @@ def _backbones(tmp_path):
 
 
 def test_the_stage_writes_what_design_sample_writes(tmp_path):
-    from foldjet.design import inputs
     from foldjet.design.generation.sequence_base import SummaryTable
-    from foldjet.design.mpnn import batch as mpnn_batch
-    from foldjet.design.mpnn import run as mpnn_run
-    from foldjet.design.prefetch import read_backbone
+    from foldjet.design.models.mpnn import batch as mpnn_batch
+    from foldjet.design.models.mpnn import run as mpnn_run
+    from foldjet.design.shared import inputs
+    from foldjet.design.shared.prefetch import read_backbone
 
     model = _model()
     sets = _backbones(tmp_path)
@@ -360,7 +360,7 @@ def test_a_ca_only_design_is_refused_and_an_atom37_one_is_the_backbone():
     trace = GeneratedDesign(
         design_id="t", coords_ca=np.zeros((5, 3), np.float32), sequence="AAAAA"
     )
-    from foldjet.design.structure import is_trace
+    from foldjet.design.shared.structure import is_trace
 
     assert is_trace(
         fused.structure_from_design(trace)
@@ -445,7 +445,7 @@ def test_the_native_loop_hands_every_design_to_the_stage_and_still_writes_its_fi
 def test_mpnn_options_are_checked_before_anything_runs():
     from click.testing import CliRunner
 
-    from foldjet.design import commands
+    from foldjet.design.cli import commands
 
     runner = CliRunner()
     result = runner.invoke(commands.design, ["generate", "rfd4", "--mpnn-samples", "2"])
@@ -473,7 +473,7 @@ def test_mpnn_options_are_checked_before_anything_runs():
 def test_the_fused_stage_runs_triton_on_the_h100_and_design_sample_does_not(
     capability, want
 ):
-    from foldjet.design.mpnn_backend import mpnn_backend_for_capability
+    from foldjet.design.shared.mpnn_backend import mpnn_backend_for_capability
 
     assert fused.stage_backend_for_capability(capability) == want
     assert (
@@ -624,7 +624,7 @@ def test_calpha_trace_hand_off_is_the_written_files_bit_for_bit(tmp_path, sequen
     """Genie 3 / the native RFD4 hand over a C-alpha trace: what ``write_design_cif`` writes and ``design sample`` reads back."""
     from foldjet.design.generation.native import GeneratedDesign
     from foldjet.design.generation.sampler_base import write_design_cif
-    from foldjet.design.structure import is_trace
+    from foldjet.design.shared.structure import is_trace
 
     rng = np.random.default_rng(3)
     length = 21
@@ -642,7 +642,7 @@ def test_calpha_trace_hand_off_is_the_written_files_bit_for_bit(tmp_path, sequen
 
 
 def test_a_calpha_trace_is_refused_by_the_full_backbone_model():
-    from foldjet.design.mpnn import batch as mpnn_batch
+    from foldjet.design.models.mpnn import batch as mpnn_batch
 
     trace = fused.structure_from_design(
         __import__("types").SimpleNamespace(

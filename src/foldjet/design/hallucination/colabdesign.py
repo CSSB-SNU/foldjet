@@ -55,14 +55,14 @@ from foldjet.design.hallucination.spec import (
     HallucinationSpec,
     Stage,
 )
-from foldjet.design.readout import require
+from foldjet.design.shared.readout import require
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
     from torch import Tensor
 
-    from foldjet.design.readout import Predicted
+    from foldjet.design.shared.readout import Predicted
 
 __all__ = [
     "COLABDESIGN",

@@ -3,7 +3,8 @@
 import pytest
 import torch
 
-from foldjet.design import connector, ef2inv
+from foldjet.design import ef2inv
+from foldjet.design.shared import connector
 
 upstream = pytest.importorskip(
     "transformers.models.esmfold2.modeling_esmfold2_common",

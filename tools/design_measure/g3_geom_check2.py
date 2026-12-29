@@ -5,8 +5,12 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.genie3.backend import load_model, tight_extent
-from foldjet.design.genie3.model import build_static, distance_bins, pair_quaternion
+from foldjet.design.models.genie3.backend import load_model, tight_extent
+from foldjet.design.models.genie3.model import (
+    build_static,
+    distance_bins,
+    pair_quaternion,
+)
 
 L = int(sys.argv[1])
 B = int(sys.argv[2]) if len(sys.argv) > 2 else 16

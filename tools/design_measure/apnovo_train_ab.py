@@ -21,8 +21,8 @@ import statistics
 import torch
 from foldjet_engine.modules.apnovo import model as engine_model
 
-from foldjet.design.apnovo import train as T
-from foldjet.design.apnovo import train_data as D
+from foldjet.design.models.apnovo import train as T
+from foldjet.design.models.apnovo import train_data as D
 
 SWITCHES = tuple(engine_model._TRAIN_FUSE)
 DROPPED = 2  # repetitions dropped: cold and second

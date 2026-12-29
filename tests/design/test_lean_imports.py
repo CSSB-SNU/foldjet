@@ -1,4 +1,4 @@
-"""foldjet.design.lean_imports: scoped, reversible, and loud when a stand-in is called."""
+"""foldjet.design.shared.lean_imports: scoped, reversible, and loud when a stand-in is called."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from foldjet.design import lean_imports as lean
+from foldjet.design.shared import lean_imports as lean
 
 
 def test_blocked_makes_import_fail_then_restores() -> None:

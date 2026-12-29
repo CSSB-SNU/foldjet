@@ -11,8 +11,8 @@ import statistics
 
 import torch
 
-connect = importlib.import_module("foldjet.design.af2.connect")
-from foldjet.design.af2._openfold.model.outer_product_mean import (
+connect = importlib.import_module("foldjet.design.models.af2.connect")
+from foldjet.design.models.af2._openfold.model.outer_product_mean import (
     OuterProductMean as OFOPM,
 )
 

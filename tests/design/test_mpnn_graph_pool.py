@@ -3,7 +3,7 @@
 On the H100 (pytorch backend, where fp32 weights are cast to bf16 per call) ``design sample --num 8`` died with an illegal memory access
 once a second bucket had been captured: the cast of the first capture lived in the first graph's pool, a later capture reused it from
 autocast's cache, and the cache dropped it when the outer autocast ended (compute-sanitizer: invalid read in ``nvjet_tst_64x8_..._bias``
-inside ``cuGraphLaunch``). Captures now run under :func:`foldjet.design.mpnn.generate.uncached_autocast`.
+inside ``cuGraphLaunch``). Captures now run under :func:`foldjet.design.models.mpnn.generate.uncached_autocast`.
 """
 
 import numpy as np
@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA grap
 
 
 def test_a_capture_does_not_use_autocasts_weight_cache():
-    from foldjet.design.mpnn.generate import uncached_autocast
+    from foldjet.design.models.mpnn.generate import uncached_autocast
 
     with torch.autocast("cuda", dtype=torch.bfloat16):
         assert torch.is_autocast_cache_enabled()
@@ -29,7 +29,7 @@ def test_a_capture_does_not_use_autocasts_weight_cache():
 
 def _designs(lengths):
     from foldjet import design as _  # noqa: F401
-    from foldjet.design.fused import structure_from_backbone
+    from foldjet.design.shared.fused import structure_from_backbone
 
     out = []
     for index, length in enumerate(lengths):
@@ -50,7 +50,7 @@ def _designs(lengths):
 
 @pytest.mark.parametrize("items", [0, 8])
 def test_two_buckets_in_one_graphed_run_equal_the_eager_run(items):
-    from foldjet.design.mpnn import batch, core
+    from foldjet.design.models.mpnn import batch, core
 
     torch.manual_seed(0)
     model = (
@@ -92,7 +92,7 @@ import torch.nn.functional as F
 
 protected, drop_first = sys.argv[1] == "protected", sys.argv[2] == "drop"
 if protected:
-    from foldjet.design.mpnn.generate import uncached_autocast as around_capture
+    from foldjet.design.models.mpnn.generate import uncached_autocast as around_capture
 else:
     around_capture = contextlib.nullcontext
 torch.manual_seed(0)
@@ -161,7 +161,7 @@ def test_every_graph_capture_of_the_family_runs_under_uncached_autocast(
     monkeypatch, site
 ):
     """Each of the three capture sites (decode step, batched score step, ``core.score`` orders) enters the helper while it captures."""
-    from foldjet.design.mpnn import batch, core, generate
+    from foldjet.design.models.mpnn import batch, core, generate
 
     entered = []
     real = generate.uncached_autocast

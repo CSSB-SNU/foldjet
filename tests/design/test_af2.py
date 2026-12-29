@@ -17,7 +17,7 @@ pytest.importorskip(
     reason="the `design-af2` extra: vendored OpenFold's config (docs/guides/DESIGN.md)",
 )
 
-from foldjet.design.af2 import (
+from foldjet.design.models.af2 import (
     PAIR_KERNEL_WIDTHS,
     AF2Multimer,
     AF2Output,
@@ -28,8 +28,8 @@ from foldjet.design.af2 import (
     design_config,
     sequence_features,
 )
-from foldjet.design.af2._openfold.data.data_transforms import make_atom14_masks
-from foldjet.design.af2.connect import (
+from foldjet.design.models.af2._openfold.data.data_transforms import make_atom14_masks
+from foldjet.design.models.af2.connect import (
     OPM,
     PAIR_BLOCK,
     PAIR_BLOCK_PACKED,
@@ -44,8 +44,11 @@ from foldjet.design.af2.connect import (
     opm_backend_for,
     pair_backends,
 )
-from foldjet.design.af2.features import restype_atom_tables, straight_through_onehot
-from foldjet.design.af2.msa_ops import (
+from foldjet.design.models.af2.features import (
+    restype_atom_tables,
+    straight_through_onehot,
+)
+from foldjet.design.models.af2.msa_ops import (
     MSA_KERNEL_MIN_ROWS,
     MSA_OPS,
     OPM_OP,
@@ -55,7 +58,7 @@ from foldjet.design.af2.msa_ops import (
     msa_depths,
     replace_msa_ops,
 )
-from foldjet.design.af2.pair_ops import (
+from foldjet.design.models.af2.pair_ops import (
     PAIR_OPS,
     iter_pair_owners,
     iter_pair_stacks,
@@ -882,9 +885,9 @@ def test_the_shallow_msa_column_and_transition_routes_match_float64(live_model):
     (the switch off, still moved) at the float32 floor. Off by default, so the default connect leaves both upstream."""
     import importlib
 
-    from foldjet.design.af2.msa_ops import iter_msa_transitions
+    from foldjet.design.models.af2.msa_ops import iter_msa_transitions
 
-    C = importlib.import_module("foldjet.design.af2.connect")
+    C = importlib.import_module("foldjet.design.models.af2.connect")
     model = copy.deepcopy(live_model).cuda()
     block = next(
         b

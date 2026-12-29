@@ -6,16 +6,16 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design import terms
-from foldjet.design.esm3 import constants as C
-from foldjet.design.esm3 import frames
-from foldjet.design.esm3 import tokens as T
-from foldjet.design.esm3.generate import (
+from foldjet.design.models.esm3 import constants as C
+from foldjet.design.models.esm3 import frames
+from foldjet.design.models.esm3 import tokens as T
+from foldjet.design.models.esm3.generate import (
     GenerationConfig,
     num_to_sample,
     temperatures,
     top_p_filter,
 )
+from foldjet.design.shared import terms
 
 
 def test_sequence_tokens_roundtrip_and_mask():
@@ -80,7 +80,7 @@ def test_licence_is_shown_and_never_auto_accepted(tmp_path):
 
 
 def test_tiny_trunk_forward_and_padding_invariance():
-    from foldjet.design.esm3.model import ESM3, build_prompt
+    from foldjet.design.models.esm3.model import ESM3, build_prompt
 
     torch.manual_seed(0)
     model = ESM3(d_model=64, n_heads=4, v_heads=4, n_layers=2).eval()
@@ -153,7 +153,7 @@ def _tables(root):
 
 
 def test_function_tokens_follow_the_hash(tmp_path):
-    from foldjet.design.esm3.functions import Annotation, FunctionData
+    from foldjet.design.models.esm3.functions import Annotation, FunctionData
 
     data, _keywords, _ = _tables(tmp_path)
     tables = FunctionData(tmp_path)
@@ -187,7 +187,7 @@ def test_function_tokens_follow_the_hash(tmp_path):
 
 
 def test_residue_annotations_are_a_bag_and_decode_back(tmp_path):
-    from foldjet.design.esm3.functions import Annotation, FunctionData
+    from foldjet.design.models.esm3.functions import Annotation, FunctionData
 
     _tables(tmp_path)
     tables = FunctionData(tmp_path)
@@ -208,7 +208,7 @@ def test_residue_annotations_are_a_bag_and_decode_back(tmp_path):
 
 
 def test_parse_annotation():
-    from foldjet.design.esm3.functions import Annotation, parse_annotation
+    from foldjet.design.models.esm3.functions import Annotation, parse_annotation
 
     assert parse_annotation("12-60=IPR000719") == Annotation("IPR000719", 12, 60)
     assert parse_annotation("7=active site") == Annotation("active site", 7, 7)
@@ -217,7 +217,7 @@ def test_parse_annotation():
 
 
 def test_tiny_trunk_reads_function_and_residue_tokens():
-    from foldjet.design.esm3.model import ESM3, build_prompt
+    from foldjet.design.models.esm3.model import ESM3, build_prompt
 
     torch.manual_seed(1)
     model = ESM3(d_model=64, n_heads=4, v_heads=4, n_layers=2).eval()
@@ -271,7 +271,7 @@ def test_tiny_trunk_reads_function_and_residue_tokens():
 
 
 def test_a_complex_round_trips_through_the_writers_and_the_reader(tmp_path):
-    from foldjet.design.esm3 import io as esm_io
+    from foldjet.design.models.esm3 import io as esm_io
 
     rng = np.random.default_rng(3)
     sequence = "ACDEF|GHIK"
@@ -305,7 +305,7 @@ def test_a_complex_round_trips_through_the_writers_and_the_reader(tmp_path):
 
 
 def test_unresolved_atoms_stay_as_nan_rows(tmp_path):
-    from foldjet.design.esm3 import io as esm_io
+    from foldjet.design.models.esm3 import io as esm_io
 
     backbone = np.arange(3 * 4 * 3, dtype=np.float32).reshape(3, 4, 3)
     text = esm_io.pdb_text(backbone, "AGS", None)
@@ -332,7 +332,7 @@ def test_unresolved_atoms_stay_as_nan_rows(tmp_path):
 # ---------------------------------------------------------------------------------------------- loading and the TF32 block
 def test_decoder_checkpoint_is_mapped_and_widened_as_stored(tmp_path):
     """A checkpoint stored in bf16 loads memory-mapped into a network built on the target device, widened to fp32 (the VQ-VAE networks are fp32)."""
-    from foldjet.design.esm3 import vqvae
+    from foldjet.design.models.esm3 import vqvae
 
     torch.manual_seed(0)
 
@@ -351,7 +351,7 @@ def test_decoder_checkpoint_is_mapped_and_widened_as_stored(tmp_path):
 
 
 def test_tf32_block_restores_the_flag_for_nested_and_concurrent_users():
-    from foldjet.design.esm3.model import tf32_matmul
+    from foldjet.design.models.esm3.model import tf32_matmul
 
     before = torch.backends.cuda.matmul.allow_tf32
     with tf32_matmul():
@@ -363,7 +363,7 @@ def test_tf32_block_restores_the_flag_for_nested_and_concurrent_users():
 
 
 def test_prepare_captures_every_track_for_the_shapes_generate_groups_the_designs_into():
-    from foldjet.design.esm3.generate import Design, Esm3
+    from foldjet.design.models.esm3.generate import Design, Esm3
 
     model = object.__new__(Esm3)
     model.use_graph = True

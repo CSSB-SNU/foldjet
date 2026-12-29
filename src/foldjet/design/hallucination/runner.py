@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import rich_click as click
 
 from foldjet.config import get_config
-from foldjet.design.report import say
+from foldjet.design.shared.report import say
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -62,7 +62,7 @@ class Options:
     deterministic: bool = False
     #: model-specific options (colabdesign: the protocol and its arguments)
     extra: dict[str, Any] = field(default_factory=dict)
-    #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.commands._mpnn_stage`), or ``None`` without it
+    #: the keywords of the sequence stage of ``--mpnn`` (:func:`foldjet.design.cli.commands._mpnn_stage`), or ``None`` without it
     mpnn: dict[str, Any] | None = None
     #: hand over rejected trajectories too (smoke tests; upstream hands over accepted ones only)
     mpnn_rejected: bool = False
@@ -442,7 +442,7 @@ def run(options: Options) -> int:
         DesignWriter,
         run_designs,
     )
-    from foldjet.design.prefetch import prefetch
+    from foldjet.design.shared.prefetch import prefetch
 
     writer = DesignWriter(options.out)  # forked before CUDA exists
     sequence_stage = None
@@ -457,7 +457,7 @@ def run(options: Options) -> int:
 
     marks["imports"] = time.time()
     device = torch.device("cuda")
-    from foldjet.design.loading import warm_cublas, warm_the_card
+    from foldjet.design.shared.loading import warm_cublas, warm_the_card
 
     warm_the_card(
         device, lambda: warm_cublas(device)
@@ -476,7 +476,7 @@ def run(options: Options) -> int:
     marks["setup"] = time.time()
     sequence = None
     if options.mpnn is not None:
-        from foldjet.design.fused import stage_class
+        from foldjet.design.shared.fused import stage_class
 
         try:
             sequence_stage = stage_class(options.mpnn).from_keywords(options.mpnn)

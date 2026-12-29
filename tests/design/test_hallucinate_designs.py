@@ -15,12 +15,12 @@ from foldjet.design import bindcraft as bc
 from foldjet.design.hallucination import designs
 from foldjet.utils import seed as seeding
 
-#: ``foldjet.design.af2`` imports openfold's config, which imports ``ml_collections``:
+#: ``foldjet.design.models.af2`` imports openfold's config, which imports ``ml_collections``:
 #: a dependency of the AlphaFold environment, not of FoldJet. The one test below that
 #: reaches into the AF2 package skips where it is absent, rather than failing the file.
 needs_af2 = pytest.mark.skipif(
     importlib.util.find_spec("ml_collections") is None,
-    reason="foldjet.design.af2 needs ml_collections (the AlphaFold environment)",
+    reason="foldjet.design.models.af2 needs ml_collections (the AlphaFold environment)",
 )
 
 SMALL = {
@@ -91,7 +91,7 @@ def test_the_command_without_a_target_still_prints_the_procedure():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     result = CliRunner().invoke(design, ["hallucinate", "boltzdesign1", "--json"])
     assert result.exit_code == 0
@@ -102,7 +102,7 @@ def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
@@ -117,7 +117,7 @@ def test_dry_run_prints_the_procedure_even_with_a_target(tmp_path):
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
@@ -164,7 +164,7 @@ def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
 def test_ef2inv_names_what_it_needs_on_the_command_line():
     from click.testing import CliRunner
 
-    from foldjet.design.commands import hallucinate_command
+    from foldjet.design.cli.commands import hallucinate_command
 
     result = CliRunner().invoke(
         hallucinate_command,
@@ -176,8 +176,8 @@ def test_ef2inv_names_what_it_needs_on_the_command_line():
 
 @needs_af2
 def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
-    from foldjet.design.af2 import model as af2
-    from foldjet.design.af2._openfold.model import primitives
+    from foldjet.design.models.af2 import model as af2
+    from foldjet.design.models.af2._openfold.model import primitives
 
     original = primitives.trunc_normal_init_
     weights = torch.full((4, 4), 7.0)
@@ -194,7 +194,7 @@ def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
 
 @needs_af2
 def test_released_weights_build_also_skips_the_linear_default_draw_and_restores_it():
-    from foldjet.design.af2 import model as af2
+    from foldjet.design.models.af2 import model as af2
 
     with af2._released_weights_follow():
         layer = torch.nn.Linear(3, 3)
@@ -215,7 +215,7 @@ def test_released_weights_build_also_skips_the_linear_default_draw_and_restores_
 def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
     import numpy as np
 
-    from foldjet.design.af2 import read_released_arrays
+    from foldjet.design.models.af2 import read_released_arrays
 
     rng = np.random.default_rng(0)
     saved = {
@@ -232,7 +232,7 @@ def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
 
 def test_boltzdesign1_recycles_default_to_upstreams_zero():
     pytest.importorskip("rich_click")
-    from foldjet.design.commands import hallucinate_command
+    from foldjet.design.cli.commands import hallucinate_command
 
     option = next(p for p in hallucinate_command.params if p.name == "recycles")
     assert option.default == 0

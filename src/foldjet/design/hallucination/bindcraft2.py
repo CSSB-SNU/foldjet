@@ -249,7 +249,7 @@ def per_residue_iptm(
     the same expectation of the TM kernel over the aligned-error bins that the scalar
     ipTM is the maximum of, restricted to residue pairs of different chains.
     """
-    from foldjet.design.af2._openfold.utils.loss import (
+    from foldjet.design.models.af2._openfold.utils.loss import (
         _calculate_bin_centers,
     )
 

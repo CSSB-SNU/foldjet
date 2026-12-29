@@ -74,7 +74,7 @@ def test_no_direct_seed_handling_anywhere_in_foldjet():
 def test_the_scan_sees_the_files_it_is_about():
     names = {p.relative_to(SRC).as_posix() for p in _files()}
     assert {
-        "design/rfd4/core.py",
+        "design/models/rfd4/core.py",
         "models/execution.py",
         "diffusion/geometry/se3.py",
     } <= names
@@ -94,7 +94,7 @@ def test_the_old_module_is_gone():
 
 
 def test_deterministic_is_a_switch_with_a_per_model_default():
-    from foldjet.design import commands
+    from foldjet.design.cli import commands
 
     assert set(commands._DETERMINISTIC_BY_DEFAULT) >= {
         "pxdesign",

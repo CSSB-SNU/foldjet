@@ -23,13 +23,13 @@ import numpy as np
 import torch
 import yaml
 
-from foldjet.design import registry
 from foldjet.design.generation.sampler_base import (
     DesignWriter,
     group_by_bucket,
     plan_designs,
     write_design_cif,
 )
+from foldjet.design.shared import registry
 from foldjet.models.bucketing import DESIGN_TOKEN_BUCKET_SIZE
 from foldjet.utils.seed import sample_seed, seed_all
 
@@ -132,7 +132,7 @@ def get_backend(name: str) -> DesignBackend:
 
             register_backend("rfd4", rfd4_native.NativeRFD4Backend)
         elif key == "genie3":
-            from foldjet.design.genie3 import backend as genie3_backend
+            from foldjet.design.models.genie3 import backend as genie3_backend
 
             register_backend("genie3", genie3_backend.NativeGenie3Backend)
         elif key in NOT_NATIVE:
@@ -267,7 +267,7 @@ def run_native_generation(
 ) -> list[Path]:
     """Run the unified native generation pipeline for any registered model.
 
-    ``stage``: a :class:`foldjet.design.fused.SequenceStage` that takes every design as
+    ``stage``: a :class:`foldjet.design.shared.fused.SequenceStage` that takes every design as
     it is sampled (push form: this loop is the
     backend's, the stage runs on a thread beside it); the design files are written as
     without it.
@@ -291,13 +291,13 @@ def run_native_generation(
     def emit(design: GeneratedDesign, writer: DesignWriter) -> None:
         writer.submit(design, task.out_dir / f"{design.design_id}.cif")
         if stage is not None:
-            from foldjet.design.fused import structure_from_design
+            from foldjet.design.shared.fused import structure_from_design
 
             chains = design.chain_ids or []
             binder = (
                 (chains[-1],) if len(set(chains)) > 1 else ()
             )  # a design with a target: the last chain is the generated one
-            from foldjet.design.inputs import Options
+            from foldjet.design.shared.inputs import Options
 
             stage.paths[design.design_id] = str(
                 task.out_dir / f"{design.design_id}.cif"

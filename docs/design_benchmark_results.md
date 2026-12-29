@@ -539,7 +539,7 @@ Found and fixed on the way:
 Residual idle stretches at N=8, 2 lanes (stack samples, `prof_94607`, seconds after the first step mark): sampler ends 9.6; design writers 9.6-10.5 (0.9 s); inverse_folding 10.5-13.0 (dataloader first group 0.65 s, decode, group writer 0.5 s); lane 0 refold model load/move 13.2-16.0 (3 s), lane 1 first-call set-up until about 16; so about 6 s with the card below 50 % between the sampler and the first folding kernel, plus the sampler's own 6-8 s start ramp. 98 % steady is not reached (76-79 % at N=8, 90 % at N=32).
 ## BoltzGen training: the whole micro-batch as one CUDA graph (`w-bgt3`)
 
-`foldjet.design.boltzgen.micrograph`: `Boltz.training_step` (embedder, MSA, trunk, heads, diffusion, losses) **and its backward** are captured as one CUDA graph per
+`foldjet.design.models.boltzgen.micrograph`: `Boltz.training_step` (embedder, MSA, trunk, heads, diffusion, losses) **and its backward** are captured as one CUDA graph per
 `(recycling_steps, sampling_steps, batch shapes)`; parameter gradients accumulate inside the graph into the `OwnedGrads` buffers (`param.grad`), the loss is divided by
 `accumulate_grad_batches` inside it, the optimiser / clipping / EMA / logging stay outside, losses are cloned only at logging steps. All shapes of the run
 (4 recycling draws x 6 atom buckets 1536..4096 x the 2 `fake_atom_mask` dtypes the loader produces = 48 graphs, 29 s once) are captured at the start (`micro_prewarm`), so no capture lands in the steady window.
@@ -604,7 +604,7 @@ run-to-run nondeterminism of the step, not the prewarm.
 ### BoltzGen training: the recycling passes as graphs of their own (2026-12-21, H100 node02, `w-bgt2`; logs `$HOME/fj-w-bgt5-logs/`)
 
 48 captured graphs (4 recycling draws x 6 atom buckets x 2 `fake_atom_mask` dtypes) were most of the 20 s prewarm. The recycling count only repeats a no-gradient
-pass, so it is no longer part of a graph's name (`foldjet.design.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `runtime.off=micro_split` selects the
+pass, so it is no longer part of a graph's name (`foldjet.design.models.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `runtime.off=micro_split` selects the
 48-graph path, `runtime.off=micro_dtype` keeps the two mask dtypes apart):
 
 * micro-batch graph (per atom bucket): `Boltz.training_step` with `recycling_steps = 0` and its backward, whose single (differentiated) pass reads the previous

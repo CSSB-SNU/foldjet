@@ -14,7 +14,7 @@ import sys
 import torch
 from torch.profiler import ProfilerActivity, profile, record_function
 
-from foldjet.design.pxdesign import core
+from foldjet.design.models.pxdesign import core
 
 core._GraphedStep._usable = lambda self, varying: False
 

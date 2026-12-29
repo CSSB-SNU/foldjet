@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-rfd4_train = pytest.importorskip("foldjet.design.rfd4.train")
+rfd4_train = pytest.importorskip("foldjet.design.models.rfd4.train")
 
 WEIGHTS = os.environ.get("FOLDJET_RFD4_WEIGHTS")
 #: a directory that holds upstream's ``test_dataset/``
@@ -91,7 +91,7 @@ def test_lora_adapter_reaches_the_tied_engine_layer():
     """The engine reads a projection's weight directly: the adapter must be in it."""
     torch = pytest.importorskip("torch")
     peft = pytest.importorskip("peft")
-    rfd4 = pytest.importorskip("foldjet.design.rfd4")
+    rfd4 = pytest.importorskip("foldjet.design.models.rfd4")
 
     class Attention(torch.nn.Module):
         def __init__(self) -> None:

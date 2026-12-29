@@ -9,7 +9,7 @@ micro-batch) and nothing aliasing a graph."""
 import pytest
 import torch
 
-from foldjet.design.boltzgen import train as t
+from foldjet.design.models.boltzgen import train as t
 from foldjet.models.execution import make_graphed_accumulating
 
 pytestmark = pytest.mark.skipif(
@@ -117,7 +117,7 @@ def test_two_graphs_sharing_parameters_interleaved():
 def test_unused_parameter_gets_no_gradient_and_packed_halves_land_in_the_fused_rows(
     monkeypatch,
 ):
-    from foldjet.design.boltzgen import core
+    from foldjet.design.models.boltzgen import core
 
     fused = torch.nn.Parameter(torch.randn(8, 4, device="cuda"))
     halves = tuple(

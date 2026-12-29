@@ -34,7 +34,7 @@ exit, so upstream's design loop, its loss, its sampler and its output files are
 untouched.
 
 The tying, the backend choice, the bucket and the ``connect`` contextmanager itself are
-:mod:`foldjet.design.connector`, the contract every design connector shares; what is
+:mod:`foldjet.design.shared.connector`, the contract every design connector shares; what is
 here is ESMFold2's own: the leaf maps, the grad-route length contract and the memory
 plan (``recompute``).
 """
@@ -48,7 +48,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.config import get_config
-from foldjet.design import connector
+from foldjet.design.shared import connector
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -116,7 +116,7 @@ BLOCK_PACKED: dict[str, tuple[str, ...]] = {
 }
 
 #: CUDA capability -> the engine backend of these blocks: the diffusion models' one table
-#: (:data:`foldjet.design.connector.GENERATIVE_BACKENDS`), the cards the blocks were measured on.
+#: (:data:`foldjet.design.shared.connector.GENERATIVE_BACKENDS`), the cards the blocks were measured on.
 _BACKENDS = connector.GENERATIVE_BACKENDS
 
 #: The design bucket: tokens are padded up to a multiple of this before the blocks.
@@ -399,9 +399,9 @@ def predictor(
     """Give ESMFold2 the interface the shared hallucination loop folds with.
 
     The loop hands ``[L, 20]`` over AlphaFold's restypes and asks for something that
-    satisfies :class:`foldjet.design.readout.Predicted`; this is the two statements
+    satisfies :class:`foldjet.design.shared.readout.Predicted`; this is the two statements
     between those -- :data:`DESIGN_PAD` onto the model's vocabulary, and the model's
-    output dictionary read as a :class:`~foldjet.design.readout.Prediction`.
+    output dictionary read as a :class:`~foldjet.design.shared.readout.Prediction`.
 
     ``num_recycles`` is ESMFold2's ``num_loops``, which is what the cookbook varies
     (``fold_and_get_distogram(..., num_loops=1)``). ``num_sampling_steps`` and ``seed``
@@ -412,7 +412,7 @@ def predictor(
     the structure one: it is a second *gradient*, separately normalised, not a second
     loss term (see :func:`pseudo_perplexity_gradient`).
     """
-    from foldjet.design.readout import Prediction
+    from foldjet.design.shared.readout import Prediction
 
     def fold(
         feats: dict[str, torch.Tensor],
@@ -707,9 +707,9 @@ def lean_imports(*, cueq: bool = False) -> Iterator[None]:
     ``set_kernel_backend("cuequivariance")``, the baseline this connector is measured
     against). Without it ``CUE_AVAILABLE`` is False in upstream's modelling file and
     selecting that backend raises upstream's "not installed" error. See
-    :mod:`foldjet.design.lean_imports` for what is stubbed and how a wrong claim fails.
+    :mod:`foldjet.design.shared.lean_imports` for what is stubbed and how a wrong claim fails.
     """
-    from foldjet.design import lean_imports as lean
+    from foldjet.design.shared import lean_imports as lean
 
     with contextlib.ExitStack() as stack:
         stack.enter_context(lean.stubbed(_STUBS))

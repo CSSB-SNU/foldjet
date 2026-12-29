@@ -165,7 +165,7 @@ def run_kit(mode: str, n: int, reps: int, length: int, work: Path) -> None:
 
 
 def foldjet_present() -> bool:
-    cli = (FJ_WT / "src/foldjet/design/cli.py").read_text()
+    cli = (FJ_WT / "src/foldjet/design/cli/__init__.py").read_text()
     return "genie3" in cli and (FJ_WT / "src/foldjet/design/genie3").is_dir()
 
 

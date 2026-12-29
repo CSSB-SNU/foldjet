@@ -474,7 +474,7 @@ def _base_loader_function(
         sharding_pattern,
     )
     cfg = _resolve_parse_config(parser_args, assembly_id, path, altloc_seed=altloc_seed)
-    from foldjet.design.dataloader import get_structure_cache
+    from foldjet.design.shared.dataloader import get_structure_cache
 
     def _copy_parsed(p: dict[str, Any]) -> dict[str, Any]:
         return {

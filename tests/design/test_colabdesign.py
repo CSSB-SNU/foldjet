@@ -18,7 +18,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from foldjet.design import colabdesign_options
+from foldjet.design.cli import colabdesign_options
 from foldjet.design.hallucination import colabdesign as cd
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination import optim, supervised

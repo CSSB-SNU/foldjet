@@ -6,7 +6,7 @@ import time
 
 import torch
 
-from foldjet.design.esm3.generate import Esm3
+from foldjet.design.models.esm3.generate import Esm3
 
 LEN = int(sys.argv[2])
 B = int(sys.argv[3]) if len(sys.argv) > 3 else 16

@@ -9,7 +9,9 @@ import sys
 import pytest
 import rich_click as click
 
-from foldjet.design import cli, commands, options, registry
+from foldjet.design import cli
+from foldjet.design.cli import commands, options
+from foldjet.design.shared import registry
 
 
 def test_the_registry_has_one_row_per_model_and_every_model_is_listed_once():
@@ -110,7 +112,7 @@ def test_user_errors_turns_a_library_failure_into_a_click_error_and_leaves_the_r
 def test_the_command_line_layer_imports_no_torch():
     """``foldjet design --help`` must stay light: the registry, the options and both command modules load without torch."""
     code = (
-        "import sys; import foldjet.design.commands, foldjet.design.cli, foldjet.design.registry, foldjet.design.options; "
+        "import sys; import foldjet.design.cli.commands, foldjet.design.cli, foldjet.design.shared.registry, foldjet.design.cli.options; "
         "assert 'torch' not in sys.modules, 'torch imported'"
     )
     done = subprocess.run(

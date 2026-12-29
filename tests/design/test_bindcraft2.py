@@ -16,12 +16,12 @@ from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination.spec import BINDCRAFT, BINDCRAFT2, SPECS
 
-#: ``foldjet.design.af2`` imports openfold's config, which imports ``ml_collections``:
+#: ``foldjet.design.models.af2`` imports openfold's config, which imports ``ml_collections``:
 #: a dependency of the AlphaFold environment, not of FoldJet. The tests below that
 #: reach into the AF2 package skip where it is absent, rather than failing the file.
 needs_af2 = pytest.mark.skipif(
     importlib.util.find_spec("ml_collections") is None,
-    reason="foldjet.design.af2 needs ml_collections (the AlphaFold environment)",
+    reason="foldjet.design.models.af2 needs ml_collections (the AlphaFold environment)",
 )
 
 
@@ -95,7 +95,7 @@ def test_interface_weights_normalised():
 
 @needs_af2
 def test_padded_length():
-    from foldjet.design.af2.features import padded_length
+    from foldjet.design.models.af2.features import padded_length
 
     assert padded_length(215, 64) == 256
     assert padded_length(192, 64) == 192
@@ -118,7 +118,7 @@ def test_activation_checkpointing_is_decided_on_the_padded_length():
 
 @needs_af2
 def test_pad_features_masks_the_padding_and_keeps_the_real_rows():
-    from foldjet.design.af2.features import binder_features, pad_features
+    from foldjet.design.models.af2.features import binder_features, pad_features
 
     target = 6
     feats = binder_features(
@@ -521,8 +521,8 @@ def test_a_replay_does_not_hand_back_the_previous_candidates_buffers():
 
 @needs_af2
 def test_backend_line_counts_engine_modules_in_the_one_format():
-    from foldjet.design import report
-    from foldjet.design.af2.connect import backend_modules
+    from foldjet.design.models.af2.connect import backend_modules
+    from foldjet.design.shared import report
 
     taken = {}
     for block in range(2):  # a pair stack's five operations, then the MSA side

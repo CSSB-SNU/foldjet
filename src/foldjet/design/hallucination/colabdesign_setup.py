@@ -139,7 +139,7 @@ def _repeat_pos(pos: np.ndarray, copies: int, length: int) -> np.ndarray:
 def _complex(
     lengths: list[int], entities: list[int], residue_index: np.ndarray, device: Any
 ) -> dict[str, Any]:
-    from foldjet.design.af2.features import blank_features
+    from foldjet.design.models.af2.features import blank_features
 
     feats = blank_features(lengths, entity_ids=entities, device=device)
     feats["residue_index"] = torch.as_tensor(
@@ -213,7 +213,7 @@ def colabdesign_setup(
     for ``binder``. ``pos`` / ``fix_pos`` / ``hotspots`` are ColabDesign's position
     strings. ``weights`` overrides the protocol's loss weights; ``omit`` is ``rm_aa``.
     """
-    from foldjet.design.af2 import binder_features
+    from foldjet.design.models.af2 import binder_features
 
     if protocol not in cd.PROTOCOLS:
         msg = f"unknown protocol {protocol!r}; expected one of {cd.PROTOCOLS}"

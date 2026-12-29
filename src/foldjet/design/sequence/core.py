@@ -23,15 +23,15 @@ What is deliberately NOT shared: the decode itself. Sampling owns a CUDA-graphed
 one-position step, a logit bias, an omission mask and a temperature; scoring owns an
 average over several decoding orders. Neither has anything to say to the other.
 
-MPNN takes no *connector* from :mod:`foldjet.design.connector`, and must not: a
+MPNN takes no *connector* from :mod:`foldjet.design.shared.connector`, and must not: a
 connector exists to put the engine's kernels under an upstream model running in this
 process, and there is no upstream model here. It does take that module's bucket
-(``BUCKET``, ``pad_to``, through :func:`foldjet.design.structure.bucketed`), because
+(``BUCKET``, ``pad_to``, through :func:`foldjet.design.shared.structure.bucketed`), because
 the length a kernel sees is one question for the whole package and one answer to it
 is better than two. :mod:`foldjet_engine.modules.mpnn` **is** the
 model, and the released checkpoint loads straight into it -- which is also why this
 capability has no spec. ProteinMPNN and LigandMPNN are told apart by the contents of
-the file a run is given (:func:`foldjet.design.mpnn.load_model`), so the model is
+the file a run is given (:func:`foldjet.design.models.mpnn.load_model`), so the model is
 already data and a table of rows would only repeat the checkpoint.
 """
 
@@ -42,13 +42,13 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
-from foldjet.design.structure import ALPHABET, nearest_ligand_atoms
+from foldjet.design.shared.structure import ALPHABET, nearest_ligand_atoms
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from foldjet.design.structure import Structure
+    from foldjet.design.shared.structure import Structure
 
 __all__ = [
     "ALPHABET",

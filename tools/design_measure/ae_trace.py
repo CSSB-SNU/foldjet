@@ -19,7 +19,7 @@ import sys
 
 import torch
 
-from foldjet.design.rfd4 import ae_train
+from foldjet.design.models.rfd4 import ae_train
 
 _PATCHED = ae_train.graph_training_step
 

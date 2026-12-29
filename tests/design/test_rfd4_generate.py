@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-rfd4 = pytest.importorskip("foldjet.design.rfd4")
+rfd4 = pytest.importorskip("foldjet.design.models.rfd4")
 
 
 def test_arguments_pad_to_the_engine_lengths_and_let_overrides_win(tmp_path):
@@ -82,7 +82,7 @@ def test_network_graph_layout_follows_shapes_and_scalars_not_values():
     import torch
     from torch.utils._pytree import tree_flatten
 
-    from foldjet.design.rfd4 import NetworkRunner
+    from foldjet.design.models.rfd4 import NetworkRunner
 
     def key(batch: dict) -> tuple:
         leaves, spec = tree_flatten(batch)

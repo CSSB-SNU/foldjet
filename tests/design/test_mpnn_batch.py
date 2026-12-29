@@ -7,8 +7,8 @@ backbone (``backbone_seed``), on CPU with random weights, in the same bucket and
 import numpy as np
 import pytest
 
-from foldjet.design import inputs
-from foldjet.design.prefetch import Readahead, ReadError, read_backbone
+from foldjet.design.shared import inputs
+from foldjet.design.shared.prefetch import Readahead, ReadError, read_backbone
 
 
 def write_pdb(path, residues, seed, *, ligand=False):
@@ -133,7 +133,7 @@ def test_readahead_without_fork_reads_in_process(folder, monkeypatch):
 def _model(*, ligand):
     torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design import mpnn
+    from foldjet.design.models import mpnn
 
     torch.manual_seed(0)
     if ligand:
@@ -240,7 +240,8 @@ def test_an_unreadable_backbone_fails_alone(folder, tmp_path):
 
 
 def test_scores_match_the_single_structure_score(folder):
-    from foldjet.design import mpnn, mpnn_batch
+    from foldjet.design import mpnn_batch
+    from foldjet.design.models import mpnn
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)
@@ -271,7 +272,7 @@ def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, wo
     """Helpers that fill shared slots (no unpickling in the parent) give the same scores bit for bit."""
     pytest.importorskip("torch")
     from foldjet.design import mpnn_batch
-    from foldjet.design.mpnn.fast import Arena, FastReader
+    from foldjet.design.models.mpnn.fast import Arena, FastReader
 
     paths = inputs.expand([str(folder)])
     names = [p.stem for p in paths]
@@ -304,7 +305,7 @@ def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, wo
 def test_more_than_one_structure_needs_an_output_directory(folder):
     import rich_click as click
 
-    from foldjet.design.commands import _backbones
+    from foldjet.design.cli.commands import _backbones
 
     with pytest.raises(click.UsageError, match="--out-dir"):
         _backbones((folder,), (), (), None)
@@ -313,7 +314,7 @@ def test_more_than_one_structure_needs_an_output_directory(folder):
 
 
 def test_the_single_structure_call_is_unchanged(folder):
-    from foldjet.design.commands import _backbones
+    from foldjet.design.cli.commands import _backbones
 
     assert _backbones((folder / "a.pdb",), (), (), None) is None
     assert [b.path.name for b in _backbones((folder,), (), (), folder / "out")] == [
@@ -514,7 +515,8 @@ def test_exact_is_one_backbone_per_batch(folder):
 
 
 def test_score_options_per_backbone(folder):
-    from foldjet.design import mpnn, mpnn_batch
+    from foldjet.design import mpnn_batch
+    from foldjet.design.models import mpnn
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)

@@ -65,11 +65,11 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.config import get_config
-from foldjet.design.graphs import capture_step as capture_one_graph
 from foldjet.design.hallucination._nvtx import phase
 from foldjet.design.hallucination.loop import norm_seq_grad
 from foldjet.design.hallucination.losses import weighted_total
 from foldjet.design.hallucination.optimiser import apgm_next
+from foldjet.design.shared.graphs import capture_step as capture_one_graph
 
 #: Wall-clock marks (epoch s) for ``design.hallucination.timings``; filled only when it is set.
 MARKS: dict[str, float] = {}

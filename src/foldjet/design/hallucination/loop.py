@@ -36,7 +36,7 @@ that have none.
 
 The predictor is any callable with the AF2 network's interface,
 ``model(feats, soft_sequence=..., num_recycles=...)`` returning something that
-satisfies :class:`foldjet.design.readout.Predicted`, so the loop can be exercised
+satisfies :class:`foldjet.design.shared.readout.Predicted`, so the loop can be exercised
 against a stub. Three things cross that interface and are handed over beside it: which
 of a release's parameter sets a step runs (``select_models``), whether the trunk runs
 with dropout (:attr:`Stage.dropout`), and whatever the predictor needs in its own
@@ -78,7 +78,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from foldjet.design.hallucination.spec import HallucinationSpec
-    from foldjet.design.readout import Predicted
+    from foldjet.design.shared.readout import Predicted
 
     #: What :attr:`Hallucination.extra_gradients` is: given the loop, the step's
     #: parameters and its options, the ``(weight, gradient)`` terms to add to the

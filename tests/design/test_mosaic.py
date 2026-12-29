@@ -24,7 +24,7 @@ from foldjet.design.hallucination.losses import (
     offset_from_residue_index,
 )
 from foldjet.design.hallucination.spec import MODELS, MOSAIC, spec_for
-from foldjet.design.readout import MOSAIC_BOLTZ2_BINS, Prediction
+from foldjet.design.shared.readout import MOSAIC_BOLTZ2_BINS, Prediction
 
 BINS = np.linspace(2.0, 22.0, 64)
 

@@ -6,7 +6,7 @@ The released-weight comparison against the original is not part of the suite.
 import numpy as np
 import pytest
 
-from foldjet.design.structure import nearest_ligand_atoms, read_structure
+from foldjet.design.shared.structure import nearest_ligand_atoms, read_structure
 
 
 def _line(atom: tuple, xyz: np.ndarray, icode: str = " ") -> str:
@@ -73,7 +73,7 @@ def test_read_structure(pdb):
 def test_score_cpu(pdb, ligand):
     torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design import mpnn
+    from foldjet.design.models import mpnn
 
     torch.manual_seed(0)
     if ligand:
@@ -101,8 +101,8 @@ def test_score_graph_equals_eager(pdb):
     pytest.importorskip("foldjet_engine.modules.mpnn")
     if not torch.cuda.is_available():
         pytest.skip("the capture needs a GPU")
-    from foldjet.design import mpnn
-    from foldjet.design.mpnn import core
+    from foldjet.design.models import mpnn
+    from foldjet.design.models.mpnn import core
 
     torch.manual_seed(0)
     built = mpnn.ProteinMPNN(mpnn.ProteinMPNNConfig(k_neighbors=48, neighbor_scale=30))

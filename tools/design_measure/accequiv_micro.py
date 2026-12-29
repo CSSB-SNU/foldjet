@@ -15,9 +15,9 @@ from pathlib import Path
 import torch
 from foldjet_engine.kernels import _capture
 
-from foldjet.design import boltzgen
 from foldjet.design import boltzgen_train as bt
-from foldjet.design.boltzgen import micrograph
+from foldjet.design.models import boltzgen
+from foldjet.design.models.boltzgen import micrograph
 from foldjet.utils import seed as _seed
 
 ap = argparse.ArgumentParser()
@@ -135,7 +135,7 @@ conns = [
     lambda m: boltzgen.connect_transitions(m),
     lambda m: boltzgen.connect_distance_encoder(m),
     lambda m: __import__(
-        "foldjet.design.boltzgen.syncfree", fromlist=["x"]
+        "foldjet.design.models.boltzgen.syncfree", fromlist=["x"]
     ).syncfree_training(),
 ]
 with contextlib.ExitStack() as st:

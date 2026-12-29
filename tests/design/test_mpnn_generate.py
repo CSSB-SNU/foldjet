@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from foldjet.design.structure import ALPHABET, read_structure
+from foldjet.design.shared.structure import ALPHABET, read_structure
 
 
 @pytest.fixture
@@ -45,7 +45,7 @@ def structure(pdb):
 def _model(*, ligand: bool) -> Any:
     torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design import mpnn
+    from foldjet.design.models import mpnn
 
     torch.manual_seed(0)
     if ligand:
@@ -57,14 +57,15 @@ def _model(*, ligand: bool) -> Any:
 
 def _unbucketed(monkeypatch) -> None:
     """Take the bucket out of both sequence paths, to compare against."""
-    from foldjet.design import mpnn, mpnn_generate
+    from foldjet.design import mpnn_generate
+    from foldjet.design.models import mpnn
 
     for module in (mpnn, mpnn_generate):
         monkeypatch.setattr(module, "bucketed", lambda s, multiple=64: s)
 
 
 def test_bucketed_pads_to_a_whole_bucket(structure):
-    from foldjet.design.structure import BUCKET, bucketed
+    from foldjet.design.shared.structure import BUCKET, bucketed
 
     assert BUCKET == 64
     length = len(structure.sequence)
@@ -87,7 +88,7 @@ def test_bucketed_pads_to_a_whole_bucket(structure):
 
 
 def test_bucketed_leaves_a_whole_bucket_alone(structure):
-    from foldjet.design.structure import bucketed
+    from foldjet.design.shared.structure import bucketed
 
     assert bucketed(structure, len(structure.sequence)) is structure
     assert bucketed(structure, 1) is structure
@@ -130,7 +131,7 @@ def test_the_bucket_changes_no_design(structure, ligand, monkeypatch):
 
 def test_the_bucket_changes_no_score(structure, monkeypatch):
     """The scoring path pads the same way, to the same numbers."""
-    from foldjet.design import mpnn
+    from foldjet.design.models import mpnn
 
     def run() -> list:
         model = _model(ligand=False)
@@ -209,7 +210,8 @@ def test_generate_cpu(structure, ligand):
 def test_generate_is_the_scoring_path(structure, ligand):
     """The step's conditional log-probabilities are the teacher-forced ones."""
     torch = pytest.importorskip("torch")
-    from foldjet.design import mpnn, mpnn_generate
+    from foldjet.design import mpnn_generate
+    from foldjet.design.models import mpnn
     from foldjet.design.sequence import core  # the ligand inputs both paths build
 
     model = _model(ligand=ligand)

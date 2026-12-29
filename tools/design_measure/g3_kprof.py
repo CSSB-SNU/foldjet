@@ -7,16 +7,16 @@ from pathlib import Path
 import torch
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.genie3.backend import load_model
-from foldjet.design.genie3.model import build_static
-from foldjet.design.genie3.sampler import DDIMConfig, Run
+from foldjet.design.models.genie3.backend import load_model
+from foldjet.design.models.genie3.model import build_static
+from foldjet.design.models.genie3.sampler import DDIMConfig, Run
 
 B = int(sys.argv[1]) if len(sys.argv) > 1 else 16
 L = int(sys.argv[2]) if len(sys.argv) > 2 else 100
 PREC = sys.argv[3] if len(sys.argv) > 3 else "bf16"
 N = (L + 63) // 64 * 64
 if __import__("os").environ.get("TIGHT"):
-    from foldjet.design.genie3.backend import tight_extent
+    from foldjet.design.models.genie3.backend import tight_extent
 
     N = tight_extent(L, N, 10)
 dev = torch.device("cuda")

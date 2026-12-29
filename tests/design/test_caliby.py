@@ -16,8 +16,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("foldjet_engine.modules.mpnn")
 
-from foldjet.design.caliby import core, generate, sampler
-from foldjet.design.structure import read_structure
+from foldjet.design.models.caliby import core, generate, sampler
+from foldjet.design.shared.structure import read_structure
 
 N_STATES = core.N_STATES
 
@@ -266,7 +266,7 @@ def model():
 
 
 def test_potts_head_is_symmetric_and_zero_sum(model, structure):
-    from foldjet.design.structure import bucketed
+    from foldjet.design.shared.structure import bucketed
 
     padded = bucketed(structure, 64)
     parts = generate._arrays(padded, torch.device("cpu"))
@@ -401,8 +401,8 @@ def test_the_fused_stage_samples_pulled_and_pushed_designs_with_the_standalone_s
     model, structure, tmp_path
 ):
     """``--mpnn-model caliby``: the stage a generator feeds writes the same files as ``design_one`` and counts ok / failed per design."""
-    from foldjet.design import fused
-    from foldjet.design.caliby import run
+    from foldjet.design.models.caliby import run
+    from foldjet.design.shared import fused
 
     assert fused.stage_class({"caliby": {}}) is run.CalibyStage
     assert fused.stage_class({}) is fused.SequenceStage

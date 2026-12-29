@@ -8,10 +8,10 @@ import pickle
 import pytest
 import torch
 
-genie3 = pytest.importorskip("foldjet.design.genie3")
-from foldjet.design.genie3 import checkpoint
-from foldjet.design.genie3 import model as gm
-from foldjet.design.genie3 import sampler as gs
+genie3 = pytest.importorskip("foldjet.design.models.genie3")
+from foldjet.design.models.genie3 import checkpoint
+from foldjet.design.models.genie3 import model as gm
+from foldjet.design.models.genie3 import sampler as gs
 
 
 class _Evil:
@@ -152,8 +152,8 @@ def test_padding_does_not_change_a_design(variant):
 
 
 def test_model_is_registered_as_native_with_terms():
-    from foldjet.design import terms
     from foldjet.design.generation import native
+    from foldjet.design.shared import terms
 
     assert "genie3" in native.NATIVE_MODELS
     assert terms.REGISTRY["genie3"].accept_required is False
@@ -228,7 +228,7 @@ def test_bf16_pair_stack_matches_fp32_and_lean_glue_is_identical():
 def test_tight_extent_matches_bucket_extent_and_fp32():
     """The tight extent (``n_global + n`` a multiple of 8, no tail; L = 100 in the 128 bucket runs at 102 tokens, 112 pair rows instead of 144; L = 103 at 110 tokens, 120 rows, not 128) gives the valid
     tokens of the bucket extent to bf16 rounding, and is as close to the fp32 model as the bucket extent is."""
-    from foldjet.design.genie3.backend import tight_extent
+    from foldjet.design.models.genie3.backend import tight_extent
 
     assert tight_extent(100, 128, 10) == 102
     assert tight_extent(103, 128, 10) == 110

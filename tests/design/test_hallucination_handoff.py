@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from foldjet.design import fused
 from foldjet.design.hallucination import designs, handoff
-from foldjet.design.mpnn import settings as mpnn_settings
-from foldjet.design.structure import read_structure
+from foldjet.design.models.mpnn import settings as mpnn_settings
+from foldjet.design.shared import fused
+from foldjet.design.shared.structure import read_structure
 
 
 def _payload(length_target=14, length_binder=9, seed=0, holes=True):
@@ -104,7 +104,7 @@ def test_atom_interface_is_any_heavy_atom_within_the_distance_of_the_other_chain
 
 
 def test_atom_interface_needs_atoms():
-    from foldjet.design.structure import Structure
+    from foldjet.design.shared.structure import Structure
 
     bare = Structure(
         backbone=np.zeros((2, 4, 3), np.float32),

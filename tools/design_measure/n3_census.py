@@ -66,7 +66,7 @@ torch.nn.modules.module.register_module_forward_pre_hook(lambda m, a: pre(m, a))
 def report() -> None:
     from foldjet_engine import _switches as _s
 
-    from foldjet.design import connector as _c
+    from foldjet.design.shared import connector as _c
 
     print("N3DBG", _s.snapshot(), _c.fine_bucket(), _c.tight_extent_on(), flush=True)
     for k, r in sorted(rec.items()):
@@ -237,7 +237,7 @@ if _OPT["steps"]:
     atexit.register(_report_steps)
 if _OPT["tight"]:
     _n = _OPT["tight"]
-    from foldjet.design import connector as _connector
+    from foldjet.design.shared import connector as _connector
     from foldjet.models import bucketing as _bucketing
 
     _connector.BUCKET = _n

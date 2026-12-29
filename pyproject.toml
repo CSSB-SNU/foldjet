@@ -137,7 +137,7 @@ target-version = "py312"
 extend-exclude = [
   "tools/typings",
   "src/foldjet/modules/esmc",            # vendored ESM C, kept as upstream wrote it
-  "src/foldjet/design/af2/_openfold",    # vendored OpenFold (Apache-2.0): see its NOTICE.md for the five edits
+  "src/foldjet/design/models/af2/_openfold",    # vendored OpenFold (Apache-2.0): see its NOTICE.md for the five edits
   # Generated data, no code: the first line of each names the generator. Linting or formatting them only
   # makes the next regeneration a diff of quotes and line breaks.
   "src/foldjet/structure/_aw_constants.py",

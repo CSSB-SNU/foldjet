@@ -17,7 +17,7 @@ What is here is only what no other hallucination program has:
   ef2inv has anything of the kind (BoltzDesign1 filters after the whole run, on ipTM),
   so :func:`verdict` is BindCraft's and is not in the loop.
 
-The network is :class:`foldjet.design.af2.AF2Multimer`, whose ``AF2Output`` satisfies
+The network is :class:`foldjet.design.models.af2.AF2Multimer`, whose ``AF2Output`` satisfies
 the prediction contract unchanged.
 
 One piece of BindCraft is deliberately absent: ``optimise_beta``. Upstream writes the

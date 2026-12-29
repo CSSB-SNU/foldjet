@@ -12,8 +12,8 @@ from apnovo_bench import synthetic
 from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.apnovo.runner import Run
-from foldjet.design.apnovo.sampler import SamplingConfig
+from foldjet.design.models.apnovo.runner import Run
+from foldjet.design.models.apnovo.sampler import SamplingConfig
 
 
 def main() -> None:

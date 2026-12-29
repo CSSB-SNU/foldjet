@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from foldjet.design.boltzgen import lanes
+from foldjet.design.models.boltzgen import lanes
 
 
 def _base(count: int, items: int, chunk: int = 10) -> lanes.Lane:
@@ -54,7 +54,7 @@ def test_positions_are_the_design_numbers_in_a_lane(monkeypatch: pytest.MonkeyPa
 def test_a_writer_fallback_gets_host_tensors_back():
     import torch
 
-    from foldjet.design.boltzgen import core
+    from foldjet.design.models.boltzgen import core
 
     value = {
         "coords": torch.arange(6.0).reshape(2, 3),

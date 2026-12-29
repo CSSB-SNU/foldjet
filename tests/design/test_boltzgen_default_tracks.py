@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from foldjet.design import boltzgen as b
+from foldjet.design.models import boltzgen as b
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (9, 0),

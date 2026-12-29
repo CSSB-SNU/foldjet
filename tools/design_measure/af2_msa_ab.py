@@ -11,8 +11,10 @@ import statistics
 
 import torch
 
-connect = importlib.import_module("foldjet.design.af2.connect")
-from foldjet.design.af2._openfold.model.msa import MSARowAttentionWithPairBias as OFRow
+connect = importlib.import_module("foldjet.design.models.af2.connect")
+from foldjet.design.models.af2._openfold.model.msa import (
+    MSARowAttentionWithPairBias as OFRow,
+)
 
 p = argparse.ArgumentParser()
 p.add_argument("--lengths", type=int, nargs="+", default=[256, 512])

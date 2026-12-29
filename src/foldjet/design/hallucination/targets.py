@@ -33,8 +33,8 @@ from foldjet.design.hallucination import Hallucination, spec_for
 from foldjet.design.hallucination import bindcraft as bc
 from foldjet.design.hallucination import bindcraft2 as bc2
 from foldjet.design.hallucination._nvtx import phase
-from foldjet.design.mpnn_backend import mpnn_backend
-from foldjet.design.residues import AA_ONE, ATOM37_ORDER, THREE_TO_ONE
+from foldjet.design.shared.mpnn_backend import mpnn_backend
+from foldjet.design.shared.residues import AA_ONE, ATOM37_ORDER, THREE_TO_ONE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -101,7 +101,7 @@ class Setup:
 
 def read_chain(path: str | Path, chain: str) -> dict[str, np.ndarray | str]:
     """One protein chain of a structure file as AlphaFold atom37 arrays."""
-    from foldjet.design.structure import read_atoms
+    from foldjet.design.shared.structure import read_atoms
 
     atoms = read_atoms(path)
     atoms = atoms[(atoms.chain_id == chain) & ~atoms.hetero]
@@ -160,7 +160,7 @@ def bindcraft_setup(
     ``force_checkpointing``: activation checkpointing on whatever the length (several lanes: one backward per lane must
     fit next to the others).
     """
-    from foldjet.design.af2 import binder_features
+    from foldjet.design.models.af2 import binder_features
 
     notes: list[str] = []
     if version == 2:
@@ -245,13 +245,13 @@ def load_af2(
 
     With several sets one is drawn per step: they are held on the device and one flat
     buffer each, and ``select`` copies the drawn set into the module's live storage
-    (:class:`~foldjet.design.af2.model.AF2FlatBank`), so a captured step replays under
+    (:class:`~foldjet.design.models.af2.model.AF2FlatBank`), so a captured step replays under
     whichever was drawn. Built here, before ``connect`` takes its row views of the fused
     projections. ``select`` is ``None`` with a single set.
     """
     from concurrent.futures import ThreadPoolExecutor
 
-    from foldjet.design.af2 import (
+    from foldjet.design.models.af2 import (
         AF2FlatBank,
         AF2Multimer,
         read_released_arrays,
@@ -317,13 +317,13 @@ def finish_af2(
     Activation checkpointing, the engine connector (``graph``: connected inside the
     capture) and the backend line -- one place for BindCraft, BindCraft2 and ColabDesign.
     """
-    from foldjet.design import report
-    from foldjet.design.af2 import connect as af2_connect
-    from foldjet.design.af2.connect import (
+    from foldjet.design.models.af2 import connect as af2_connect
+    from foldjet.design.models.af2.connect import (
         backend_modules as af2_connect_modules,
     )
-    from foldjet.design.af2.features import padded_length
-    from foldjet.design.connector import af2_extent
+    from foldjet.design.models.af2.features import padded_length
+    from foldjet.design.shared import report
+    from foldjet.design.shared.connector import af2_extent
 
     # activation checkpointing recomputes the trunk in the backward (about 11 % of a
     # step); a short enough complex fits one lane's whole backward in memory, so it is
@@ -489,7 +489,7 @@ def _native_featurise_chains(
     )
     query = FoldInput(name="hallucination", chains=chains, rng_seeds=(seed,))
     ccd = _load_native_ccd()
-    from foldjet.design.connector import BUCKET, fine_bucket
+    from foldjet.design.shared.connector import BUCKET, fine_bucket
     from foldjet.models.bucketing import design_token_bucket
 
     total_toks = sum(len(s) for _, s in sequences)
@@ -611,7 +611,7 @@ def _native_af3_distogram_fold(
     masked either way, so the real block is the same). The engine TriMul's row-padded plane and the transition serve those rows.
     """
     from foldjet.data.features import dense_batch as feat_batch
-    from foldjet.design.readout import Prediction
+    from foldjet.design.shared.readout import Prediction
 
     total_len = target_len + binder_len
     cached_batch: dict[int, Any] = {}
@@ -897,8 +897,8 @@ def _boltz_distogram_setup(
     model adds is its spec row (``model_name``), the residue its placeholder binder is
     featurised as, and whether the designed sequence reaches the family's residue inputs by
     value (``sequence_inputs``: see :func:`_native_af3_distogram_fold`).
-    ``tight``: run the 16-row extent of an H100 (:func:`foldjet.design.connector.boltz_extent`) instead of the 64 bucket, the granule-16 triangle attention and the D128
-    row-padded triangle multiplication on for the capture (:func:`~foldjet.design.connector.boltz_fine_kernels`; a graph run only); Mosaic and BoltzDesign1 (a multiple of 64 keeps the bucket: no rows to save).
+    ``tight``: run the 16-row extent of an H100 (:func:`foldjet.design.shared.connector.boltz_extent`) instead of the 64 bucket, the granule-16 triangle attention and the D128
+    row-padded triangle multiplication on for the capture (:func:`~foldjet.design.shared.connector.boltz_fine_kernels`; a graph run only); Mosaic and BoltzDesign1 (a multiple of 64 keeps the bucket: no rows to save).
     """
     from foldjet.design.hallucination.spec import AA_ALPHABET
     from foldjet.models.loading import load_checkpoint
@@ -910,7 +910,7 @@ def _boltz_distogram_setup(
     seq_entries = [*seq_entries, (binder_id, placeholder * binder_length)]
     _mark(f"{tag}.yaml")
 
-    from foldjet.design import connector
+    from foldjet.design.shared import connector
 
     extent = (
         connector.boltz_extent(connector.BUCKET)
@@ -1304,7 +1304,7 @@ def _say_engine_backends(
     model: str, detail: str, net: torch.nn.Module, tower: torch.nn.Module | None = None
 ) -> None:
     """Print the unified backend line (design/report.py): the engine module classes of the folding network (and ESM-C tower), by backend."""
-    from foldjet.design import report
+    from foldjet.design.shared import report
 
     counts: dict[str, dict[str, int]] = {}
 
@@ -1367,7 +1367,7 @@ class ValidationFold:
     which lives in a static buffer the caller copies into; the parameter set is
     drawn by one flat-bank copy into the module's live storage *before* the replay,
     exactly as the design step draws its own
-    (:class:`~foldjet.design.af2.model.AF2FlatBank`), and the capture is taken
+    (:class:`~foldjet.design.models.af2.model.AF2FlatBank`), and the capture is taken
     under the engine's ``mutable_weights`` so a replay rebuilds its weight packs.
 
     The outputs are the graph's own memory, so every replay's values are cloned
@@ -1420,7 +1420,7 @@ class ValidationFold:
         if length not in self._blank:
             build = self._build_blank
             if build is None:
-                from foldjet.design.af2 import blank_features
+                from foldjet.design.models.af2 import blank_features
 
                 def build(size: int) -> Mapping[str, torch.Tensor]:
                     return blank_features([size], device=self.device)
@@ -1479,7 +1479,7 @@ class ValidationFold:
 
     def _capture(self, *, alone: bool, recycles: int) -> Any:
         """Capture this shape, or remember that it was refused."""
-        from foldjet.design.graphs import capture_step
+        from foldjet.design.shared.graphs import capture_step
 
         started = time.perf_counter()
         buffer = torch.zeros(self.binder_len, self.width, device=self.device)
@@ -1564,9 +1564,9 @@ def bindcraft2_validator(
     refolds run on a model of their own (the design's parameters live in the captured
     step's storage and are not to be swapped), connected to the engine like the design's.
     """
-    from foldjet.design.af2 import AF2FlatBank, AF2Multimer
-    from foldjet.design.af2 import connect as af2_connect
     from foldjet.design.hallucination import validate
+    from foldjet.design.models.af2 import AF2FlatBank, AF2Multimer
+    from foldjet.design.models.af2 import connect as af2_connect
 
     loaded = bc2.load_settings(settings)
     loop = setup.loop
@@ -1610,7 +1610,7 @@ def bindcraft2_validator(
 
 
 def _mpnn_backend(device: torch.device) -> str:
-    """See :func:`foldjet.design.mpnn_backend.mpnn_backend`."""
+    """See :func:`foldjet.design.shared.mpnn_backend.mpnn_backend`."""
     return mpnn_backend(device)
 
 

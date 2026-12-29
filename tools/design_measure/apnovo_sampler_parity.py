@@ -12,7 +12,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 from apnovo_parity import build
 
-from foldjet.design.apnovo.sampler import (
+from foldjet.design.models.apnovo.sampler import (
     SamplingConfig,
     State,
     Static,

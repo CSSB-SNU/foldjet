@@ -9,10 +9,10 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design import esmif1
-from foldjet.design.esmif1 import generate as G
-from foldjet.design.esmif1.core import pack as real_pack
 from foldjet.design.generation.sampler_base import round_up
+from foldjet.design.models import esmif1
+from foldjet.design.models.esmif1 import generate as G
+from foldjet.design.models.esmif1.core import pack as real_pack
 
 LEN = int(sys.argv[1])
 NUM = int(sys.argv[2]) if len(sys.argv) > 2 else 32

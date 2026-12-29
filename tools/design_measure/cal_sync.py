@@ -10,8 +10,8 @@ import warnings
 
 import torch
 
-from foldjet.design.caliby import generate
-from foldjet.design.structure import read_structure
+from foldjet.design.models.caliby import generate
+from foldjet.design.shared.structure import read_structure
 
 p = argparse.ArgumentParser()
 p.add_argument("structure")

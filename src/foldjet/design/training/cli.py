@@ -80,9 +80,10 @@ def _one_gpu(request: Request, name: str) -> None:
 
 @trainer("apnovo")
 def apnovo(request: Request) -> int:
-    """Train AlphaProtein Novo's denoiser (``foldjet.design.apnovo.train``)."""
-    from foldjet.design import generation, terms
-    from foldjet.design.apnovo import train as apnovo_train
+    """Train AlphaProtein Novo's denoiser (``foldjet.design.models.apnovo.train``)."""
+    from foldjet.design import generation
+    from foldjet.design.models.apnovo import train as apnovo_train
+    from foldjet.design.shared import terms
 
     reserved = {"out", "data", "init", "seed", "steps", "graph"}
     try:
@@ -121,7 +122,7 @@ def apnovo(request: Request) -> int:
 def mpnn(request: Request) -> int:
     """ProteinMPNN / LigandMPNN on a cache from ``mpnn-prepare`` (``--data CACHE``)."""
     from foldjet.design import generation
-    from foldjet.design.mpnn import train as mpnn_train
+    from foldjet.design.models.mpnn import train as mpnn_train
     from foldjet.design.training.config import apply_overrides
 
     kind = "ligand" if request.model == "ligandmpnn" else "protein"
@@ -150,8 +151,8 @@ def mpnn(request: Request) -> int:
 def pxdesign(request: Request) -> int:
     """Train PXDesign-d's diffusion module on the engine, from PDB shards."""
     from foldjet.design import generation
-    from foldjet.design.pxdesign import data as pxdesign_data
-    from foldjet.design.pxdesign import train as pxdesign_train
+    from foldjet.design.models.pxdesign import data as pxdesign_data
+    from foldjet.design.models.pxdesign import train as pxdesign_train
 
     _one_gpu(request, "PXDesign")
     cfg = pxdesign_train.paper_config(
@@ -185,7 +186,7 @@ def pxdesign(request: Request) -> int:
 def boltzgen(request: Request) -> int:
     """Upstream's ``Training`` task, diffusion module on the engine."""
     from foldjet.design import generation
-    from foldjet.design.boltzgen import train as boltzgen_train
+    from foldjet.design.models.boltzgen import train as boltzgen_train
 
     _one_gpu(request, "BoltzGen")
     cfg = boltzgen_train.configure(
@@ -217,7 +218,7 @@ def boltzgen(request: Request) -> int:
 def rfd4(request: Request) -> int:
     """RFD4-Proteina: upstream's Lightning run with its step on CUDA graphs."""
     from foldjet.design import generation
-    from foldjet.design.prefetch import prefetch
+    from foldjet.design.shared.prefetch import prefetch
 
     if request.weights is None:
         message = "--weights is required for RFD4-Proteina"
@@ -246,12 +247,12 @@ def rfd4(request: Request) -> int:
     # PEFT (-> Transformer Engine, ~8 s of imports) is only imported if a run adapts the
     # denoiser (LoRA configured), as in generation;
     # in place before the first import of rfproteina below
-    from foldjet.design.rfd4 import core as rfd4_core
+    from foldjet.design.models.rfd4 import core as rfd4_core
 
     lora_deferred = rfd4_core.deferred_lora()
     lora_deferred.__enter__()
-    from foldjet.design.rfd4 import ae_train as rfd4_ae_train
-    from foldjet.design.rfd4 import train as rfd4_train
+    from foldjet.design.models.rfd4 import ae_train as rfd4_ae_train
+    from foldjet.design.models.rfd4 import train as rfd4_train
     from foldjet.design.training import loop
 
     # the process streams; upstream's own Hydra seed key is the RFD4 owner's (open item)

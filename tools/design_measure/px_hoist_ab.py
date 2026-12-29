@@ -14,7 +14,7 @@ import sys
 import torch
 
 from foldjet.config import get_config, set_config
-from foldjet.design.pxdesign import core
+from foldjet.design.models.pxdesign import core
 
 
 def pxset(**fields):

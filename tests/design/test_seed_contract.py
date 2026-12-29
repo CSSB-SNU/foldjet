@@ -16,7 +16,7 @@ import types
 import numpy as np
 import pytest
 
-from foldjet.design.structure import read_structure
+from foldjet.design.shared.structure import read_structure
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def structure(tmp_path):
 def _model():
     torch = pytest.importorskip("torch")
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design import mpnn
+    from foldjet.design.models import mpnn
 
     torch.manual_seed(0)
     return mpnn.ProteinMPNN(
@@ -92,7 +92,8 @@ def test_the_global_stream_does_not_reach_the_designs(structure):
 
 
 def test_the_bucket_moves_no_draw(structure, monkeypatch):
-    from foldjet.design import mpnn, mpnn_generate
+    from foldjet.design import mpnn_generate
+    from foldjet.design.models import mpnn
 
     model = _model()
     padded = _sequences(model, structure, sequences=4, seed=5)

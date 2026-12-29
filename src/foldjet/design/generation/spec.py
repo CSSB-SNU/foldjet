@@ -11,7 +11,7 @@ What the user asked, and what the code answers. The table this started from had
 two capabilities. They are not. What separates them is **what a run conditions on**
 and **what comes out** -- a target to bind against versus nothing, a motif or a
 symmetry; a complex whose designed chain already carries a sequence versus a bare
-backbone that still needs :mod:`foldjet.design.mpnn.generate` to put one on it. Both
+backbone that still needs :mod:`foldjet.design.models.mpnn.generate` to put one on it. Both
 of those are fields (:attr:`GenerationSpec.conditioning`,
 :attr:`GenerationSpec.output`), and no statement of the driver reads either. The
 sampler itself is upstream's in all three cases, so there is not even a loop to
@@ -27,7 +27,7 @@ What genuinely differs, and is therefore a field:
   their own command line through untouched, which is deliberate -- a release's options
   stay its own -- so their builder is the identity. RFD4's is Hydra's
   ``key=value`` form plus the engine's padded lengths, which is why it has a real one
-  (:func:`foldjet.design.rfd4.arguments`).
+  (:func:`foldjet.design.models.rfd4.arguments`).
 * **what a release imports and a run does not use** (:attr:`imports`). RFD4's package
   imports PEFT at its own import, and PEFT imports Transformer Engine: 1.9 s of a 43 s
   command, for a LoRA path that generation never takes. The driver enters this context
@@ -107,7 +107,7 @@ class GenerationSpec:
     connect: Callable[..., contextlib.AbstractContextManager[Any]] | None = None
     #: ``() -> a context entered BEFORE the program's own package is imported``, for
     #: what that import costs a run that does not use it (RFD4's
-    #: :func:`foldjet.design.rfd4.deferred_lora`). The driver holds it open for the
+    #: :func:`foldjet.design.models.rfd4.deferred_lora`). The driver holds it open for the
     #: whole run, so a deferred import still happens if something asks for it.
     imports: Callable[[], contextlib.AbstractContextManager[Any]] = _nothing
     #: What a run conditions on: ``"target"`` (a target to bind against),
@@ -122,7 +122,7 @@ class GenerationSpec:
     #: ``None`` if it has none (BoltzGen's ``run``) or takes it another way (RFD4).
     seed_flag: str | None = None
     #: ``(stage) -> a context that hands every finished design of this program to a
-    #: :class:`foldjet.design.fused.SequenceStage` `` (``--mpnn``),
+    #: :class:`foldjet.design.shared.fused.SequenceStage` `` (``--mpnn``),
     #: or ``None`` where FoldJet does not hold the program's sampled coordinates (then
     #: ``--mpnn`` is refused with the reason).
     handoff: Callable[[Any], contextlib.AbstractContextManager[Any]] | None = None
@@ -131,7 +131,7 @@ class GenerationSpec:
 
 
 def _pxdesign_connect(**options: Any):
-    from foldjet.design import pxdesign
+    from foldjet.design.models import pxdesign
 
     return pxdesign.connected_models(**options)
 
@@ -140,7 +140,7 @@ def _boltzgen_imports():
     """The native gemmi / biotite are registered BEFORE ``boltzgen`` is imported: its modules bind ``biotite`` at import."""
     from contextlib import nullcontext
 
-    from foldjet.design.boltzgen import lanes
+    from foldjet.design.models.boltzgen import lanes
     from foldjet.structure import bg_compat
 
     lanes.spawn_standby()  # the stage pipeline's other lanes import while this process does
@@ -150,44 +150,44 @@ def _boltzgen_imports():
 
 
 def _boltzgen_connect(**options: Any):
-    from foldjet.design import boltzgen
+    from foldjet.design.models import boltzgen
 
     return boltzgen.connected_models(**options)
 
 
 def _rfd4_connect(**options: Any):
-    from foldjet.design import rfd4
+    from foldjet.design.models import rfd4
 
     return rfd4.generation_context(**options)
 
 
 def _rfd4_arguments(argv: Sequence[str], **options: Any) -> list[str]:
-    from foldjet.design import rfd4
+    from foldjet.design.models import rfd4
 
     return rfd4.arguments(*argv, **options)
 
 
 def _rfd4_imports():
-    from foldjet.design import rfd4
+    from foldjet.design.models import rfd4
 
     return rfd4.deferred_lora()
 
 
 def _pxdesign_handoff(stage: Any):
-    from foldjet.design.pxdesign import handoff
+    from foldjet.design.models.pxdesign import handoff
 
     return handoff.sequence_handoff(stage)
 
 
 def _rfd4_handoff(stage: Any):
-    from foldjet.design.rfd4 import handoff
+    from foldjet.design.models.rfd4 import handoff
 
     return handoff.sequence_handoff(stage)
 
 
 #: BoltzGen: why it has no hand-off (printed by ``--mpnn``). The design step's
 #: coordinates exist only in the forked writer processes
-#: (``foldjet.design.boltzgen.core.background_writers``), and the stage that follows
+#: (``foldjet.design.models.boltzgen.core.background_writers``), and the stage that follows
 #: upstream's design step is BoltzGen's OWN inverse-folding
 #: step -- SolubleMPNN / BoltzIF -- which FoldJet already runs in this process on the
 #: engine's MPNN (``core.batched_inverse_folding``, features handed over by
@@ -198,7 +198,7 @@ def _rfd4_handoff(stage: Any):
 _BOLTZGEN_NO_HANDOFF = (
     "boltzgen already runs its own inverse-folding step (SolubleMPNN on the engine's "
     "MPNN) in this process, and its design coordinates exist only in the "
-    "forked writer processes (foldjet.design.boltzgen.core.background_writers); use "
+    "forked writer processes (foldjet.design.models.boltzgen.core.background_writers); use "
     "`foldjet design generate boltzgen -- run ...` and its own protocol"
 )
 

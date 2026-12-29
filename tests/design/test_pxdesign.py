@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from foldjet import config
-from foldjet.design import pxdesign
+from foldjet.design.models import pxdesign
 
 upstream = pytest.importorskip(
     "protenix.model.modules.transformer",

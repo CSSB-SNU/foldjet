@@ -6,7 +6,7 @@ import io
 
 import pytest
 
-from foldjet.design import terms
+from foldjet.design.shared import terms
 
 
 def test_every_model_of_the_registry_prints_a_notice_naming_itself():

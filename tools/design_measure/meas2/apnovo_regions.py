@@ -12,7 +12,7 @@ from apnovo_b2 import synthetic
 from foldjet_engine.modules.apnovo import APNovoConfig, APNovoDenoiser, load_flax_params
 from foldjet_engine.modules.apnovo import model as M
 
-from foldjet.design.apnovo.sampler import (
+from foldjet.design.models.apnovo.sampler import (
     SamplingConfig,
     State,
     _model_input,
@@ -136,7 +136,7 @@ with torch.no_grad():
 
         timeit(full, "forward_cuda", 50)
     # the sampler glue around the model (the rest of Run._body)
-    from foldjet.design.apnovo.sampler import step
+    from foldjet.design.models.apnovo.sampler import step
 
     def stp():
         step(

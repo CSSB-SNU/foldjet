@@ -23,9 +23,9 @@ import torch
 import torch.nn.functional as F
 
 from foldjet.design import bindcraft as bc
-from foldjet.design import readout as ro
 from foldjet.design.hallucination import loop as hl
 from foldjet.design.hallucination import losses as bl
+from foldjet.design.shared import readout as ro
 
 #: One or more (``:``-separated) directories of recorded steps. The first is expected
 #: to be a full ``default_4stage_multimer`` trajectory, which is what the schedule
@@ -65,7 +65,7 @@ DEFAULT_4STAGE = {
 # the AF2 output contract, as a stub
 # --------------------------------------------------------------------------------
 class StubOutput:
-    """The fields of ``foldjet.design.af2.AF2Output`` the losses read."""
+    """The fields of ``foldjet.design.models.af2.AF2Output`` the losses read."""
 
     def __init__(self, **kw: torch.Tensor) -> None:
         for k, v in kw.items():
@@ -851,7 +851,7 @@ def test_the_hallucinate_command_prints_each_models_procedure():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     runner = CliRunner()
     for model, steps in (("bindcraft", 140), ("boltzdesign1", 157), ("ef2inv", 150)):
@@ -873,7 +873,7 @@ def test_the_hallucinate_command_reads_bindcrafts_own_settings():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     with CliRunner().isolated_filesystem():
         Path("settings.json").write_text(json.dumps(DEFAULT_4STAGE))

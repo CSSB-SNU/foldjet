@@ -96,7 +96,7 @@ def start_cuda() -> Any:
         try:
             import torch
 
-            from foldjet.design.loading import create_cuda_context
+            from foldjet.design.shared.loading import create_cuda_context
 
             if torch.cuda.is_available():
                 create_cuda_context("cuda")  # the primary context, now
@@ -160,7 +160,7 @@ def with_seed(spec: GenerationSpec, command: Sequence[str], seed: int) -> list[s
     """Give ``command`` the program's own seed flag, if it has one and none is there.
 
     PXDesign's is ``--seeds``; BoltzGen's ``run`` has none (the process seed covers it),
-    and RFD4's is Hydra's ``seed=``, which :func:`foldjet.design.rfd4.arguments` sets.
+    and RFD4's is Hydra's ``seed=``, which :func:`foldjet.design.models.rfd4.arguments` sets.
     An explicit flag on the command line wins over ``--seed``.
     """
     flag = spec.seed_flag
@@ -185,7 +185,7 @@ def generate(
     ``argv``: the program's own arguments. For a release FoldJet does not translate
     (:func:`~foldjet.design.generation.spec.passthrough`) they go through untouched;
     for RFD4 they are the positional inputs of
-    :func:`foldjet.design.rfd4.arguments` and ``arguments`` its keywords.
+    :func:`foldjet.design.models.rfd4.arguments` and ``arguments`` its keywords.
     ``options`` go to the row's ``connect``.
 
     ``deterministic`` opts in to torch's deterministic algorithms and the cuBLAS

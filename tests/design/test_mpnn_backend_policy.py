@@ -7,9 +7,9 @@ import inspect
 import pytest
 import torch
 
-from foldjet.design.boltzgen import core
 from foldjet.design.hallucination import targets
-from foldjet.design.mpnn_backend import mpnn_backend, mpnn_backend_for_capability
+from foldjet.design.models.boltzgen import core
+from foldjet.design.shared.mpnn_backend import mpnn_backend, mpnn_backend_for_capability
 
 
 @pytest.mark.parametrize(

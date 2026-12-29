@@ -13,7 +13,7 @@ import sys
 
 import torch
 
-from foldjet.design.apnovo import generate
+from foldjet.design.models.apnovo import generate
 
 
 @torch.no_grad()

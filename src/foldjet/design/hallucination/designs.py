@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 from foldjet.config import get_config
 from foldjet.design.hallucination._nvtx import phase
-from foldjet.design.residues import ONE_TO_THREE, atom37_columns
+from foldjet.design.shared.residues import ONE_TO_THREE, atom37_columns
 from foldjet.utils import seed as seeding
 
 if TYPE_CHECKING:
@@ -65,7 +65,7 @@ def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
 
     The one table both the PDB file (:func:`_pdb_text`) and the in-process sequence hand-off
     (:mod:`foldjet.design.hallucination.handoff`) are made from, so they cannot differ. ``decimals``: round
-    the coordinates as the file's text holds them (:func:`foldjet.design.fused.as_written`).
+    the coordinates as the file's text holds them (:func:`foldjet.design.shared.fused.as_written`).
     """
     import numpy as np
 
@@ -94,7 +94,7 @@ def atom_table(payload: dict[str, Any], *, decimals: int | None = None) -> Any:
     )
     coords = atoms["coord"]
     if decimals is not None:
-        from foldjet.design.fused import as_written
+        from foldjet.design.shared.fused import as_written
 
         coords = as_written(coords, decimals)
     return build_atom_table(

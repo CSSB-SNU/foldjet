@@ -69,7 +69,12 @@ if a.arm == "upstream":
         times.append(time.perf_counter() - t)
         print("RUN", times[-1], flush=True)
 else:
-    from foldjet.design.esmif1 import Sampler, backbone_of, load_model, read_chains
+    from foldjet.design.models.esmif1 import (
+        Sampler,
+        backbone_of,
+        load_model,
+        read_chains,
+    )
 
     bb = backbone_of(read_chains(a.structure, () if a.complex else (a.chain,)), a.chain)
     sampler = Sampler(

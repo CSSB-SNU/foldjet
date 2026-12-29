@@ -7,7 +7,7 @@ import types
 import pytest
 import torch
 
-from foldjet.design import dataloader as dl
+from foldjet.design.shared import dataloader as dl
 
 
 def test_configure_loader_applies_fork_unpinned_and_prefetch() -> None:

@@ -34,7 +34,7 @@ def test_console_returns_normally_for_every_other_command(monkeypatch):
 
 
 def test_the_warm_up_is_skipped_without_a_card():
-    from foldjet.design.loading import warm_first_step as _warm_the_card
+    from foldjet.design.shared.loading import warm_first_step as _warm_the_card
 
     assert _warm_the_card("cpu") is None
 
@@ -44,7 +44,7 @@ def test_the_warm_up_leaves_the_sampling_stream_alone():
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
-    from foldjet.design.loading import warm_first_step as _warm_the_card
+    from foldjet.design.shared.loading import warm_first_step as _warm_the_card
 
     torch.cuda.manual_seed(1234)
     before = torch.cuda.get_rng_state()

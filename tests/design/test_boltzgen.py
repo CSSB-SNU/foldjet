@@ -3,7 +3,8 @@
 import pytest
 import torch
 
-from foldjet.design import boltzgen, connector
+from foldjet.design.models import boltzgen
+from foldjet.design.shared import connector
 
 upstream = pytest.importorskip(
     "boltzgen.model.layers.pairformer",

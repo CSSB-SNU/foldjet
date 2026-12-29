@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from scipy.stats import truncnorm
 
-from foldjet.design.boltzgen import train as t
+from foldjet.design.models.boltzgen import train as t
 
 
 @pytest.mark.parametrize(

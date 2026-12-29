@@ -11,7 +11,7 @@ the first repetition is dropped:
 
 * ``file``   -- ``run_sample`` over the files: checkpoint, read-ahead reader (read +
 parse + featurise), sampler, FASTA, summary;
-* ``fused``  -- :class:`foldjet.design.fused.SequenceStage` over the structures *held in
+* ``fused``  -- :class:`foldjet.design.shared.fused.SequenceStage` over the structures *held in
 memory* (parsed before the clock: what a generator
   has when it hands over): checkpoint, sampler, FASTA, summary -- no file read;
 * ``serial`` / ``overlap`` (``--write-reps``) -- the same stage plus the generator's own
@@ -118,11 +118,11 @@ def main() -> None:
 
     import torch
 
-    from foldjet.design import fused
-    from foldjet.design.inputs import Backbone
-    from foldjet.design.mpnn import run as mpnn_run
-    from foldjet.design.mpnn_backend import mpnn_backend
-    from foldjet.design.structure import read_structure
+    from foldjet.design.models.mpnn import run as mpnn_run
+    from foldjet.design.shared import fused
+    from foldjet.design.shared.inputs import Backbone
+    from foldjet.design.shared.mpnn_backend import mpnn_backend
+    from foldjet.design.shared.structure import read_structure
     from foldjet.structure import write_pdb
 
     out = Path(args.out)
@@ -180,7 +180,7 @@ def main() -> None:
         # outside every clock)
     ]
     torch.cuda.synchronize()
-    from foldjet.design.structure import read_atoms
+    from foldjet.design.shared.structure import read_atoms
 
     full = {
         f.name: read_atoms(f) for f in base

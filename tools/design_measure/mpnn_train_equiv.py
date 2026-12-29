@@ -15,8 +15,8 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.mpnn import train as T
-from foldjet.design.mpnn.data import Batches, Split
+from foldjet.design.models.mpnn import train as T
+from foldjet.design.models.mpnn.data import Batches, Split
 
 
 def repad(batch: dict, length: int) -> dict:

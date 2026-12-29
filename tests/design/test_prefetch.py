@@ -5,7 +5,7 @@ import pytest
 from test_mpnn_score import pdb  # noqa: F401  (the toy-structure fixture)
 
 from foldjet.design import _prefetch
-from foldjet.design.structure import read_structure
+from foldjet.design.shared.structure import read_structure
 
 
 def _same(a, b) -> None:

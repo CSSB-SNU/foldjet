@@ -5,7 +5,7 @@ import sys
 import numpy as np
 import torch
 
-from foldjet.design.caliby import sampler
+from foldjet.design.models.caliby import sampler
 
 d, u = np.load(sys.argv[1]), np.load(sys.argv[2])
 dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")

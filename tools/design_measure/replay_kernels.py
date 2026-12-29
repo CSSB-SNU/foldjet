@@ -80,7 +80,7 @@ def capture_graph(*args, **kwargs):
 
 
 execution.capture_graph = capture_graph
-import foldjet.design.graphs as graphs
+import foldjet.design.shared.graphs as graphs
 
 graphs.capture_graph = capture_graph
 for name in ("foldjet.design.generation.rfd4_native",):

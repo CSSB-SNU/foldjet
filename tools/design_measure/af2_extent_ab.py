@@ -162,7 +162,7 @@ def capture(self, stage, values, **kw):
     for name, (bucket, flags) in arms.items():
         self.model.length_bucket = bucket
         saved, ctx = _flags(flags)
-        conn = importlib.import_module("foldjet.design.connector")
+        conn = importlib.import_module("foldjet.design.shared.connector")
         tight0 = conn.tight_extent_on
         if (
             "notight" in flags

@@ -6,8 +6,8 @@ import argparse
 import numpy as np
 import torch
 
-from foldjet.design.caliby import generate, sampler
-from foldjet.design.structure import read_structure
+from foldjet.design.models.caliby import generate, sampler
+from foldjet.design.shared.structure import read_structure
 
 p = argparse.ArgumentParser()
 p.add_argument("structure")

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from foldjet.design import residues
 from foldjet.design.hallucination.designs import atom_table
+from foldjet.design.shared import residues
 from foldjet.structure import pdb_bytes
 
 _AA = "ARNDCQEGHILKMFPSTWYV"
@@ -88,12 +88,12 @@ def test_atom_table_matches_the_old_loop() -> None:
 
 
 def test_apnovo_write_complex_matches_the_old_loop(tmp_path) -> None:
-    from foldjet.design.apnovo.constants import AA_THREE, ATOM37
-    from foldjet.design.apnovo.ligand import (
+    from foldjet.design.models.apnovo.constants import AA_THREE, ATOM37
+    from foldjet.design.models.apnovo.ligand import (
         INCLUDED_ELEMENTS,
         NUM_PROTEIN_TYPES,
     )
-    from foldjet.design.apnovo.postprocess import write_complex
+    from foldjet.design.models.apnovo.postprocess import write_complex
     from foldjet.structure import build_atom_table, write_pdb
 
     length = 14

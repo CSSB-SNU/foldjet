@@ -14,7 +14,7 @@ import dataclasses
 
 import torch
 
-from foldjet.design.apnovo import train as T
+from foldjet.design.models.apnovo import train as T
 
 
 def run(

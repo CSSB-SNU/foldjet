@@ -29,7 +29,7 @@ def test_the_binder_command_passes_a_bare_dashdash_line_to_the_default_model(
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import BINDER_MODEL, design
+    from foldjet.design.cli.commands import BINDER_MODEL, design
 
     seen = {}
 
@@ -149,7 +149,7 @@ def test_the_generate_command_still_refuses_a_model_it_does_not_know():
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     result = CliRunner().invoke(design, ["generate", "--", "infer", "-i", "t.yaml"])
     assert result.exit_code != 0
@@ -161,7 +161,7 @@ def test_a_model_with_its_own_options_is_reached_through_its_capability_verb(tmp
     pytest.importorskip("rich_click")
     from click.testing import CliRunner
 
-    from foldjet.design.commands import design
+    from foldjet.design.cli.commands import design
 
     runner = CliRunner()
     for line, expected in (

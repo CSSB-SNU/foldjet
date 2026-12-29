@@ -7,7 +7,7 @@ from protenix.model.generator import InferenceNoiseScheduler
 from pxdesign.model import pxdesign as released
 
 from foldjet import config
-from foldjet.design.pxdesign import core
+from foldjet.design.models.pxdesign import core
 
 
 def toy(x, t, **_k):

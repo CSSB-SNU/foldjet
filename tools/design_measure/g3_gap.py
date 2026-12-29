@@ -7,8 +7,8 @@ from pathlib import Path
 import torch
 
 from foldjet.design.generation.native import DesignTask
-from foldjet.design.genie3 import backend as be
-from foldjet.design.genie3 import sampler as sp
+from foldjet.design.models.genie3 import backend as be
+from foldjet.design.models.genie3 import sampler as sp
 
 prec = sys.argv[1] if len(sys.argv) > 1 else "bf16"
 nb = int(sys.argv[2]) if len(sys.argv) > 2 else 5

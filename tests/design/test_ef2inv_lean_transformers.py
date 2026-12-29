@@ -11,7 +11,7 @@ def test_lean_import_builds_model_and_touches_no_stub() -> None:
     import sys
 
     from foldjet.design import ef2inv
-    from foldjet.design import lean_imports as lean
+    from foldjet.design.shared import lean_imports as lean
 
     already = "transformers" in sys.modules
     with ef2inv.lean_imports():
