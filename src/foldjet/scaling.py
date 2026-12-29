@@ -486,6 +486,12 @@ def parse_seed_list(text: str) -> list[int]:
     if not seeds:
         message = f"--seeds {text!r} names no seeds"
         raise ValueError(message)
+    if len(seeds) > _MAX_SEEDS:  # the whole list, not one range of it
+        message = (
+            f"--seeds {text!r} names {len(seeds)} seeds, more than the {_MAX_SEEDS} "
+            "this command holds in memory."
+        )
+        raise ValueError(message)
     twice = _repeated(seeds)
     if twice:
         listed = ", ".join(str(s) for s in twice[:5])

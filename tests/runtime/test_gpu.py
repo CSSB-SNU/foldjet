@@ -24,7 +24,10 @@ def test_kernels_per_card_and_torch_build(monkeypatch: pytest.MonkeyPatch) -> No
     ready = Report("12.9", "575.51", "12.9", (H100, A5000), None)
     assert ready.kernels(H100) == "prebuilt CUDA kernels"
     monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: True)
-    assert ready.kernels(A5000).startswith("sm80 CUDA kernels where they fit")
+    assert ready.kernels(A5000) == (
+        "sm80 CUDA kernels, where they fit the card's 99 KB of shared memory, "
+        "Triton elsewhere"
+    )
     monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: False)
     assert ready.kernels(A5000).startswith(
         "Triton kernels (this foldjet-engine release has no CUDA kernels for sm86"

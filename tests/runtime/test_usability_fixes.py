@@ -855,3 +855,26 @@ def test_fold_tells_predict_when_a_seed_was_chosen(tmp_path, monkeypatch):
     settled = _fold_options(tmp_path, monkeypatch, str(path), "--config", str(config))
     assert settled[0]["seed_given"] is True  # an explicit 0 is a seed, not a default
     assert settled[0]["config"].trunk_seed == 0
+
+
+def test_a_spec_is_counted_among_the_inputs_the_msa_warning_names(
+    tmp_path, monkeypatch, capsys
+):
+    """"1 of 5 inputs has no MSA" counts every input that was checked: a YAML spec
+    has no payload to check for chemistry, and used to be left out of the total."""
+    _spec(tmp_path / "spec.yaml", "")
+    (tmp_path / "bare.json").write_text(json.dumps(foldjet.protein("AGAGAGAGAG")))
+    _checked_inputs(tmp_path, monkeypatch)
+    warning = capsys.readouterr().err
+    assert "of 2 inputs" in warning, warning
+    assert "bare.json" in warning
+
+
+def test_a_list_of_ranges_is_held_in_memory_as_a_whole(tmp_path):
+    """Each range of `--seeds` fits, the list does not: the cap is on what the run
+    holds, so it is checked after the parts are joined."""
+    from foldjet.scaling import parse_seed_list
+
+    with pytest.raises(ValueError, match="more than the 100000"):
+        parse_seed_list("1-99999,100000-199997")
+    assert len(parse_seed_list("1-50000,100000-149999")) == 100_000

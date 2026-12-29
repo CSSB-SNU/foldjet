@@ -287,8 +287,13 @@ def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four check
         (q.path, q.error) for q in queries if isinstance(q, _InputFailure)
     ]
 
-    def examine(path: Path, query: Any) -> dict | None:
-        """Check one input and record what the warnings below count; None: broken."""
+    def examine(path: Path, query: Any) -> bool:
+        """Check one input and record what the warnings below count; False: broken.
+
+        A YAML spec has no payload to check for chemistry, and is checked and counted
+        like any other input (the warning below says "1 of 5 inputs", so an input the
+        count leaves out makes the sentence wrong).
+        """
         try:
             payload = chemistry(query)
             # the seeds too: `modelSeeds` that is not a list of whole numbers must be
@@ -296,7 +301,7 @@ def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four check
             unfolded = _unfolded_seeds(payload, requested) if payload else []
         except (OSError, ValueError, InputError) as error:
             broken.append((path, error))
-            return None
+            return False
         if unfolded:
             dropped[path] = unfolded
         # the name plan_batch will use, from the input's own `name` as written:
@@ -306,12 +311,12 @@ def _check_inputs(  # noqa: C901 - one pass over the inputs, with the four check
         _check_name(path, name, seen)
         if not model.startswith("esmfold2") and lacks_msa(source):
             without_msa.append(path.name)
-        return payload
+        return True
 
     for path, query in zip(files, queries, strict=True):
         if isinstance(query, _InputFailure):
             continue
-        if examine(path, query) is not None:
+        if examine(path, query):
             examined += 1
     _report_broken(broken)
     if without_msa and not msa_server:
