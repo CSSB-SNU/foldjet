@@ -2,7 +2,7 @@
 
 What a fold needs, how to write the input, and what a run leaves behind. Every model takes the same input; this page is enough
 for ordinary folds. The full format (MSA / template LMDBs, species pairing, every option) is the advanced reference
-[MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
+[FORMAT.md](FORMAT.md).
 
 ## Before the first fold
 
@@ -69,7 +69,7 @@ IVGGYTCGANTVPYQVSLNSGYHFCGGSLINSQWVVSAAHCYKSG...
 | `polyribonucleotide` | `A C G U` |
 | `polydeoxyribonucleotide` | `A C G T` |
 | `non-polymer` | one ligand or ion as its CCD code: `(BEN)`, `(CA)`, `(ZN)` |
-| `branched` | a glycan: CCD codes and their bonds (see [MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md)) |
+| `branched` | a glycan: CCD codes and their bonds (see [FORMAT.md](FORMAT.md)) |
 
 Worked inputs, each loadable with `foldjet.load_inputs`:
 
@@ -139,7 +139,7 @@ Every model keeps up to 16,384 rows and embeds a fresh random 1,024 per trunk pa
 Large collections can be kept in MiniWorld MSA / template LMDBs instead of files (`msa_db` / `msa`, `template_db` / `template`);
 templates come only from a template LMDB in that format, and FoldJet ships no tool that builds one: there is no option to pass a template
 structure file, and outside the MiniWorld data pipeline a fold runs without templates. Format, key rules and which models read which
-inputs: [MINIWORLD-FORMAT.md](MINIWORLD-FORMAT.md).
+inputs: [FORMAT.md](FORMAT.md).
 
 ## Distance constraints (`opendde-v2` only)
 

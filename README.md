@@ -14,8 +14,6 @@
 
 Run Boltz-2, OpenFold3, Protenix, Chai-1, RoseTTAFold3, IntelliFold-v2, OpenDDE (v1/v2), Mol-1, ESMFold2, AlphaFold 3, and 15 protein-design models with a single input format and consistent flags — switching models is one word.
 
-![FoldJet Latency Benchmark](docs/assets/benchmark_latency_a100.svg)
-
 ## Install
 
 Requires **Linux**, **Python 3.12**, and an **NVIDIA GPU** with a CUDA 12.9+ driver (no CPU mode):
@@ -95,7 +93,7 @@ ACGTTGCA
 <summary>Advanced input notes (covalent glycans, templates, distance constraints, multi-seed AF3 JSON)</summary>
 
 - **Covalent bonds / glycans**: FASTA headers cannot express covalent bonds (`>B|ccd` with `NAG NAG` is non-covalent). Use `bondedAtomPairs` in AF3 JSON or `bonded_atom_pairs` in YAML.
-- **Templates**: Loaded from MiniWorld-format template LMDBs (`template_db` in YAML); FASTA/JSON/sequence inputs run without templates.
+- **Templates**: Loaded from FoldJet-format template LMDBs (`template_db` in YAML); FASTA/JSON/sequence inputs run without templates.
 - **Constraints**: `opendde-v2` supports `distance_constraint` in YAML ([details](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only)); other models reject constraint blocks.
 - **Multi-seed AF3 JSON**: `foldjet fold` folds a single `modelSeeds` entry (overridden by `--seed`); multi-seed JSONs direct you to `foldjet fold-batch --seeds`.
 
@@ -257,7 +255,7 @@ Quickstart: [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main
 - `mode`: `fast` (default: where a release's own convention and AF3's give the same structure, AF3's shared computation is used) or
   `exact` (every convention of the release kept as released).
 - MSA: every predictor keeps up to 16,384 rows and embeds a fresh random 1,024 per trunk pass (the AF3 rule;
-  [MINIWORLD-FORMAT.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/MINIWORLD-FORMAT.md)).
+  [FORMAT.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/FORMAT.md)).
 
 ## More
 

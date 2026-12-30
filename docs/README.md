@@ -22,7 +22,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | [guides/PYTHON-API.md](guides/PYTHON-API.md) | `load_model()` / `load_inputs()`, reusable models, trunk / diffusion test-time scaling, results, the CLI over the same API |
 | [guides/BATCH.md](guides/BATCH.md) | many inputs on one or more GPUs: `foldjet fold-batch` / `fj.predict_batch`, outputs, seeds, speed, failures and resuming |
 | [guides/CONFIG.md](guides/CONFIG.md) | every `Config` key (`mode`, `precision`, `engine.*`, compile / graph), environment variables that became config |
-| [guides/MINIWORLD-FORMAT.md](guides/MINIWORLD-FORMAT.md) | input YAML, CCD / MSA-LMDB / template-LMDB formats, the shared MSA policy |
+| [guides/FORMAT.md](guides/FORMAT.md) | input YAML, CCD / MSA-LMDB / template-LMDB formats, the shared MSA policy |
 | [examples/inference/](examples/inference/) | example inputs (`1ubq.yaml`: one protein; `5i28-msa/`: with an MSA; `3ptb/`: protein + ion + ligand; `1a1k/`: protein + DNA + ions) and runtime configs (`native-bf16`, `graph-bf16`, `graph-buckets-bf16`, `operational-1ubq`) |
 | [guides/BACKENDS.md](guides/BACKENDS.md) | `pytorch / cuda / triton / anthropic / cueq` and the `miniworld` default, `fallback / error`, precision `master / fp32`, comparing backends |
 | [guides/EXECUTION-SCOPES.md](guides/EXECUTION-SCOPES.md) | what `compile` and `cuda_graph` wrap (`denoiser`, `trunk`) and the rules for captured code |

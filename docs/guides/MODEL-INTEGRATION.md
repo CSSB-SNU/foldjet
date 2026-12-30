@@ -1,6 +1,6 @@
-Current contract: [MiniWorld formats](MINIWORLD-FORMAT.md). Dated results below are historical and do not override these documents.
+Current contract: [MiniWorld formats](FORMAT.md). Dated results below are historical and do not override these documents.
 
-Current format and shared-composition reference: [MiniWorld formats](MINIWORLD-FORMAT.md).
+Current format and shared-composition reference: [MiniWorld formats](FORMAT.md).
 The dated validation sections below describe the state when those checks ran.
 
 # FoldJet model integration
@@ -832,7 +832,7 @@ option. All commands use `--ccd-db` (default `paths.ccd_db`, otherwise `$FOLDJET
 The former model-specific `--assets` options are replaced. The database is MiniWorld-compatible BioMol LMDB. Per-record metadata preserves
 full CCD categories, with a lazy AF3 mapping over those
 same records. There are no runtime CIF/pickle database fallbacks. See
-[MiniWorld formats](MINIWORLD-FORMAT.md) for the standard YAML entry point;
+[MiniWorld formats](FORMAT.md) for the standard YAML entry point;
 the JSON commands below remain explicit checkpoint-compatibility interfaces.
 
 Each command writes per-sample CIF, raw model confidence and JSON run settings.

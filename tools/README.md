@@ -46,7 +46,7 @@ The standard entry point is `foldjet fold <model> --spec <MiniWorld YAML>`,
 optionally with `--config <runtime YAML>`. All predictors read `ccd_db` from the
 input YAML and share `$FOLDJET_HOME/ccd/preprocessed_CCD.lmdb`; prepare it with
 `foldjet ccd prepare` and check it with `foldjet ccd verify`. See
-[the format contract](../docs/guides/MINIWORLD-FORMAT.md) and
+[the format contract](../docs/guides/FORMAT.md) and
 [model integration](../docs/guides/MODEL-INTEGRATION.md) for input schemas,
 checkpoint paths and complete commands.
 

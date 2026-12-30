@@ -1,10 +1,10 @@
-# MiniWorld format contract
+# FoldJet format contract
 
-FoldJet uses MiniWorld's inference YAML, FASTA grammar and CCDMol serialization.
-`foldjet-engine` owns kernels and standalone operators; `team-gm` owns reusable
-block compositions; FoldJet owns complete predictors, input packing, heads and
-released-checkpoint conversion. Model-specific equations, vocabularies and weight
-layouts remain explicit at those boundaries.
+FoldJet's inference YAML, FASTA grammar, CCD/MSA/template LMDBs, and CCDMol
+serialization format. `foldjet-engine` owns kernels and standalone operators;
+FoldJet owns complete predictors, input packing, heads, and checkpoint
+conversion. Model-specific equations, vocabularies, and weight layouts remain
+explicit at those boundaries.
 
 ## CCD
 
