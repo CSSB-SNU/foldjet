@@ -1,13 +1,8 @@
-"""FoldJet — many structure predictors, one environment.
+"""FoldJet — AlphaFold 3-family structure prediction and protein design on one GPU engine.
 
-FoldJet is a *terminal* repo in a two-layer stack: foldjet-engine holds the
-fused kernels and the modules that wrap them (since 2.4.2 no architecture, diffusion
-or checkpoint adapters: those are ``foldjet.diffusion`` / ``blocks`` / ``layers`` /
-``checkpoints``); the full models are assembled here. Nothing in this package should
-define an op or a general-purpose block — if you are writing one, it belongs in the
-engine. The point of the repo is that AF3, Boltz-2, Chai-1, Protenix, ESMFold2 and
-OpenDDE run off *one* set of blocks and one set of kernels, so a change to a
-triangle multiplication is a change to all of them at once.
+Public entry points (:func:`predict`, :func:`predict_batch`, :func:`load_model`,
+:func:`load_inputs`, :func:`protein`) are loaded lazily so ``import foldjet`` stays
+fast and does not initialize CUDA until a model is loaded.
 """
 
 import os

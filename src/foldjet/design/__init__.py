@@ -1,29 +1,10 @@
-"""Design models on foldjet-engine, organised by capability (docs/guides/DESIGN.md).
+"""Protein design on FoldJet (:mod:`foldjet.design`).
 
-The capability is the package; the models are its data, the way the folding families
-are rows of :class:`foldjet.modules.dense.spec.DenseSpec`:
+Public Python entry points (:func:`list_models`, :func:`describe_models`,
+:func:`sample_sequence`, :func:`score_sequence`, :func:`run_design`) are loaded lazily
+so ``import foldjet.design`` stays lightweight and does not import ``torch``.
 
-* :mod:`~foldjet.design.hallucination` -- binder design by gradient descent on a soft
-  sequence (BindCraft, BoltzDesign1, ef2inv). One loop, one loss library, one spec.
-* :mod:`~foldjet.design.generation` -- design by diffusion (PXDesign, BoltzGen,
-  RFD4-Proteina). One driver, one spec.
-* :mod:`~foldjet.design.sequence` -- sequence design (ProteinMPNN, LigandMPNN),
-  scored or sampled. One shared core; no spec, because the checkpoint is the model.
-
-Seven packages, and nothing loose beside them:
-
-* the three capabilities above, plus :mod:`~foldjet.design.training`, the one
-  training loop they share;
-* :mod:`~foldjet.design.models` -- one subpackage per model, holding only what is
-  that model's own (``af2``, ``apnovo``, ``boltzgen``, ``caliby``, ``esm3``,
-  ``esmif1``, ``genie3``, ``mpnn``, ``pxdesign``, ``rfd4``);
-* :mod:`~foldjet.design.shared` -- what they all use: the engine connector, the
-  design inputs, graph capture, start-up, and what a run reports;
-* :mod:`~foldjet.design.cli` -- the ``foldjet design`` command group and its
-  options.
-
-Legacy flat module names remain importable as attributes of ``foldjet.design``
-via :func:`__getattr__`.
+See ``docs/guides/DESIGN-QUICKSTART.md`` for CLI and Python examples.
 """
 
 from __future__ import annotations

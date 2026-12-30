@@ -1,33 +1,8 @@
-"""``foldjet design <capability> <model>``: the command line of ``foldjet design``.
+"""Command-line interface for ``foldjet design``.
 
-The shape is ``docs/guides/DESIGN_SEED.md`` section 5. ``foldjet.design.cli.commands`` holds the commands; every
-command here is a wrapper around the command of the same behaviour there (so its options, defaults and
-output are the existing ones), or the ``hallucinate`` command that dispatches to the hallucination models.
-
-::
-
-    foldjet design generate    pxdesign | boltzgen | rfd4 | apnovo | esm3 | genie3   (generated coordinates / tracks)
-    foldjet design hallucinate bindcraft | bindcraft2 | boltzdesign1 | ef2inv | mosaic | colabdesign   (gradient through a predictor)
-    foldjet design sequence score  | sample  [proteinmpnn | ligandmpnn | esmif1]
-    foldjet design train       ...                              (as today)
-
-and the old names -- ``score``, ``sample``, ``binder``, ``mpnn-train``, ``mpnn-prepare``,
-``esm3``, ``esmif1``
--- keep working, listed in :data:`ALIASES` and hidden from ``--help``.
-
-``--seed`` is on every command that draws a random number, with the one meaning
-``foldjet.utils.seed`` defines: default 0 (a run is reproducible without asking),
-and the same seed, settings, hardware and FoldJet version give the same output where the
-model allows (``docs/guides/DESIGN_SEED.md`` section 2). What a wrapper does with it:
-
-* a release that has its own seed flag gets it translated (PXDesign: ``--seeds N``);
-* a release that has none (BoltzGen's ``run``) is run inside ``seed_all``;
-* a command with a typed ``--seed`` already (``score``, ``sample``, ``generate rfd4``,
-  ``mpnn-train``) gets the user's value unchanged, and the process is seeded as well, so
-  an unseeded generator behind it is still covered.
-
-It is the ``foldjet design`` of the console (``foldjet.cli`` adds ``design_group``); ``python -m foldjet.design.cli``
-runs it without the rest of the CLI.
+Commands are organized by capability (``models``, ``generate``, ``hallucinate``,
+``sequence score|sample``, ``train``). Every randomized command accepts ``--seed``
+(default 0) for reproducible runs. Also runnable via ``python -m foldjet.design.cli``.
 """
 
 from __future__ import annotations
@@ -220,8 +195,8 @@ def design_models_command(*, capability: str | None, as_json: bool, plain: bool)
     return 0
 
 
-def build() -> click.Group:
-    """Assemble the group from the commands of ``foldjet.design.cli.commands`` as they are now."""
+def _build_design_group() -> click.Group:
+    """Assemble the ``foldjet design`` command group."""
     from foldjet.design.cli import commands as impl
 
     commands = impl.design.commands  # the per-model commands, by name
@@ -280,7 +255,7 @@ def build() -> click.Group:
     return group
 
 
-design_group = build()
+design_group = _build_design_group()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
