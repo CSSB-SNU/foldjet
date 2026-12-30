@@ -29,7 +29,7 @@ foldjet design models
 
 ### A. Fixed-backbone sequence design (ProteinMPNN / LigandMPNN)
 
-No extra upstream packages are required. Download a released checkpoint (e.g. `v_48_020.pt` from `dauparas/ProteinMPNN` or `ligandmpnn_v_32_010_25.pt` from `dauparas/LigandMPNN`) — FoldJet inspects the checkpoint automatically to tell ProteinMPNN and LigandMPNN apart:
+No extra upstream packages are required. Download a released checkpoint from [ProteinMPNN](https://github.com/dauparas/ProteinMPNN/tree/main/vanilla_model_weights) (`v_48_020.pt`) or [LigandMPNN](https://github.com/dauparas/LigandMPNN) (`ligandmpnn_v_32_010_25.pt`) — FoldJet inspects the checkpoint automatically to tell ProteinMPNN and LigandMPNN apart:
 
 ```bash
 # Sample 8 sequences for a backbone
@@ -46,8 +46,11 @@ foldjet design sequence score complex.pdb \
 ### B. Backbone / binder generation (diffusion & flow matching)
 
 ```bash
-# Native RFD4-Proteina generation (see --help for spec / weights options)
-foldjet design generate rfd4 --help
+# Native RFD4-Proteina backbone generation
+foldjet design generate rfd4 \
+  --spec in.yaml \
+  --weights /path/to/rfd4_weights_dir/ \
+  --num 8 --seed 0 --out rfd4_out/
 
 # Upstream-connected binder diffusion (PXDesign / BoltzGen)
 foldjet design generate pxdesign --help
@@ -57,8 +60,13 @@ foldjet design generate boltzgen --help
 ### C. Binder hallucination (gradient through a predictor)
 
 ```bash
-# Native BindCraft / BindCraft2 / ef2inv / Mosaic / ColabDesign
-foldjet design hallucinate bindcraft --help
+# Native BindCraft binder hallucination against a target PDB/CIF
+foldjet design hallucinate bindcraft \
+  --target target.pdb --chain A --binder-length 80 \
+  --weights /path/to/params_model_1_multimer_v3.npz \
+  --num-designs 4 --seed 0 --out bindcraft_out/
+
+# Native ESMFold2 inverse folding / hallucination
 foldjet design hallucinate ef2inv --help
 ```
 

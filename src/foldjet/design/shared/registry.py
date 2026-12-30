@@ -58,6 +58,8 @@ class Model:
     mpnn_defaults: dict | None = None
     #: one-line user-facing description shown by ``foldjet design models``.
     summary: str = ""
+    #: ``"native"`` (runs inside FoldJet) or ``"upstream"`` (wraps an upstream package).
+    runtime: str = "native"
 
 
 #: The first model of each capability is the default of the old command. Order = the order ``--help`` and the
@@ -81,6 +83,7 @@ MODELS: tuple[Model, ...] = (
             "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4",
         },
         summary="Protenix-based binder diffusion (upstream pxdesign + engine kernels)",
+        runtime="upstream",
     ),
     Model(
         "boltzgen",
@@ -99,6 +102,7 @@ MODELS: tuple[Model, ...] = (
             "note": "SolubleMPNN, T 0.1, 1 sequence",
         },
         summary="All-atom binder/structure diffusion (upstream boltzgen + engine kernels)",
+        runtime="upstream",
     ),
     Model(
         "rfd4",
@@ -194,6 +198,7 @@ MODELS: tuple[Model, ...] = (
             "exist for MPNN (upstream folds each design with Boltz first, then runs LigandMPNN on the CIF)"
         ),
         summary="BoltzDesign1 distogram-gradient hallucination through Boltz",
+        runtime="upstream",
     ),
     Model(
         "ef2inv",
@@ -214,7 +219,7 @@ MODELS: tuple[Model, ...] = (
             "temperature": 0.1,
             "num": 1,
             "omit": "XC",
-            "note": "Mosaic boltzgen_pipeline example: SolubleMPNN, T 0.1, one sequence per backbone, C biased out (-1e6), target decoded first (the binder is the designed chain); a row for the port (kw-mos) to plug into the shared stage",
+            "note": "Mosaic boltzgen_pipeline example: SolubleMPNN, T 0.1, one sequence per backbone, C biased out (-1e6), target decoded first (the binder is the designed chain)",
         },
         summary="Mosaic gradient hallucination over Boltz / AF2 losses (native)",
     ),
@@ -227,7 +232,7 @@ MODELS: tuple[Model, ...] = (
             "temperature": 0.1,
             "num": 8,
             "omit": "X",
-            "note": "ColabDesign rf/designability_test.py: original weights (--use_soluble: soluble), mpnn_sampling_temp 0.1, num_seqs 8; a row for the port (kw-cdz) to plug into the shared stage",
+            "note": "ColabDesign rf/designability_test.py: original weights (--use_soluble: soluble), mpnn_sampling_temp 0.1, num_seqs 8",
         },
         summary="ColabDesign AF2 hallucination / fixbb / binder protocol (native)",
     ),
@@ -319,18 +324,15 @@ def describe_models(capability: str | None = None) -> list[dict[str, Any]]:
     for m in list_models(capability):
         if m.capability == "sequence":
             command = f"foldjet design sequence sample {m.name}"
-            runtime = "native"
         elif m.capability == "hallucinate":
             command = f"foldjet design hallucinate {m.name}"
-            runtime = "native" if m.name != "boltzdesign1" else "upstream"
         else:
             command = f"foldjet design generate {m.name}"
-            runtime = "upstream" if m.not_native else "native"
         rows.append(
             {
                 "model": m.name,
                 "capability": m.capability,
-                "runtime": runtime,
+                "runtime": m.runtime,
                 "mpnn": m.mpnn,
                 "command": command,
                 "summary": m.summary,

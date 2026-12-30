@@ -47,7 +47,7 @@ def sample_sequence(
     fixed: np.ndarray | None = None,
     omit: str = "X",
     seed: int = 0,
-    backend: str = "cuda",
+    backend: str = "triton",
     device: str = "cuda",
     graph: bool = True,
     precision: str = "bf16",
@@ -84,7 +84,7 @@ def score_sequence(
     scored_chains: Sequence[str] = (),
     orders: int = 1,
     seed: int = 0,
-    backend: str = "cuda",
+    backend: str = "triton",
     device: str = "cuda",
 ) -> list[Score]:
     """Score sequences (default: the backbone's own sequence) with ProteinMPNN or LigandMPNN."""

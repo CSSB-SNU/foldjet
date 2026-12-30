@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from test_mpnn_score import pdb  # noqa: F401  (the toy-structure fixture)
 
-from foldjet.design import _prefetch
+from foldjet.design.shared import prefetch as _prefetch
 from foldjet.design.shared.structure import read_structure
 
 

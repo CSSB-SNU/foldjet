@@ -1,9 +1,9 @@
 # FoldJet
 
-[![CI](https://github.com/CSSB-SNU/foldjet/actions/workflows/ci.yml/badge.svg)](https://github.com/CSSB-SNU/foldjet/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/foldjet)](https://pypi.org/project/foldjet/)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green.svg)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/CSSB-SNU/foldjet/ci.yml?style=flat-square&label=CI)](https://github.com/CSSB-SNU/foldjet/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/foldjet?style=flat-square)](https://pypi.org/project/foldjet/)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue?style=flat-square)](https://www.python.org/downloads/)
+[![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0%20%2F%20BSD-green?style=flat-square)](LICENSE)
 
 > Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](https://github.com/CSSB-SNU/foldjet/blob/main/CHANGELOG.md).
 > To reproduce the FoldJet bioRxiv preprint, use [FoldJet v0.1.0](https://github.com/CSSB-SNU/foldjet/releases/tag/v0.1.0) with [foldjet-engine 1.0.2](https://github.com/CSSB-SNU/foldjet-engine/releases/tag/foldjet-engine-v1.0.2).
@@ -336,7 +336,7 @@ FoldJet also builds on:
 - AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2, Mol-1 and ESMFold2 / ESM-C, whose authors
   released the models and weights it runs.
 
-## Licence
+## License
 
 `MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](https://github.com/CSSB-SNU/foldjet/blob/main/LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
 of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the

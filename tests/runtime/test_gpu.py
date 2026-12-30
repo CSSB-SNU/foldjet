@@ -36,8 +36,14 @@ def test_kernels_per_card_and_torch_build(monkeypatch: pytest.MonkeyPatch) -> No
         "Triton kernels (this foldjet-engine release has no CUDA kernels for sm86"
     )
     assert ready.kernels(L40S).startswith("Triton kernels")
-    cu13 = Report("13.0", "580.95", "13.0", (H100,), None)
+    cu13 = Report("13.0", "580.95", "13.0", (H100, A5000), None)
     assert "compiled on first use" in cu13.kernels(H100)
+    monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: True)
+    assert "compiled on first use" in cu13.kernels(A5000)
+
+    monkeypatch.setattr(gpu, "_kernel_wheel_state", lambda _arch: "cached")
+    assert ready.kernels(H100) == "prebuilt sm90 CUDA kernels (cached)"
+    assert gpu.kernel_footnote(ready) is None
 
 
 def test_best_is_the_gpu_with_most_free_memory() -> None:

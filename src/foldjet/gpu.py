@@ -133,17 +133,21 @@ class Report:
             if gpu.capability == (8, 6)
             else ""
         )
-        if not _kernel_wheel(arch):
-            # the card's own limit belongs in this line too: the kernels that do not
-            # fit run on Triton whether they were fetched, installed or compiled
-            return f"{_without_wheel(arch, self.torch_cuda)}{fits}"
-        if fits:
-            return f"{arch} CUDA kernels{fits}, Triton elsewhere"
         if self.torch_cuda != PREBUILT_CUDA:
             return (
                 f"CUDA kernels compiled on first use (torch is CUDA {self.torch_cuda}, "
                 f"the prebuilt kernels are CUDA {PREBUILT_CUDA}; needs nvcc)"
             )
+        wheel_state = _kernel_wheel_state(arch)
+        if wheel_state == "missing":
+            # the card's own limit belongs in this line too: the kernels that do not
+            # fit run on Triton whether they were fetched, installed or compiled
+            return f"{_without_wheel(arch)}{fits}"
+        if fits:
+            suffix = " (cached)" if wheel_state == "cached" else ""
+            return f"{arch} CUDA kernels{suffix}{fits}, Triton elsewhere"
+        if wheel_state == "cached":
+            return f"prebuilt {arch} CUDA kernels (cached)"
         return "prebuilt CUDA kernels"
 
     def best(self) -> Gpu | None:
@@ -170,26 +174,18 @@ def _download_off() -> bool:
     return any(os.environ.get(name, "") not in ("", "0") for name in NO_KERNEL_DOWNLOAD)
 
 
-def _without_wheel(arch: str, torch_cuda: str | None) -> str:
-    """Say how the engine gets this architecture's kernels without their wheel.
-
-    The kernels wheels are extras of `foldjet-engine`, so a plain install carries
-    none and the engine unpacks the wheels of the GPU at hand into its kernel cache
-    the first time they are needed -- once per cache (and per engine version), not
-    per machine, and this command cannot see whether that has already happened. A
-    CUDA version other than the wheels' rules the download out here; the engine also
-    requires the interpreter and torch the wheels were built for (CPython 3.12, torch
-    2.13 on linux x86_64), which this project pins. One line per GPU: where the
-    kernels have to be installed by hand, :func:`kernel_footnote` says how.
-    """
-    if torch_cuda != PREBUILT_CUDA:
-        return (
-            f"CUDA kernels compiled on first use (torch is CUDA {torch_cuda}, the "
-            f"prebuilt {arch} kernels are CUDA {PREBUILT_CUDA}; needs nvcc)"
-        )
+def _without_wheel(arch: str) -> str:
+    """Say how the engine obtains ``arch``'s kernels when no wheel is installed or cached."""
     if _download_off():
         return f"{arch} CUDA kernels compiled on first use (download off; needs nvcc)"
     return f"prebuilt {arch} CUDA kernels, fetched into the engine cache on first use"
+
+
+def _uses_triton_only(gpu: Gpu) -> bool:
+    """Whether ``gpu`` cannot use prebuilt CUDA kernels with the installed engine."""
+    if PREBUILT.get(gpu.capability) is None:
+        return True
+    return gpu.capability == (8, 6) and not _engine_serves_sm86()
 
 
 def kernel_footnote(report: Report) -> str | None:
@@ -211,9 +207,8 @@ def kernel_footnote(report: Report) -> str | None:
             for gpu in report.gpus
             if (arch := PREBUILT.get(gpu.capability)) is not None
             and arch in KERNEL_EXTRA
-            and not _kernel_wheel(arch)
-            # a card this engine serves with Triton gains nothing from the wheels
-            and "Triton" not in report.kernels(gpu)
+            and _kernel_wheel_state(arch) == "missing"
+            and not _uses_triton_only(gpu)
         }
     )
     if not extras:
@@ -241,6 +236,19 @@ def _engine_serves_sm86() -> bool:
         return False
     parts = tuple(int(p) for p in re.findall(r"\d+", text)[:3])
     return parts > LAST_ENGINE_WITHOUT_SM86
+
+
+def _kernel_wheel_state(arch: str) -> str:
+    """Return ``'installed'``, ``'cached'``, or ``'missing'`` for ``arch``'s prebuilt kernels."""
+    if _kernel_wheel(arch):
+        return "installed"
+    try:
+        public_wheels = importlib.import_module("foldjet_engine.wheels")
+        if bool(public_wheels.is_cached(arch)):
+            return "cached"
+    except (ImportError, AttributeError, KeyError):
+        pass
+    return "missing"
 
 
 def _kernel_wheel(arch: str) -> bool:

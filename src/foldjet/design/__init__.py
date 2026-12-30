@@ -57,7 +57,6 @@ __all__ = [
 ]
 
 _LEGACY_ALIASES: dict[str, str] = {
-    "_prefetch": "foldjet.design.shared.prefetch",
     "bindcraft": "foldjet.design.hallucination.bindcraft",
     "bindcraft2": "foldjet.design.hallucination.bindcraft2",
     "boltzdesign": "foldjet.design.hallucination.boltzdesign",

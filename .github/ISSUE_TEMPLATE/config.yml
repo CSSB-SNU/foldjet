@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/CSSB-SNU/foldjet/blob/main/docs/README.md
+    about: Check the quickstart, inputs, weights, and design guides before opening an issue.

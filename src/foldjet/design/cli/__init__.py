@@ -162,12 +162,12 @@ def _leading_model(
     return WithModel
 
 
-_HELP = """Design, by capability, with the model as a parameter.
+_HELP = f"""Design, by capability, with the model as a parameter.
 
     models: list all design models (--json / --plain / --capability).
-    generate MODEL: diffusion / masked generation (pxdesign, boltzgen, rfd4, apnovo, esm3, genie3).
-    hallucinate MODEL: gradient design through a predictor (bindcraft, bindcraft2, boltzdesign1, ef2inv, mosaic, colabdesign).
-    sequence score|sample [MODEL]: fixed-backbone sequence design (proteinmpnn, ligandmpnn, esmif1).
+    generate MODEL: diffusion / masked generation ({", ".join(CAPABILITIES["generate"])}).
+    hallucinate MODEL: gradient design through a predictor ({", ".join(CAPABILITIES["hallucinate"])}).
+    sequence score|sample [MODEL]: fixed-backbone sequence design ({", ".join(CAPABILITIES["sequence"])}).
     train: train a design model (rfd4, pxdesign, boltzgen, apnovo, proteinmpnn, ligandmpnn).
 
     Every command takes --seed (default 0). Quickstart: docs/guides/DESIGN-QUICKSTART.md.
