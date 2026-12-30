@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 import torch
 
-from foldjet import gpu
+from foldjet import cli, gpu
 from foldjet.gpu import Gpu, Report
 
 H100 = Gpu(0, "NVIDIA H100 80GB HBM3", (9, 0), 85.0, 80.0)
@@ -127,3 +129,52 @@ def test_engine_serves_sm86_after_1_0_5(
 ) -> None:
     monkeypatch.setattr(gpu.importlib.metadata, "version", lambda _name: version)
     assert gpu._engine_serves_sm86() is served
+
+
+def test_gpu_as_dict_and_cli_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(gpu, "_kernel_wheel", lambda _arch: True)
+    monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: True)
+    ready = Report("12.9", "575.51", "12.9", (H100, A5000, L40S), None)
+    monkeypatch.setattr(gpu, "detect", lambda: ready)
+
+    code = cli.main(["gpu", "--json"])
+    assert code == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["ready"] is True
+    assert payload["torch_cuda"] == "12.9"
+    assert len(payload["gpus"]) == 3
+    assert payload["gpus"][0]["arch"] == "sm90"
+    assert payload["gpus"][0]["developed"] is True
+    assert payload["gpus"][1]["partial"] is True
+    assert payload["gpus"][2]["developed"] is False
+
+    broken = Report(None, None, None, (), "CPU-only build")
+    monkeypatch.setattr(gpu, "detect", lambda: broken)
+    code_err = cli.main(["gpu", "--json"])
+    assert code_err == 1
+    payload_err = json.loads(capsys.readouterr().out)
+    assert payload_err["ready"] is False
+    assert payload_err["problem"] == "CPU-only build"
+
+
+def test_kernel_wheel_prefers_public_wheels_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    calls: list[str] = []
+    fake_wheels = types.ModuleType("foldjet_engine.wheels")
+    fake_wheels.is_installed = lambda arch: (calls.append(arch), arch == "sm90")[1]  # type: ignore[attr-defined]
+    fake_pkg = types.ModuleType("foldjet_engine")
+    fake_pkg.wheels = fake_wheels  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "foldjet_engine", fake_pkg)
+    monkeypatch.setitem(sys.modules, "foldjet_engine.wheels", fake_wheels)
+    assert gpu._kernel_wheel("sm90") is True
+    assert gpu._kernel_wheel("sm80") is False
+    assert calls == ["sm90", "sm80"]

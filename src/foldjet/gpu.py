@@ -6,12 +6,14 @@ why, and what to do, before gigabytes of weights are downloaded.
 
 from __future__ import annotations
 
+import importlib
 import importlib.metadata
 import os
 import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from typing import Any
 
 #: Architectures foldjet-engine ships prebuilt CUDA kernels for (its kernel wheels).
 PREBUILT = {
@@ -150,7 +152,7 @@ class Report:
 
 
 #: The `foldjet-engine` extra that installs each architecture's prebuilt kernels; the
-#: engine keeps the same table (``kernels._kernel_wheels.BUNDLES[arch].extra``), and
+#: engine keeps the same table (``foldjet_engine.wheels.BUNDLES[arch].extra``), and
 #: only the architectures `PREBUILT` maps to are reachable here.
 KERNEL_EXTRA = {
     "sm80": "a100",
@@ -251,9 +253,13 @@ def _kernel_wheel(arch: str) -> bool:
     of it keeps the table elsewhere, the first wheel's name is the old check.
     """
     try:
-        # the engine keeps its wheel table in this module; the fallback below covers
-        # a release that moves it
-        from foldjet_engine.kernels import _kernel_wheels as wheels
+        public_wheels = importlib.import_module("foldjet_engine.wheels")
+        return bool(public_wheels.is_installed(arch))
+    except (ImportError, AttributeError, KeyError):
+        pass
+    try:
+        # fallback for older foldjet-engine releases before public foldjet_engine.wheels
+        wheels = importlib.import_module("foldjet_engine.kernels._kernel_wheels")
 
         bundle = wheels.BUNDLES[arch]
         return all(
@@ -383,6 +389,32 @@ def describe(report: Report) -> list[str]:
     else:
         lines.append("Ready.")
     return lines
+
+
+def as_dict(report: Report) -> dict[str, Any]:
+    """Structured machine report for ``foldjet gpu --json``."""
+    return {
+        "ready": report.problem is None,
+        "torch_cuda": report.torch_cuda,
+        "driver": report.driver,
+        "driver_cuda": report.driver_cuda,
+        "problem": report.problem,
+        "footnote": kernel_footnote(report),
+        "gpus": [
+            {
+                "index": gpu.index,
+                "name": gpu.name,
+                "arch": gpu.arch,
+                "capability": list(gpu.capability),
+                "total_gb": round(gpu.total_gb, 2),
+                "free_gb": round(gpu.free_gb, 2),
+                "kernels": report.kernels(gpu),
+                "developed": developed(gpu),
+                "partial": partial(gpu),
+            }
+            for gpu in report.gpus
+        ],
+    }
 
 
 def warn_if_untested(report: Report, gpu: Gpu) -> bool:
