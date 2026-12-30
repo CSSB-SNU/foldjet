@@ -22,6 +22,8 @@ except PackageNotFoundError:  # running from a source tree that is not installed
     __version__ = "unknown"
 
 # first: the allocator default (expandable segments) before anything touches CUDA
+from foldjet.runtime import allocator  # noqa: F401, I001
+
 from foldjet.errors import (
     ConcurrentCallError,
     FoldJetError,
@@ -32,10 +34,10 @@ from foldjet.errors import (
 from foldjet.models import describe, get_model, known_models, load, registered_models
 from foldjet.models.checkpoints import available, resolve
 from foldjet.models.config import Config
-from foldjet.runtime import allocator  # noqa: F401
 
 if TYPE_CHECKING:
     from foldjet.api import Predictor, load_model, predict
+    from foldjet.models import design
     from foldjet.runtime.batch import BatchResult, predict_batch
     from foldjet.runtime.inputs import Inputs, load_inputs, protein
     from foldjet.runtime.prediction import Prediction
@@ -72,6 +74,7 @@ __all__ = [
     "__version__",
     "available",
     "describe",
+    "design",
     "get_model",
     "known_models",
     "load",
@@ -87,6 +90,10 @@ __all__ = [
 
 def __getattr__(name: str) -> Any:
     """Import optional inference dependencies only when their public API is used."""
+    if name == "design":
+        value = import_module("foldjet.models.design")
+        globals()[name] = value
+        return value
     if name not in _LAZY:
         message = f"module {__name__!r} has no attribute {name!r}"
         raise AttributeError(message)
