@@ -14,6 +14,8 @@
 
 Run Boltz-2, OpenFold3, Protenix, Chai-1, RoseTTAFold3, IntelliFold-v2, OpenDDE (v1/v2), Mol-1, ESMFold2, AlphaFold 3, and 15 protein-design models with a single input format and consistent flags — switching models is one word.
 
+![FoldJet unified GPU stack and H100 kernel speedups](docs/assets/foldjet_hero.svg)
+
 ## Install
 
 Requires **Linux**, **Python 3.12**, and an **NVIDIA GPU** with a CUDA 12.9+ driver (no CPU mode):
