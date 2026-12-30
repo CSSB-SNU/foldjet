@@ -1,5 +1,10 @@
 # FoldJet
 
+[![CI](https://github.com/CSSB-SNU/foldjet/actions/workflows/ci.yml/badge.svg)](https://github.com/CSSB-SNU/foldjet/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/foldjet)](https://pypi.org/project/foldjet/)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
+[![License: MIT](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-green.svg)](LICENSE)
+
 > Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](https://github.com/CSSB-SNU/foldjet/blob/main/CHANGELOG.md).
 > To reproduce the FoldJet bioRxiv preprint, use [FoldJet v0.1.0](https://github.com/CSSB-SNU/foldjet/releases/tag/v0.1.0) with [foldjet-engine 1.0.2](https://github.com/CSSB-SNU/foldjet-engine/releases/tag/foldjet-engine-v1.0.2).
 

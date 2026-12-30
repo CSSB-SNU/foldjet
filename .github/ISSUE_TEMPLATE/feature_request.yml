@@ -1,0 +1,16 @@
+name: Feature Request
+description: Suggest a new model, CLI workflow, or API improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What workflow is missing or harder than it should be?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed CLI or Python API
+      description: Share an example command or code snippet if you have one in mind.

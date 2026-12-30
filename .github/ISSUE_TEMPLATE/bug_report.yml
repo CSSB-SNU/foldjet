@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a crash, incorrect prediction/design output, or installation issue.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Command / minimal reproducer
+      placeholder: |
+        foldjet fold boltz2 MQIFVKTL...
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Machine & GPU report (`foldjet gpu --json`)
+      description: Paste the output of `foldjet gpu --json` (and `foldjet --version`).
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output / traceback
+      description: Re-run with `runtime.debug=true` if you need a full traceback.
+      render: text

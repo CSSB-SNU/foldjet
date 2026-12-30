@@ -1,11 +1,15 @@
 # Unit tests run without private keys. Checkpoint qualification remains a separate
 # asset-dependent gate: pytest -m checkpoints on a provisioned GPU machine.
-name: ci
+name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -13,6 +17,7 @@ concurrency:
 
 jobs:
   lint:
+    name: Lint & Format
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +30,7 @@ jobs:
         run: pixi exec ruff@0.15 format --check src tests tools scripts
 
   test-cpu:
+    name: CPU Tests & Typecheck
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +45,9 @@ jobs:
           src/foldjet/__init__.py src/foldjet/api.py src/foldjet/inputs.py
           src/foldjet/result.py src/foldjet/stages.py
           src/foldjet/lifecycle.py src/foldjet/errors.py src/foldjet/prediction.py
+          src/foldjet/gpu.py src/foldjet/cli.py
+          src/foldjet/design/__init__.py src/foldjet/design/api.py
+          src/foldjet/design/shared/registry.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -46,6 +55,7 @@ jobs:
           path: test-results.xml
 
   wheels:
+    name: Build & Smoke-Test Wheel
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +73,8 @@ jobs:
           .wheel-venv/bin/python -m pip install --no-deps --force-reinstall wheelhouse/*.whl
           .wheel-venv/bin/python tools/check_wheel.py wheelhouse/foldjet-*.whl --installed
           .wheel-venv/bin/python -m foldjet.cli --help
+          .wheel-venv/bin/python -m foldjet.cli gpu --help
+          .wheel-venv/bin/python -m foldjet.cli design models --json
           .wheel-venv/bin/python -m pytest tests/runtime/test_public_predict.py tests/runtime/test_staged_api.py -q
       - uses: actions/upload-artifact@v4
         with:
