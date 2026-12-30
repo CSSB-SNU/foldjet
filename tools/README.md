@@ -4,7 +4,7 @@ Developer and operator utilities: environment setup, quality checks, comparisons
 historical 4YX2 / 5I28 benchmark renderers. Nothing here is imported by `src/foldjet` (two tests load
 `verify_prediction_artifacts.py` / mention `diff_dense_checkpoint.py` by path). Run them on allocated compute nodes,
 never on a login node: `source tools/activate_env.sh` first, or submit the matching `.sbatch` wrapper.
-Reference processes: a few tools use biotite, gemmi or Biopython on purpose, as an independent check of what FoldJet writes (`verify_prediction_artifacts.py`, `compare_execution_structures.py`, `compare_af3_precision.py`, `benchmark_end_to_end.py`, `design_measure/esmif1_bench.py`, `bg3_measure/cmpseq.py`); no FoldJet runtime code does (`tests/structure/test_no_foreign_structure_imports.py`).
+Reference processes: a few tools use biotite, gemmi or Biopython on purpose, as an independent check of what FoldJet writes (`verify_prediction_artifacts.py`, `compare_execution_structures.py`, `compare_af3_precision.py`, `benchmark_end_to_end.py`, `design_measure/esmif1_bench.py`); no FoldJet runtime code does (`tests/structure/test_no_foreign_structure_imports.py`).
 Paper benchmark harnesses live in [`../benchmarks/`](../benchmarks/README.md); training drivers in [`../scripts/`](../scripts/README.md).
 
 | file | group | what |
@@ -15,7 +15,6 @@ Paper benchmark harnesses live in [`../benchmarks/`](../benchmarks/README.md); t
 | `check_wheel.py` | quality | a built wheel's public imports, types and metadata (used by CI) |
 | `typings/` | quality | Pyright stubs (`biotite-stubs`), `stubPath` in `pyproject.toml` |
 | `references/` | validation | regenerate the release-reference structures in `tests/release_references/` ([its README](../tests/release_references/README.md)) |
-| `fold_esmfold2.py` / `.sbatch` | inference | legacy `--target` entry point for `foldjet fold esmfold2` |
 | `convert_dense_checkpoint.py` | checkpoints | checkout entry point of the release converter (`python -m foldjet.models.checkpoints.convert`; every model converts in FoldJet) |
 | `diff_dense_checkpoint.py` | checkpoints | diff a released parameter blob against a family's expected tree |
 | `checkpoints/compare_conversion.py` | checkpoints | convert a cached release with FoldJet's converter and compare its records (and LM sidecar) with the locked blob and the lock files |
@@ -35,7 +34,6 @@ Paper benchmark harnesses live in [`../benchmarks/`](../benchmarks/README.md); t
 | `render_length_benchmark.py` | benchmark (2026-09) | render `docs/benchmark_results.md` (replicated 5I28 + length ladder) |
 | `check_structures.py`, `compare_af3_precision.py`, `collect_structure_issues.py` | benchmark (2026-09) | per-sample geometry / drift / experimental checks the renderers publish |
 | `design_measure/` | design measurement | the design-model measurement harnesses: `common.sh` (`meas NAME CMD...` under a 100 ms `nvidia-smi` sampler), `util.py` / `window.py` (whole and steady-window utilisation, the one definition), `stepsutil.py`, parity / accuracy / equivalence scripts per model (`apnovo_*`, `accequiv*`, `mpnn_train_equiv.py`, `subbatch_equiv.py`, ...), and `apnovo_reference/` (drivers that run the user's own checkout of AlphaProtein Novo; no upstream code or weights are copied). They produce the numbers of [`docs/design_benchmark_results.md`](../docs/design_benchmark_results.md) |
-| `bg3_measure/` | design measurement | BoltzGen inference stage stamps, idle sites, stack sampling and sequence comparisons (`report.py`, `stage.py`, `idle_sites.py`, `cmpseq.py`, `*.sbatch`) |
 | `build_native_wheels.sh`, `verify_native_wheel.sh`, `native_wheel_smoke.py` | packaging | build and check the platform wheels that carry the prebuilt native structure core (`src/foldjet/structure/_native/`) |
 
 Removed in this tidy-up: `esmfold2_profile.sbatch` and `op_dispatch_audit.sbatch`, wrappers whose Python scripts were
@@ -60,9 +58,6 @@ a new run directory when changing seed policy.
 
 Compatibility tools for reproducing the recorded validation runs:
 
-- `fold_esmfold2.py` / `.sbatch`: same implementation as `foldjet fold esmfold2`
-  through the legacy `--target` inputs. Live ESMC is the default; `--lm-source cache`
-  reuses existing embeddings. Accepts `--ccd-db`.
 - `verify_prediction_artifacts.py`: compare two prediction trees produced with
   identical inputs, including confidence heads and CIF atom order.
 - `compare_execution_structures.py`: matched graph/compile predictions against

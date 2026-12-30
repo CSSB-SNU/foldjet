@@ -8,6 +8,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | page | what |
 |---|---|
 | [guides/INPUTS-AND-OUTPUTS.md](guides/INPUTS-AND-OUTPUTS.md) | **start here**: the CCD database, the input YAML and FASTA types, MSAs, every output file |
+| [guides/DESIGN-QUICKSTART.md](guides/DESIGN-QUICKSTART.md) | **design quickstart**: `foldjet design models`, copy-paste CLI & Python examples, weights overview |
 | [guides/DESIGN.md](guides/DESIGN.md) | design models (`foldjet design generate, sequence, hallucinate, train`): RFD4-Proteina, PXDesign, BoltzGen, AlphaProtein Novo, ESM3, BindCraft / BindCraft2, BoltzDesign1, ef2inv, ProteinMPNN / LigandMPNN, ESM-IF1; what is not connected |
 | [guides/DESIGN_SEED.md](guides/DESIGN_SEED.md) | the one seed contract of the design commands (`--seed`, `foldjet.utils.seed`) |
 | [guides/ENV_FLAGS.md](guides/ENV_FLAGS.md) | the `FOLDJET_*` environment switches and the config keys they became |
@@ -42,6 +43,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | page | what |
 |---|---|
 | [guides/BENCHMARK-5I28.md](guides/BENCHMARK-5I28.md) | the 5I28 speed protocol (FoldJet vs the Anthropic kits, n = 1..16 azurin chains, real MSA + 4 templates, warm median) |
+| [guides/DESIGN-KITS.md](guides/DESIGN-KITS.md) | design-model comparison against the Anthropic optimisation kits (final table + part B setup notes) |
 | [records/](records/) *dated* | 5I28 and FoldBench records, 2026-11-11 .. 12-09 (raw CSV / JSON in `records/data/`); files keep their pre-rename `5i28_foldforge_*` names: [kits 11-11](records/5i28_anthropic_kits_20261111.md), [FoldJet 11-11](records/5i28_foldforge_20261111.md), [A100 11-12](records/5i28_foldforge_a100_20261112.md), [atom-DiT bug 11-12](records/5i28_atom_blocks_check_20261112.md), [ESMFold2 11-12](records/5i28_esmfold2_20261112.md), [engine 2.5.8](records/5i28_foldforge_20261114_engine_258.md), [2.5.9](records/5i28_foldforge_20261115_engine_259.md), [steady protocol 11-15](records/5i28_steady_20261115.md), [2.5.12](records/5i28_foldforge_20261117_engine_2512.md), [FoldBench e2e 11-17](records/foldbench_e2e_20261117.md), [kit baseline 11-18](records/5i28_kits_baseline_20261118.md), [seed scaling 12-09](records/5i28_seed_scaling_h100_20261209.md) |
 | [benchmark_results.md](benchmark_results.md) *dated* | 2026-09 benchmark: 5I28 replicated on A100 / A6000, five execution modes at 512 tokens, length ladder to OOM; rendered by `tools/render_length_benchmark.py`, which inserts [benchmark_notes.md](benchmark_notes.md); figures and JSON in [assets/](assets/) |
 | [../benchmarks/](../benchmarks/README.md) | the harnesses: paper F1 - F11, 5I28 (FoldJet and kit sides), FoldBench end to end |
