@@ -110,4 +110,4 @@ too. It needs a GPU allocation like every other run. `tools/benchmark_end_to_end
 ## Measurements
 
 The measurement tables of the pre-2.5.0 engine (2.3.x, dense twins attached) are kept for the record in
-[../archive/BACKENDS-engine-2.3.md](../archive/BACKENDS-engine-2.3.md); they do not describe this engine.
+`docs/archive/BACKENDS-engine-2.3.md` (git history); they do not describe this engine.

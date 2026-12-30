@@ -56,11 +56,9 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | [../tools/README.md](../tools/README.md), [../tests/README.md](../tests/README.md) | developer utilities and test layout |
 
 <details>
-<summary>Dated benchmarks, internal logs &amp; archive</summary>
+<summary>Dated &amp; internal notes</summary>
 
-- **Dated 5I28 & FoldBench records**: [records/](records/) (2026-11-11 .. 12-09), [benchmark_results.md](benchmark_results.md) (2026-09 A100/A6000 benchmark; notes in [benchmark_notes.md](benchmark_notes.md), figures in [assets/](assets/)).
-- **Upstream bug notes**: [bug-reports/](bug-reports/README.md).
-- **Dated engine notes**: [ENGINE-UNSUPPORTED.md](ENGINE-UNSUPPORTED.md) (2.5.x compatibility, cited by source comments), [ENGINE-REQUESTS.md](ENGINE-REQUESTS.md) (2.5.0–2.5.6), [assets/model_code_branches.dot](assets/model_code_branches.dot).
-- **Historical archive**: [archive/](archive/README.md) (2026-09 .. 2026-10 integration, audit, and pre-2.5.0 backend records).
+- **Dated engine notes**: [ENGINE-UNSUPPORTED.md](ENGINE-UNSUPPORTED.md) (2.5.x compatibility, cited by source comments), [assets/model_code_branches.dot](assets/model_code_branches.dot).
+- **Historical archive**: Older 2026-09 .. 2026-12 benchmark records and integration logs live in git history.
 
 </details>

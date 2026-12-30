@@ -101,7 +101,7 @@ foldjet scaling openfold3 input.yaml --seeds 100 --samples 5 --out runs/5i28-sca
 - Outputs: `ranking_scores.csv` (seed, sample, ranking score, pTM, ipTM, disorder, clash, mean pLDDT), `best.json`, `timings.json`
   (per seed: featurisation, wait, host and GPU time of trunk and sampler), and the structures of the best seed (`--save best`, default),
   every seed (`all`) or none. `--config` takes a model config as `foldjet fold`; without one, the FoldBench runner's (bf16, CUDA graphs,
-  size buckets, no compile). Measured: [records/5i28_seed_scaling_h100_20261209.md](../records/5i28_seed_scaling_h100_20261209.md).
+  size buckets, no compile). Measured in `records/5i28_seed_scaling_h100_20261209.md` (git history).
 
 ## Speed
 

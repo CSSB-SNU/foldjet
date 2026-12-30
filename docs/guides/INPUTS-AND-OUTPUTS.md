@@ -203,7 +203,7 @@ the rename to foldjet-engine 1.0.0):
 | `mol1` | 2,560 | 48 GiB | not measured | not measured |
 | `intellifold2` | 2,304 | 58 GiB | 2,176 | 1,152 |
 
-`opendde-v2` and `mol1` (added 2026-12-17) were measured differently: n identical 5I28 chains with the real MSA and 4 templates, 5 samples, engine `newshapes` kernels (foldjet-engine 1.0.5; the 1.0.4 wheel fits fewer tokens, [record](../records/opendde-v2-mol1-official-20261217.md)); their peak is the allocated (not reserved) bytes at 2,048 tokens.
+`opendde-v2` and `mol1` (added 2026-12-17) were measured differently: n identical 5I28 chains with the real MSA and 4 templates, 5 samples, engine `newshapes` kernels (foldjet-engine 1.0.5; the 1.0.4 wheel fits fewer tokens); their peak is the allocated (not reserved) bytes at 2,048 tokens.
 
 Up to 896 tokens every measured model fitted on the 32 GB card. Out of memory: fewer samples per call (`--samples`), a shallower MSA
 (`--msa-depth`), confidence samples one at a time (`execution.confidence_sample_chunk: 1`, [CONFIG.md](CONFIG.md)), or a larger

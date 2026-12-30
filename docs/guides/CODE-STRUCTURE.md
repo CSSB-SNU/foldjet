@@ -84,7 +84,7 @@ src/foldjet/
 | Input conventions a family needs | `data/features/dense_conventions.py` |
 | Shared attention, triangle, MSA, transition equations | `foldjet_engine` (the classes), `modules/engine/pairformer.py` (how a family builds the engine block) |
 | An accelerated kernel, or how a call picks it | `foldjet_engine`; FoldJet only chooses a backend per module (`modules/engine/backends.py`, `policy.py`) |
-| Something the engine lacks | [ENGINE-UNSUPPORTED.md](../ENGINE-UNSUPPORTED.md), requests in [ENGINE-REQUESTS.md](../ENGINE-REQUESTS.md) |
+| Something the engine lacks | [ENGINE-UNSUPPORTED.md](../ENGINE-UNSUPPORTED.md) |
 
 ## What is not here
 

@@ -1,4 +1,4 @@
-Current contract: [MiniWorld formats](MINIWORLD-FORMAT.md). Current execution qualification: [2026-09-14](../archive/QUALIFICATION-20260914.md). Dated results below are historical and do not override these documents.
+Current contract: [MiniWorld formats](MINIWORLD-FORMAT.md). Dated results below are historical and do not override these documents.
 
 Current format and shared-composition reference: [MiniWorld formats](MINIWORLD-FORMAT.md).
 The dated validation sections below describe the state when those checks ran.
@@ -18,7 +18,7 @@ is no `--variant`. Against every family's own released code, 37 of 38
 family x condition rows pass in both modes, an MSA condition included
 ([validation](../validation/README.md)); OpenDDE-v2 and Mol-1 are judged separately, eight more rows ([newmodels](../validation/newmodels.md)). How each blob is produced from its
 release file: [checkpoints](CHECKPOINTS.md). Defects found in third-party code:
-[bug reports](../bug-reports/README.md). Open research finding:
+upstream bug reports (archived in git history). Open research finding:
 [reference conformer and pose](../findings/reference-conformer-pose-sensitivity.md).
 
 **As of 2026-09-23 there is one graph.** `models/architectures/af3.py` is the
@@ -58,7 +58,7 @@ web-service, search and optional ESM utilities are not qualified FoldJet APIs.
 Only the packaged loaders and inference commands described here are supported.
 
 Current CCD and module-boundary status is recorded in
-[code unification](../archive/CODE-UNIFICATION-20260913.md). The original port validation
+code unification (archived in git history). The original port validation
 below establishes execution, not complete migration to team-gm blocks.
 
 ## OpenDDE-v2 — 2026-12-14
@@ -112,7 +112,7 @@ structural-token refiner) and `TokenDiTProtenix` with d_cond 512. Under the defa
 serves them on Triton; `engine.unsupported: pytorch` (added with this model) runs the PyTorch reference instead. The engine's
 `newshapes` kernels (foldjet-engine 1.0.5) take all three: a strict fold (`engine.unsupported: error`) of 1UBQ, 3PTB and the
 validation targets completes with every call served by `cuda` and no refusal, i.e. no Triton and no PyTorch fallback
-([record](../records/opendde-v2-mol1-official-20261217.md)). With the 1.0.4 wheel an H100 user got the behaviour above;
+(2026-12-17 record in git history). With the 1.0.4 wheel an H100 user got the behaviour above;
 the fold is the same. [ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md) (U-backend), request R28 (done on H100).
 
 **Input: `distance_constraint`** (2026-12-17). FoldJet's own YAML block ([INPUTS-AND-OUTPUTS](INPUTS-AND-OUTPUTS.md#distance-constraints-opendde-v2-only),
@@ -1073,7 +1073,7 @@ planned backend (`DenseSpec.fp32_trunk_single_transition`, `modules/engine/insta
 Per module on H100: with the engine `newshapes` kernels (foldjet-engine 1.0.5) every class runs `cuda` with no refusal and no fallback
 (a strict fold with `engine.unsupported: error` completes; the served calls of a 3PTB fold are all `cuda`: `TriangleMultiplication` 448 / 320,
 `AttentionPairBias` 448 / 320, `TokenDiTProtenix` pair 448, `MSAPairWeightedAveraging` (192, 448), `OuterProductMean`, `Transition`,
-`TriangleAttention`, `LayerNorm`, the atom blocks; [record](../records/opendde-v2-mol1-official-20261217.md)). With the shipped engine
+`TriangleAttention`, `LayerNorm`, the atom blocks). With the shipped engine
 1.0.4 the guard sends `TriangleMultiplication` 448 / 320, `AttentionPairBias` 448 / 320 and `TokenDiTProtenix` (pair 448) to `triton` and
 `MSAPairWeightedAveraging` (192, 448) to `pytorch` ([ENGINE-UNSUPPORTED](../ENGINE-UNSUPPORTED.md)); `engine.ops: {trimul: pytorch,
 single_attention: pytorch, dit_blocks: pytorch}` keeps nothing on Triton there (prediction 8.6 s / 10.3 s once warm, measured before the

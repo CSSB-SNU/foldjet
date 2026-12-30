@@ -4,7 +4,7 @@
 > `foldjet-engine==1.0.0`, the renamed engine; this page has not been re-audited against it, so a row may already be closed.
 
 For every gap: **what**, **where FoldJet needs it**, **what FoldJet does meanwhile**. Requests to the engine team that follow from a row are
-in [ENGINE-REQUESTS.md](ENGINE-REQUESTS.md) (`R<n>`). The sections are the categories:
+in `ENGINE-REQUESTS.md` (git history, `R<n>`). The sections are the categories:
 
 | section | meaning |
 | --- | --- |
