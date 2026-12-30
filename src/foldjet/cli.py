@@ -31,7 +31,8 @@ def app() -> None:
     \b
     Start here:
       foldjet gpu                       check this machine
-      foldjet models                    list the models
+      foldjet models                    list structure prediction models
+      foldjet design models             list protein design models
       foldjet fold boltz2 in.fasta      predict (downloads weights once)
       foldjet weights list              weights: installed or not, size
       foldjet fold boltz2 SEQ --msa-server

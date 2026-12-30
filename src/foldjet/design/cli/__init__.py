@@ -33,6 +33,7 @@ runs it without the rest of the CLI.
 from __future__ import annotations
 
 import copy
+import json
 from typing import TYPE_CHECKING, Any
 
 import rich_click as click
@@ -163,12 +164,60 @@ def _leading_model(
 
 _HELP = """Design, by capability, with the model as a parameter.
 
-    generate MODEL: diffusion over coordinates (pxdesign, boltzgen, rfd4, genie3).
+    models: list all design models (--json / --plain / --capability).
+    generate MODEL: diffusion / masked generation (pxdesign, boltzgen, rfd4, apnovo, esm3, genie3).
     hallucinate MODEL: gradient design through a predictor (bindcraft, bindcraft2, boltzdesign1, ef2inv, mosaic, colabdesign).
-    sequence score|sample [MODEL]: sequence design (proteinmpnn, ligandmpnn).
+    sequence score|sample [MODEL]: fixed-backbone sequence design (proteinmpnn, ligandmpnn, esmif1).
+    train: train a design model (rfd4, pxdesign, boltzgen, apnovo, proteinmpnn, ligandmpnn).
 
-    Every command takes --seed (default 0). The old command names still work.
+    Every command takes --seed (default 0). Quickstart: docs/guides/DESIGN-QUICKSTART.md.
     """
+
+
+@click.command("models")
+@click.option(
+    "--capability",
+    type=click.Choice(registry.CAPABILITY_ORDER, case_sensitive=False),
+    default=None,
+    help="Filter by capability (generate, hallucinate, sequence).",
+)
+@click.option(
+    "--json", "as_json", is_flag=True, help="Print structured design model metadata."
+)
+@click.option("--plain", is_flag=True, help="Print tab-separated listing.")
+def design_models_command(*, capability: str | None, as_json: bool, plain: bool) -> int:
+    """List design models without loading Torch or weights."""
+    if as_json and plain:
+        message = "Choose --json or --plain."
+        raise click.UsageError(message)
+    rows = registry.describe_models(capability.lower() if capability else None)
+    if as_json:
+        click.echo(json.dumps(rows, indent=2))
+    elif plain:
+        for row in rows:
+            click.echo(
+                f"{row['model']}\t{row['capability']}\t{row['runtime']}\t{row['summary']}"
+            )
+    else:
+        from rich.console import Console
+        from rich.table import Table
+
+        table = Table(title="FoldJet design models", header_style="bold cyan")
+        table.add_column("Model", style="bold")
+        table.add_column("Capability")
+        table.add_column("Runtime")
+        table.add_column("MPNN")
+        table.add_column("Summary")
+        for row in rows:
+            table.add_row(
+                row["model"],
+                row["capability"],
+                row["runtime"],
+                row["mpnn"] or "-",
+                row["summary"],
+            )
+        Console().print(table)
+    return 0
 
 
 def build() -> click.Group:
@@ -177,6 +226,7 @@ def build() -> click.Group:
 
     commands = impl.design.commands  # the per-model commands, by name
     group = click.Group("design", help=_HELP)
+    group.add_command(design_models_command)
 
     generate = _wrapped(
         commands["generate"],

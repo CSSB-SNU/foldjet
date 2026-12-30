@@ -1,6 +1,8 @@
 # Design models
 
-Connected today (the CLI is `foldjet design generate | sequence score|sample | hallucinate | train MODEL`; the older verbs
+> **New to `foldjet design`?** Start with [DESIGN-QUICKSTART.md](DESIGN-QUICKSTART.md) or run `foldjet design models`.
+
+Connected today (the CLI is `foldjet design models | generate | sequence score|sample | hallucinate | train MODEL`; the older verbs
 `score`, `sample`, `binder`, `esm3`, `esmif1`, `mpnn-train` keep working as hidden aliases; the shared pieces are listed under
 "What every design model shares"):
 
@@ -66,16 +68,8 @@ score — and keep their own files for the decode and the order average.
 
 ## Engine
 
-The design modules are not in the pinned `foldjet-engine==1.0.1`. Until a release carries them, install the engine's `main`
-branch over it, without touching the lock:
-
-```bash
-source tools/activate_env.sh
-pip install --no-deps "foldjet-engine @ git+https://github.com/CSSB-SNU/foldjet-engine.git@main"
-```
-
-That install command has not been tried (the checks below used the engine sources on `PYTHONPATH`), and the other predictors
-were not re-validated against that engine build.
+Design modules are included in current `foldjet-engine` releases alongside the structure-prediction kernels. Run `foldjet gpu`
+(or `foldjet-engine doctor` / `foldjet-engine modules`) to verify your installed engine version and kernel bundle.
 
 ## Connectors
 

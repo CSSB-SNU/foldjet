@@ -10,14 +10,17 @@ Torch-free: ``foldjet design --help`` imports this module.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 __all__ = [
     "CAPABILITY_ORDER",
     "MODELS",
     "Model",
     "capabilities",
+    "describe_models",
     "deterministic_defaults",
     "dispatch_commands",
+    "list_models",
     "mpnn_handoff_models",
     "mpnn_stage_models",
     "mpnn_stage_refusals",
@@ -53,6 +56,8 @@ class Model:
     mpnn_refusal: str | None = None
     #: the generator's own post-design MPNN pipeline: the defaults of ``--mpnn`` (``fused.UPSTREAM_DEFAULTS``).
     mpnn_defaults: dict | None = None
+    #: one-line user-facing description shown by ``foldjet design models``.
+    summary: str = ""
 
 
 #: The first model of each capability is the default of the old command. Order = the order ``--help`` and the
@@ -75,6 +80,7 @@ MODELS: tuple[Model, ...] = (
             "omit": "XC",
             "note": "PXDesignBench: v_48_020, rm_aa C, T 1e-4",
         },
+        summary="Protenix-based binder diffusion (upstream pxdesign + engine kernels)",
     ),
     Model(
         "boltzgen",
@@ -92,6 +98,7 @@ MODELS: tuple[Model, ...] = (
             "omit": "X",
             "note": "SolubleMPNN, T 0.1, 1 sequence",
         },
+        summary="All-atom binder/structure diffusion (upstream boltzgen + engine kernels)",
     ),
     Model(
         "rfd4",
@@ -107,6 +114,7 @@ MODELS: tuple[Model, ...] = (
             "omit": "X",
             "note": "no upstream stage: ProteinMPNN defaults (ours)",
         },
+        summary="RFD4-Proteina flow-matching backbone generator (native)",
     ),
     Model(
         "apnovo",
@@ -120,8 +128,14 @@ MODELS: tuple[Model, ...] = (
             "omit": "X",
             "note": "run_ligandmpnn.py: T 0.1, 1 sequence, motif fixed",
         },
+        summary="AlphaProtein Novo motif-scaffolding / backbone diffusion (native)",
     ),
-    Model("esm3", "generate", commands=(("generate", "esm3_command"),)),
+    Model(
+        "esm3",
+        "generate",
+        commands=(("generate", "esm3_command"),),
+        summary="ESM3-open masked sequence/structure/function generation",
+    ),
     Model(
         "genie3",
         "generate",
@@ -135,6 +149,7 @@ MODELS: tuple[Model, ...] = (
             "omit": "X",
             "note": "Genie 3 evaluation (ProteinMPNNWrapper): C-alpha-only v_48_020, T 0.1, 8 sequences, chain A, omit X",
         },
+        summary="Genie 3 C-alpha diffusion backbone generator (native)",
     ),
     Model(
         "bindcraft",
@@ -151,6 +166,7 @@ MODELS: tuple[Model, ...] = (
             "interface": "atoms",
             "note": "BindCraft mpnn_gen_sequence: soluble v_48_020, T 0.1, 20 sampled, target + binder interface (heavy atoms <= 4 A) fixed, omit C; its keep 2 follows AlphaFold validation",
         },
+        summary="BindCraft binder hallucination through AF2-multimer (native)",
     ),
     Model(
         "bindcraft2",
@@ -167,6 +183,7 @@ MODELS: tuple[Model, ...] = (
             "interface": "atoms",
             "note": "BindCraft2 MPNN_stage: negative v_48_020, T 0.1, 10 candidates, binder residues within 4 A of the target held",
         },
+        summary="BindCraft2 binder hallucination with negative-design MPNN stage (native)",
     ),
     Model(
         "boltzdesign1",
@@ -176,6 +193,7 @@ MODELS: tuple[Model, ...] = (
             "FoldJet's boltzdesign1 optimises the sequence on the Boltz distogram and never runs the structure module, so no coordinates "
             "exist for MPNN (upstream folds each design with Boltz first, then runs LigandMPNN on the CIF)"
         ),
+        summary="BoltzDesign1 distogram-gradient hallucination through Boltz",
     ),
     Model(
         "ef2inv",
@@ -185,6 +203,7 @@ MODELS: tuple[Model, ...] = (
             "ef2inv has no MPNN stage upstream (the design is the argmax of the optimised logits) and its coordinates are ESMFold2's atom list, "
             "not atom37; nothing is written for a sequence stage to read"
         ),
+        summary="ESMFold2 inverse-folding / hallucination (native)",
     ),
     Model(
         "mosaic",
@@ -197,6 +216,7 @@ MODELS: tuple[Model, ...] = (
             "omit": "XC",
             "note": "Mosaic boltzgen_pipeline example: SolubleMPNN, T 0.1, one sequence per backbone, C biased out (-1e6), target decoded first (the binder is the designed chain); a row for the port (kw-mos) to plug into the shared stage",
         },
+        summary="Mosaic gradient hallucination over Boltz / AF2 losses (native)",
     ),
     Model(
         "colabdesign",
@@ -209,9 +229,18 @@ MODELS: tuple[Model, ...] = (
             "omit": "X",
             "note": "ColabDesign rf/designability_test.py: original weights (--use_soluble: soluble), mpnn_sampling_temp 0.1, num_seqs 8; a row for the port (kw-cdz) to plug into the shared stage",
         },
+        summary="ColabDesign AF2 hallucination / fixbb / binder protocol (native)",
     ),
-    Model("proteinmpnn", "sequence"),
-    Model("ligandmpnn", "sequence"),
+    Model(
+        "proteinmpnn",
+        "sequence",
+        summary="ProteinMPNN fixed-backbone sequence sampling and scoring (native)",
+    ),
+    Model(
+        "ligandmpnn",
+        "sequence",
+        summary="LigandMPNN ligand-aware sequence sampling and scoring (native)",
+    ),
     Model(
         "esmif1",
         "sequence",
@@ -219,6 +248,7 @@ MODELS: tuple[Model, ...] = (
             ("sample", "esmif1_sample_command"),
             ("score", "esmif1_score_command"),
         ),
+        summary="ESM-IF1 inverse folding sequence sampling and scoring (native)",
     ),
 )
 
@@ -270,3 +300,40 @@ def mpnn_stage_refusals() -> dict[str, str]:
 def upstream_mpnn_defaults() -> dict[str, dict]:
     """Generator -> the defaults of its own post-design MPNN pipeline."""
     return {m.name: m.mpnn_defaults for m in MODELS if m.mpnn_defaults is not None}
+
+
+def list_models(capability: str | None = None) -> tuple[Model, ...]:
+    """Return registered design models, optionally filtered by ``capability``."""
+    if capability is None:
+        return MODELS
+    if capability not in CAPABILITY_ORDER:
+        valid = ", ".join(CAPABILITY_ORDER)
+        message = f"unknown design capability {capability!r} (choose one of: {valid})"
+        raise ValueError(message)
+    return tuple(m for m in MODELS if m.capability == capability)
+
+
+def describe_models(capability: str | None = None) -> list[dict[str, Any]]:
+    """Structured metadata rows for ``foldjet design models`` and Python callers."""
+    rows: list[dict[str, Any]] = []
+    for m in list_models(capability):
+        if m.capability == "sequence":
+            command = f"foldjet design sequence sample {m.name}"
+            runtime = "native"
+        elif m.capability == "hallucinate":
+            command = f"foldjet design hallucinate {m.name}"
+            runtime = "native" if m.name != "boltzdesign1" else "upstream"
+        else:
+            command = f"foldjet design generate {m.name}"
+            runtime = "upstream" if m.not_native else "native"
+        rows.append(
+            {
+                "model": m.name,
+                "capability": m.capability,
+                "runtime": runtime,
+                "mpnn": m.mpnn,
+                "command": command,
+                "summary": m.summary,
+            }
+        )
+    return rows

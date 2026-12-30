@@ -29,7 +29,32 @@ via :func:`__getattr__`.
 from __future__ import annotations
 
 import importlib
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from foldjet.design.api import (
+        describe_models,
+        list_models,
+        run_design,
+        sample_sequence,
+        score_sequence,
+    )
+
+_PUBLIC_API: dict[str, str] = {
+    "describe_models": "foldjet.design.api",
+    "list_models": "foldjet.design.api",
+    "run_design": "foldjet.design.api",
+    "sample_sequence": "foldjet.design.api",
+    "score_sequence": "foldjet.design.api",
+}
+
+__all__ = [
+    "describe_models",
+    "list_models",
+    "run_design",
+    "sample_sequence",
+    "score_sequence",
+]
 
 _LEGACY_ALIASES: dict[str, str] = {
     "_prefetch": "foldjet.design.shared.prefetch",
@@ -60,8 +85,17 @@ _LEGACY_ALIASES: dict[str, str] = {
 
 
 def __getattr__(name: str) -> Any:
+    public = _PUBLIC_API.get(name)
+    if public is not None:
+        value = getattr(importlib.import_module(public), name)
+        globals()[name] = value
+        return value
     target = _LEGACY_ALIASES.get(name)
     if target is not None:
         return importlib.import_module(target)
     msg = f"module {__name__!r} has no attribute {name!r}"
     raise AttributeError(msg)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

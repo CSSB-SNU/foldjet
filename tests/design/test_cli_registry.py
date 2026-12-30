@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
@@ -112,10 +113,47 @@ def test_user_errors_turns_a_library_failure_into_a_click_error_and_leaves_the_r
 def test_the_command_line_layer_imports_no_torch():
     """``foldjet design --help`` must stay light: the registry, the options and both command modules load without torch."""
     code = (
-        "import sys; import foldjet.design.cli.commands, foldjet.design.cli, foldjet.design.shared.registry, foldjet.design.cli.options; "
+        "import sys; import foldjet.design, foldjet.design.api, foldjet.design.cli.commands, "
+        "foldjet.design.cli, foldjet.design.shared.registry, foldjet.design.cli.options; "
         "assert 'torch' not in sys.modules, 'torch imported'"
     )
     done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_design_models_cli_json_plain_and_filter(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["models", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [row["model"] for row in rows] == [m.name for m in registry.MODELS]
+    assert all(row["summary"] for row in rows)
+
+    assert cli.main(["models", "--capability", "sequence", "--plain"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert [line.split("\t")[0] for line in lines] == [
+        "proteinmpnn",
+        "ligandmpnn",
+        "esmif1",
+    ]
+
+    assert cli.main(["models", "--json", "--plain"]) != 0
+
+
+def test_public_design_api_lists_models_and_runs_cli() -> None:
+    import foldjet.design as design_pkg
+
+    assert set(design_pkg.__all__) >= {
+        "describe_models",
+        "list_models",
+        "run_design",
+        "sample_sequence",
+        "score_sequence",
+    }
+    seq_models = design_pkg.list_models("sequence")
+    assert [m.name for m in seq_models] == ["proteinmpnn", "ligandmpnn", "esmif1"]
+    with pytest.raises(ValueError, match="unknown design capability"):
+        design_pkg.list_models("unknown")
+    assert design_pkg.run_design("models", "--plain") == 0

@@ -266,12 +266,23 @@ As with the CLI, the weights of the automatic models and the CCD database are do
 
 ## Design models
 
-`foldjet design` runs the protein-design models on the same engine kernels, one verb per capability and the model as a word:
-`generate {rfd4,pxdesign,boltzgen,apnovo,esm3}`, `hallucinate {bindcraft,bindcraft2,boltzdesign1,ef2inv}`,
-`sequence {score,sample} [proteinmpnn|ligandmpnn|esmif1]`, `train`. Every command takes `--seed` (default 0, one seed module); a model
-whose weights carry terms of use prints them on every run and needs `--accept-terms` typed on that command line. FoldJet ships no
-design weights: each `--weights` / `--checkpoint` is your own copy. Guide: [docs/guides/DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md); measurements:
-[docs/design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md); licences: [licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md).
+`foldjet design` runs protein-design models on the same engine kernels, one verb per capability and the model as a word:
+
+```bash
+foldjet design models                                                         # list models, runtime (native/upstream) and MPNN wiring
+foldjet design sequence sample backbone.pdb --checkpoint v_48_020.pt --num 8  # ProteinMPNN / LigandMPNN sampling
+foldjet design generate rfd4 --help                                           # diffusion / flow generation (rfd4, pxdesign, boltzgen, apnovo, esm3, genie3)
+foldjet design hallucinate bindcraft --help                                   # gradient hallucination (bindcraft, bindcraft2, boltzdesign1, ef2inv, mosaic, colabdesign)
+```
+
+Every command takes `--seed` (default 0, one seed contract); a model whose weights carry terms of use prints them on every run and
+needs `--accept-terms` typed on that command line. FoldJet ships no design weights: each `--weights` / `--checkpoint` is your own
+copy. From Python: `import foldjet.design as fd` (`fd.describe_models()`, `fd.sample_sequence()`, `fd.score_sequence()`, `fd.run_design()`).
+
+Quickstart: [docs/guides/DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md); full guide:
+[docs/guides/DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md); measurements:
+[docs/design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md); licences:
+[licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md).
 
 ## Backends, precision, modes
 
