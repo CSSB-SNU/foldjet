@@ -1,7 +1,8 @@
 """Public Python entry points for protein design (:mod:`foldjet.design`).
 
 Importing this module stays lightweight (no ``torch`` import): heavy model and
-structure helpers are imported inside each function on first call.
+structure helpers are imported inside each function on first call, after
+validating input paths.
 """
 
 from __future__ import annotations
@@ -29,11 +30,19 @@ __all__ = [
 ]
 
 
+def _require_file(path: str | Path, label: str) -> Path:
+    resolved = Path(path)
+    if not resolved.is_file():
+        message = f"{label} not found: {resolved}"
+        raise FileNotFoundError(message)
+    return resolved
+
+
 def _as_structure(structure: str | Path | Structure) -> Structure:
     if isinstance(structure, (str, Path)):
         from foldjet.design.shared.structure import read_structure
 
-        return read_structure(Path(structure))
+        return read_structure(_require_file(structure, "structure file"))
     return structure
 
 
@@ -54,14 +63,32 @@ def sample_sequence(
 ) -> list[Design]:
     """Sample fixed-backbone sequences with ProteinMPNN or LigandMPNN.
 
-    ``structure`` may be a PDB/mmCIF path or a loaded :class:`Structure`;
-    ``checkpoint`` is a released ProteinMPNN / LigandMPNN ``.pt`` (or Haiku ``.npz``) file.
+    Args:
+        structure: Path to a PDB/mmCIF backbone file or a loaded :class:`Structure`.
+        checkpoint: Path to a released ProteinMPNN / LigandMPNN ``.pt`` (or Haiku ``.npz``) checkpoint.
+        num: Number of sequences to sample.
+        temperature: Sampling temperature (> 0).
+        designed_chains: Chain IDs to design (empty tuple designs all chains).
+        fixed: Optional boolean mask ``[L]`` of positions held fixed.
+        omit: Amino acid letters excluded from sampling (default ``"X"``).
+        seed: Random seed for reproducible decoding orders and draws.
+        backend: Engine backend (``"triton"``, ``"cuda"``, or ``"pytorch"``).
+        device: Torch device string (default ``"cuda"``).
+        graph: Capture the autoregressive decode step in a CUDA graph when True.
+        precision: ``"bf16"`` or ``"fp32"``.
+
+    Returns:
+        A list of ``num`` :class:`Design` objects containing sequences, NLLs, and recovery.
+
     """
+    ckpt = _require_file(checkpoint, "checkpoint file")
+    if isinstance(structure, (str, Path)):
+        _require_file(structure, "structure file")
     from foldjet.design.models.mpnn import core as mpnn_core
     from foldjet.design.models.mpnn import generate as mpnn_generate
 
     loaded = _as_structure(structure)
-    model = mpnn_core.load_model(checkpoint, backend=backend, device=device)
+    model = mpnn_core.load_model(ckpt, backend=backend, device=device)
     return mpnn_generate.generate(
         model,
         loaded,
@@ -87,11 +114,29 @@ def score_sequence(
     backend: str = "triton",
     device: str = "cuda",
 ) -> list[Score]:
-    """Score sequences (default: the backbone's own sequence) with ProteinMPNN or LigandMPNN."""
+    """Score sequences against a fixed backbone with ProteinMPNN or LigandMPNN.
+
+    Args:
+        structure: Path to a PDB/mmCIF backbone file or a loaded :class:`Structure`.
+        checkpoint: Path to a released ProteinMPNN / LigandMPNN ``.pt`` (or Haiku ``.npz``) checkpoint.
+        sequences: Sequences to score (``None`` scores the backbone's native sequence).
+        scored_chains: Chain IDs to include in scoring (empty tuple scores all chains).
+        orders: Number of random decoding orders to average over.
+        seed: Random seed for decoding orders.
+        backend: Engine backend (``"triton"``, ``"cuda"``, or ``"pytorch"``).
+        device: Torch device string (default ``"cuda"``).
+
+    Returns:
+        A list of :class:`Score` objects, one per input sequence.
+
+    """
+    ckpt = _require_file(checkpoint, "checkpoint file")
+    if isinstance(structure, (str, Path)):
+        _require_file(structure, "structure file")
     from foldjet.design.models.mpnn import core as mpnn_core
 
     loaded = _as_structure(structure)
-    model = mpnn_core.load_model(checkpoint, backend=backend, device=device)
+    model = mpnn_core.load_model(ckpt, backend=backend, device=device)
     return mpnn_core.score(
         model,
         loaded,
@@ -103,7 +148,15 @@ def score_sequence(
 
 
 def run_design(*args: str) -> int:
-    """Invoke ``foldjet design <args...>`` programmatically and return its exit code."""
+    """Invoke ``foldjet design <args...>`` programmatically.
+
+    Args:
+        *args: Command-line arguments forwarded to ``foldjet design`` (e.g. ``"models", "--json"``).
+
+    Returns:
+        Process exit code (``0`` on success).
+
+    """
     from foldjet.design import cli
 
     return cli.main(list(args))

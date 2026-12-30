@@ -10,7 +10,7 @@ Torch-free: ``foldjet design --help`` imports this module.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 __all__ = [
     "CAPABILITY_ORDER",
@@ -37,29 +37,25 @@ class Model:
     """One design model as the command line sees it."""
 
     name: str
-    #: ``generate`` (diffusion over coordinates / tracks), ``hallucinate`` (gradient through a predictor) or
-    #: ``sequence`` (sequence design on a fixed backbone).
-    capability: str
-    #: ``--deterministic`` without being asked (docs/guides/DESIGN_SEED.md section 7.1); ``None``: the model has no row
-    #: in that table (it takes the flag's default, off).
+    #: Design capability: ``generate``, ``hallucinate``, or ``sequence``.
+    capability: Literal["generate", "hallucinate", "sequence"]
+    #: Default ``--deterministic`` setting (``None`` uses the CLI default, off).
     deterministic: bool | None = None
-    #: ``--mpnn``: ``stage`` = the generator runs the sequence stage itself on coordinates it holds;
-    #: ``handoff`` = the program driver hands its sampled coordinates over (``GenerationSpec.handoff``).
+    #: ``--mpnn`` wiring: ``"stage"`` (in-process) or ``"handoff"`` (driver handoff).
     mpnn: str | None = None
-    #: Verb -> name of the command in :mod:`foldjet.design.cli.commands` that has this model's OWN options, dispatched when the
-    #: verb's first word names the model (``design generate esm3 --help``).
+    #: Verb -> command attribute in ``design.cli.commands`` for model-specific options.
     commands: tuple[tuple[str, str], ...] = ()
-    #: ``design generate`` serves the model by the native path (--spec/--weights/--out), or why it cannot (the release is not a registered folding family).
+    #: Whether ``design generate`` serves the model via the native FoldJet path.
     native: bool = False
     not_native: str | None = None
-    #: why ``--mpnn`` is not wired for a hallucination model (it holds no atom37 coordinates for the sequence stage).
+    #: Reason ``--mpnn`` is unsupported for this hallucination model.
     mpnn_refusal: str | None = None
-    #: the generator's own post-design MPNN pipeline: the defaults of ``--mpnn`` (``fused.UPSTREAM_DEFAULTS``).
+    #: Post-design MPNN defaults for ``--mpnn`` (``fused.UPSTREAM_DEFAULTS``).
     mpnn_defaults: dict | None = None
-    #: one-line user-facing description shown by ``foldjet design models``.
+    #: One-line user-facing description shown by ``foldjet design models``.
     summary: str = ""
     #: ``"native"`` (runs inside FoldJet) or ``"upstream"`` (wraps an upstream package).
-    runtime: str = "native"
+    runtime: Literal["native", "upstream"] = "native"
 
 
 #: The first model of each capability is the default of the old command. Order = the order ``--help`` and the

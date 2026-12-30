@@ -157,3 +157,7 @@ def test_public_design_api_lists_models_and_runs_cli() -> None:
     with pytest.raises(ValueError, match="unknown design capability"):
         design_pkg.list_models("unknown")
     assert design_pkg.run_design("models", "--plain") == 0
+    with pytest.raises(FileNotFoundError, match="checkpoint file not found"):
+        design_pkg.sample_sequence("missing.pdb", "/nonexistent/checkpoint.pt")
+    with pytest.raises(FileNotFoundError, match="checkpoint file not found"):
+        design_pkg.score_sequence("missing.pdb", "/nonexistent/checkpoint.pt")

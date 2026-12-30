@@ -24,22 +24,22 @@ __all__ = ["ALIASES", "CAPABILITIES", "design_group", "main"]
 #: capability -> models. The first entry of each is the default of the old command.
 CAPABILITIES: dict[str, tuple[str, ...]] = registry.capabilities()
 
-#: every name ``foldjet design`` answers to today -> its place in the target shape.
+#: Legacy subcommand names mapped to their current canonical spellings.
 ALIASES: dict[str, str] = {
     "score": "sequence score",
     "sample": "sequence sample",
     "generate": "generate <model>",
-    "binder": "generate <model> -- <the release's own arguments>",
+    "binder": "generate <model>",
     "hallucinate": "hallucinate <model>",
     "esm3": "generate esm3",
     "esmif1": "sequence sample|score esmif1",
     "train": "train",
-    "mpnn-train": "train --model proteinmpnn|ligandmpnn   (`mpnn-train` stays as a hidden alias)",
-    "mpnn-prepare": "sequence prepare   (proposal; `mpnn-prepare` stays)",
-    "train-smoke-data": "train-smoke-data   (BoltzGen smoke training set; no random draw)",
-    "pxdesign-build-data": "pxdesign-build-data   (PXDesign training shards from raw CIFs; no random draw)",
-    "pxdesign-smoke-data": "pxdesign-smoke-data   (PXDesign smoke training set; no random draw)",
-    "apnovo-train-data": "apnovo-train-data   (AlphaProtein Novo atom37 training shards from CIFs; no random draw)",
+    "mpnn-train": "train --model proteinmpnn|ligandmpnn",
+    "mpnn-prepare": "mpnn-prepare",
+    "train-smoke-data": "train-smoke-data",
+    "pxdesign-build-data": "pxdesign-build-data",
+    "pxdesign-smoke-data": "pxdesign-smoke-data",
+    "apnovo-train-data": "apnovo-train-data",
 }
 
 
@@ -115,6 +115,33 @@ def _px_seed(kwargs: dict[str, Any]) -> dict[str, Any]:
         else:
             arguments = (*arguments, "--seeds", str(kwargs["seed"]))
     return {**kwargs, "arguments": arguments}
+
+
+def _model_aware_help(
+    capability: str, base: type[click.Command] = click.Command
+) -> type[click.Command]:
+    """Show a model summary banner when ``foldjet design <verb> <MODEL> --help`` is invoked."""
+    models_by_name = {m.name: m for m in registry.list_models(capability)}
+
+    class WithModelHelp(base):  # type: ignore[valid-type, misc]
+        def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+            if (
+                args
+                and args[0] in models_by_name
+                and any(flag in args[1:] for flag in ("-h", "--help"))
+            ):
+                ctx.meta["foldjet.design.help_model"] = models_by_name[args[0]]
+            return super().parse_args(ctx, args)
+
+        def format_help(
+            self, ctx: click.Context, formatter: click.HelpFormatter
+        ) -> None:
+            model = ctx.meta.get("foldjet.design.help_model")
+            if model is not None:
+                click.echo(f"Model: {model.name} ({model.runtime}) — {model.summary}\n")
+            super().format_help(ctx, formatter)
+
+    return WithModelHelp
 
 
 def _leading_model(
@@ -207,7 +234,7 @@ def _build_design_group() -> click.Group:
         commands["generate"],
         name="generate",
         translate=_px_seed,
-        cls=type(commands["generate"]),
+        cls=_model_aware_help("generate", type(commands["generate"])),
     )
     group.add_command(generate)
 
@@ -222,7 +249,13 @@ def _build_design_group() -> click.Group:
         sequence.add_command(wrapped)
     group.add_command(sequence)
 
-    group.add_command(_wrapped(commands["hallucinate"], name="hallucinate"))
+    group.add_command(
+        _wrapped(
+            commands["hallucinate"],
+            name="hallucinate",
+            cls=_model_aware_help("hallucinate", type(commands["hallucinate"])),
+        )
+    )
     group.add_command(_wrapped(commands["train"], name="train"))
 
     # the old names, hidden, behaving as they do today (plus the contract's --seed)

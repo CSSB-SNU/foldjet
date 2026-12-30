@@ -45,6 +45,17 @@ foldjet design sequence score complex.pdb \
 
 ### B. Backbone / binder generation (diffusion & flow matching)
 
+Download RFD4-Proteina weights from [RosettaCommons/RFD4-Proteina](https://github.com/RosettaCommons/RFD4-Proteina) into a local directory, write a minimal `in.yaml`:
+
+```yaml
+designs:
+  binder_0:
+    input: target.cif
+    contig: "80-100/0 A1-120"
+```
+
+Then run:
+
 ```bash
 # Native RFD4-Proteina backbone generation
 foldjet design generate rfd4 \
@@ -58,6 +69,8 @@ foldjet design generate boltzgen --help
 ```
 
 ### C. Binder hallucination (gradient through a predictor)
+
+Download AlphaFold2-multimer parameters (`params_model_1_multimer_v3.npz`) from [google-deepmind/alphafold](https://github.com/google-deepmind/alphafold#model-parameters) (or your BindCraft installation):
 
 ```bash
 # Native BindCraft binder hallucination against a target PDB/CIF

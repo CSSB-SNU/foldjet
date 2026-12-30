@@ -5,6 +5,8 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue?style=flat-square)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0%20%2F%20BSD-green?style=flat-square)](LICENSE)
 
+[Install](#install) · [Quick Start](#quick-start) · [Models](#models) · [Python](#python) · [Design](#design-models) · [Docs](docs/README.md)
+
 > Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](https://github.com/CSSB-SNU/foldjet/blob/main/CHANGELOG.md).
 > To reproduce the FoldJet bioRxiv preprint, use [FoldJet v0.1.0](https://github.com/CSSB-SNU/foldjet/releases/tag/v0.1.0) with [foldjet-engine 1.0.2](https://github.com/CSSB-SNU/foldjet-engine/releases/tag/foldjet-engine-v1.0.2).
 
@@ -42,15 +44,11 @@ foldjet gpu   # verify GPU, driver, and prebuilt CUDA kernels
 foldjet fold boltz2 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG
 ```
 
-The first run downloads the model's weights (Boltz-2: about 2 GB) and the chemical component database (about 90 MB) into
-`$FOLDJET_HOME` (default `~/.cache/foldjet`) and, unless they were installed with the package, the engine's CUDA kernels for this GPU
-(36 to 109 MB, by architecture) into the kernel cache above; no `foldjet weights convert` or `foldjet ccd download` is needed first
-(the input is checked after the small database and before the weights). A bare sequence is named `query`; `--name NAME` changes the
-output names. Output (a first run prints its download progress after the `GPU:` line):
+- **Zero setup**: First run auto-downloads model weights (Boltz-2: ~2 GB), the CCD database (~90 MB), and prebuilt GPU kernels (36–109 MB) into `~/.cache/foldjet`.
+- **Outputs**: Writes 5 ranked `.cif` structures, `best.cif`, and a confidence report JSON to `foldjet_out/query/` (change name with `--name NAME`, directory with `--out DIR`).
+- **MSAs**: Pass `--msa-server` to fetch MSAs from the public ColabFold server (`api.colabfold.com`), or supply `.a3m` paths in a FASTA file.
 
 ```
-Warning: no MSA for at least one protein chain, so it is folded from its sequence alone, which is often much less accurate.
-  Add --msa-server to fetch one (sends the sequences to api.colabfold.com), or give an .a3m file: >A|protein|chain_A.a3m
 GPU: cuda:0 NVIDIA H100 80GB HBM3 (sm90, 84 GB free), prebuilt CUDA kernels
 Wrote 5 structure(s) to foldjet_out/query
 Best: query-seed0-3.cif (ranking_score 0.913, ptm 0.913)
@@ -58,9 +56,7 @@ Mean pLDDT: 93.5
 Full report (confidences, settings): foldjet_out/query/query-seed0.json
 ```
 
-The warning is the default: without an MSA a protein is folded from its sequence alone (Boltz-2 and most others are much less accurate then; ESMFold2 needs none). `--msa-server` is opt-in because it sends the sequence to the public ColabFold server; with it the search runs first and the warning goes away. The `Best:` line names the top-ranked sample; the same structure is also written as `best.cif` in the output directory. `--out DIR` reuses an existing directory (files with the same name are overwritten, older samples stay; the CLI warns).
-
-With an MSA from the public ColabFold server (sends your sequences to api.colabfold.com):
+With an MSA from ColabFold:
 
 ```bash
 foldjet fold openfold3 complex.fasta --msa-server
@@ -159,12 +155,12 @@ information for that model. `foldjet fold MODEL` before registering prints the s
 
 | model | official file | where | terms |
 |---|---|---|---|
-| `af3` | `af3.bin.zst` | [alphafold3, "Obtaining model parameters"](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters) | [weights terms of use](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md): non-commercial use by non-commercial organisations only, no sharing of the parameters; [output terms](https://github.com/google-deepmind/alphafold3/blob/main/OUTPUT_TERMS_OF_USE.md) |
-| `openfold3` | `of3-ob-2025-06-30-174k.pt` (OpenBind-0) | [openfold-3](https://github.com/aqlaboratory/openfold-3), [direct link](https://openfold3-data.s3.amazonaws.com/openfold3-parameters/of3-ob-2025-06-30-174k.pt) | the page and its [parameter documentation](https://openfold-3.readthedocs.io/en/latest/parameters_reference.html) |
-| `openfold3-preview2` | `of3-p2-155k.pt` | [openfold-3](https://github.com/aqlaboratory/openfold-3), [direct link](https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt) | as above |
-| `opendde` | `opendde.pt` (v1) | [OpenDDE on Hugging Face](https://huggingface.co/aurekaresearch/OpenDDE), [direct link](https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt) | the model page; this is the v1 checkpoint (the v2 checkpoint is the separate model `opendde-v2`, under another licence) |
-| `protenix2` | `protenix-v2.pt` | [Protenix](https://github.com/bytedance/Protenix) | the Protenix README calls the v2 weights proprietary and confidential, with no public download and no redistribution without the rights holder's consent; register your copy only if you are permitted to use it |
-| `mol1` | `mol-1-base.pt` | [Mol-1](https://github.com/molence/Mol-1), [direct link](https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt) | the repository is Apache-2.0; neither it nor its documentation states separate terms for the weights, so check with Molence Bio before relying on them for anything the repository licence does not plainly cover |
+| `af3` | `af3.bin.zst` | [alphafold3](https://github.com/google-deepmind/alphafold3#obtaining-model-parameters) | [Non-commercial weights & output terms](https://github.com/google-deepmind/alphafold3/blob/main/WEIGHTS_TERMS_OF_USE.md) |
+| `openfold3` | `of3-ob-2025-06-30-174k.pt` | [openfold-3](https://github.com/aqlaboratory/openfold-3) ([direct](https://openfold3-data.s3.amazonaws.com/openfold3-parameters/of3-ob-2025-06-30-174k.pt)) | [Parameter docs](https://openfold-3.readthedocs.io/en/latest/parameters_reference.html) |
+| `openfold3-preview2` | `of3-p2-155k.pt` | [openfold-3](https://github.com/aqlaboratory/openfold-3) ([direct](https://openfold.s3.amazonaws.com/staging/of3-p2-155k.pt)) | Same as above |
+| `opendde` | `opendde.pt` (v1) | [OpenDDE HF](https://huggingface.co/aurekaresearch/OpenDDE) ([direct](https://huggingface.co/aurekaresearch/OpenDDE/resolve/e37b53cd1a703bb96a51daa48981126721768369/checkpoints/v1/opendde.pt)) | Publisher terms (v1 checkpoint) |
+| `protenix2` | `protenix-v2.pt` | [Protenix](https://github.com/bytedance/Protenix) | Proprietary; register only your authorized copy |
+| `mol1` | `mol-1-base.pt` | [Mol-1](https://github.com/molence/Mol-1) ([direct](https://mol-1-release.oss-cn-shanghai.aliyuncs.com/checkpoint/mol-1-base.pt)) | Repo is Apache-2.0; verify weight terms with Molence Bio |
 
 ```bash
 foldjet weights register openfold3 ~/Downloads/of3-ob-2025-06-30-174k.pt
@@ -236,23 +232,21 @@ As with the CLI, the weights of the automatic models and the CCD database are do
 
 ## Design models
 
-`foldjet design` runs protein-design models on the same engine kernels, one verb per capability and the model as a word:
+`foldjet design` runs 15 protein-design models on the same GPU kernels — one verb per capability, model name as a word:
 
 ```bash
-foldjet design models                                                         # list models, runtime (native/upstream) and MPNN wiring
-foldjet design sequence sample backbone.pdb --checkpoint v_48_020.pt --num 8  # ProteinMPNN / LigandMPNN sampling
-foldjet design generate rfd4 --help                                           # diffusion / flow generation (rfd4, pxdesign, boltzgen, apnovo, esm3, genie3)
-foldjet design hallucinate bindcraft --help                                   # gradient hallucination (bindcraft, bindcraft2, boltzdesign1, ef2inv, mosaic, colabdesign)
+foldjet design models                                                                        # list models, runtime & MPNN wiring
+foldjet design sequence sample backbone.pdb --checkpoint v_48_020.pt --num 8                 # ProteinMPNN / LigandMPNN
+foldjet design generate rfd4 --spec in.yaml --weights rfd4_weights/ --num 8 --out out/       # RFD4-Proteina backbone generation
+foldjet design hallucinate bindcraft --target t.pdb --chain A --binder-length 80 --weights params_model_1_multimer_v3.npz --out out/
 ```
 
-Every command takes `--seed` (default 0, one seed contract); a model whose weights carry terms of use prints them on every run and
-needs `--accept-terms` typed on that command line. FoldJet ships no design weights: each `--weights` / `--checkpoint` is your own
-copy. From Python: `import foldjet.design as fd` (`fd.describe_models()`, `fd.sample_sequence()`, `fd.score_sequence()`, `fd.run_design()`).
+Every randomized command takes `--seed` (default `0`). FoldJet ships no design checkpoints (pass your own `--checkpoint` / `--weights`); models with separate terms require `--accept-terms`. From Python: `import foldjet.design as fd` (`fd.describe_models()`, `fd.sample_sequence()`, `fd.score_sequence()`, `fd.run_design()`).
 
-Quickstart: [docs/guides/DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md); full guide:
-[docs/guides/DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md); measurements:
-[docs/design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md); licences:
-[licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md).
+Quickstart: [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md) · Full guide:
+[DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md) · Benchmarks:
+[design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md) · Licenses:
+[THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md).
 
 ## Backends, precision, modes
 
@@ -303,8 +297,21 @@ FoldJet also builds on:
 
 ## License
 
-`MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`. FoldJet's own code is MIT ([LICENSE](https://github.com/CSSB-SNU/foldjet/blob/main/LICENSE)); the files derived from Protenix, OpenDDE and a Biohub fork
-of Transformers, the dense family spec and checkpoint converters built on af3-any-model, and a few data tables taken from the
-Apache-2.0 AlphaFold 3 code, are Apache-2.0; the solvent-accessibility part of the sample ranking is ported from DSSP (BSD-2-Clause); the dihedral-error gradient follows RoseTTAFold3 (BSD-3-Clause).
-No non-commercial AlphaFold 3 (v3.0.1, CC BY-NC-SA) code is carried, and AlphaFold 3 is not imported; the sample ranking follows the Apache-2.0 AlphaFold 3 code. Each model's weights follow the terms of their release (AF3's, among others, are non-commercial; OpenDDE-v2's are under the OpenDDE-v2 Community License, which requires notice to or an agreement with Aureka before the model is run as a service for third parties; Mol-1's are not separately stated); FoldJet hosts converted weights only for models whose licence allows it, and has you download the others yourself. Per-file attributions:
-[licenses/THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md); what that means in practice: [LICENSES.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md).
+`MIT AND Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause`:
+
+- **Code**: FoldJet's own code is MIT ([LICENSE](https://github.com/CSSB-SNU/foldjet/blob/main/LICENSE)).
+- **Derived files**: Apache-2.0 (Protenix, OpenDDE, Biohub Transformers fork, `af3-any-model` converters, Apache-2.0 AlphaFold 3 ranking/tables), BSD-2-Clause (DSSP SASA), and BSD-3-Clause (RoseTTAFold3 dihedral gradient). No non-commercial AF3 code is carried or imported.
+- **Model weights**: Governed by each upstream release's terms; FoldJet hosts converted weights only where permitted. See [THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md) and [LICENSES.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md).
+
+## Citation
+
+If you use FoldJet in your work, please cite the repository:
+
+```bibtex
+@software{foldjet,
+  author = {Park, Sanggeun},
+  title  = {FoldJet: Unified AlphaFold 3-family structure prediction and protein design},
+  year   = {2026},
+  url    = {https://github.com/CSSB-SNU/foldjet}
+}
+```

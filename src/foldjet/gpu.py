@@ -240,15 +240,15 @@ def _engine_serves_sm86() -> bool:
 
 def _kernel_wheel_state(arch: str) -> str:
     """Return ``'installed'``, ``'cached'``, or ``'missing'`` for ``arch``'s prebuilt kernels."""
-    if _kernel_wheel(arch):
-        return "installed"
     try:
         public_wheels = importlib.import_module("foldjet_engine.wheels")
+        if bool(public_wheels.is_installed(arch)):
+            return "installed"
         if bool(public_wheels.is_cached(arch)):
             return "cached"
+        return "missing"
     except (ImportError, AttributeError, KeyError):
-        pass
-    return "missing"
+        return "installed" if _kernel_wheel(arch) else "missing"
 
 
 def _kernel_wheel(arch: str) -> bool:
@@ -370,6 +370,15 @@ def detect(*, driver_info: bool = True) -> Report:
     return Report(built, driver, driver_cuda, tuple(gpus), problem)
 
 
+def _status_tag(gpu: Gpu) -> str:
+    """Return the support-tier badge appended to a ``foldjet gpu`` device line."""
+    if developed(gpu):
+        return ""
+    if partial(gpu):
+        return "  [PARTLY TUNED]"
+    return "  [UNTESTED CARD]"
+
+
 def describe(report: Report) -> list[str]:
     """Lines for ``foldjet gpu``."""
     lines = [
@@ -380,13 +389,7 @@ def describe(report: Report) -> list[str]:
     lines.extend(
         f"cuda:{gpu.index}  {gpu.name} ({gpu.arch}), "
         f"{gpu.free_gb:.0f} of {gpu.total_gb:.0f} GB free: {report.kernels(gpu)}"
-        + (
-            ""
-            if developed(gpu)
-            else "  [PARTLY TUNED]"
-            if partial(gpu)
-            else "  [UNTESTED CARD]"
-        )
+        f"{_status_tag(gpu)}"
         for gpu in report.gpus
     )
     footnote = kernel_footnote(report)
