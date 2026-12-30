@@ -18,9 +18,9 @@ from pathlib import Path
 import torch
 import yaml
 
-from foldjet import paths
 from foldjet.models.io.paths import run_directory
-from foldjet.modules.engine.backends import BACKENDS
+from foldjet.models.modules.engine.backends import BACKENDS
+from foldjet.runtime import paths
 
 MODES = {
     "pytorch_eager_fp32": ("pytorch", False, False, "fp32"),

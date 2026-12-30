@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from foldjet.modules import language_model as lm
+from foldjet.models.modules import language_model as lm
 
 ESMC = Path(os.environ.get("FOLDJET_ESMC_6B", Path.home() / "esmc-6b"))
 UBIQUITIN = (
@@ -42,7 +42,7 @@ def test_port_head_names_map_onto_the_sequential_head():
     reason="needs a GPU and the local ESM-C 6B weights",
 )
 def test_masked_lm_loads_the_released_weights_and_predicts_a_natural_protein():
-    from foldjet.modules.esmc.modeling import ESMCForMaskedLM
+    from foldjet.models.modules.esmc.modeling import ESMCForMaskedLM
 
     device = torch.device("cuda")
     # strict: raises on any missing / unexpected / mismatched key (nothing "newly initialized")

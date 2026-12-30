@@ -13,10 +13,10 @@ from pathlib import Path
 
 import torch
 
-import foldjet.design.shared.graphs as _graphs
+import foldjet.models.design.shared.graphs as _graphs
 from foldjet.config import scoped_config
-from foldjet.design.hallucination import targets
-from foldjet.design.hallucination.targets import read_chain
+from foldjet.models.design.hallucination import targets
+from foldjet.models.design.hallucination.targets import read_chain
 
 _POOL = torch.cuda.graph_pool_handle()  # the two arms never replay at once: one memory pool (the peak, not the sum) so a long complex fits both on one card
 _capture_graph = _graphs.capture_graph

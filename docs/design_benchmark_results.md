@@ -322,7 +322,7 @@ Main-thread inclusive seconds per step (`tools/design_measure/incl.py` over the 
 * **folding 17.8 s:** the confidence pairformer runs eagerly (`pairformer.forward` 6.7 s, `confidence._forward_impl` 2.4 s), so the main thread launches kernels and the card follows it (71 %); sampler 3.3 s.
 * **design_folding 10.2 s:** eager pairformer 4.1 s, writer pipe wait 1.2 s, first-call set-up 0.8 s.
 * **Imports before the first step:** `-X importtime` (`bgi2_imp_93938`) 5.2 s: `boltzgen.task.predict.predict` 2.9 s (of it `pytorch_lightning` 2.3 s, through torchmetrics `text.bert`, which pulls in `transformers`
-  0.96 s), `boltzgen.cli` 1.2 s, `foldjet.design.generation` 1.0 s (torch 0.95 s). Stubbing the `transformers` debugger / flex-attention / loss modules with `lean_imports.stubbed(ef2inv._STUBS)` (4 repeats each,
+  0.96 s), `boltzgen.cli` 1.2 s, `foldjet.models.design.generation` 1.0 s (torch 0.95 s). Stubbing the `transformers` debugger / flex-attention / loss modules with `lean_imports.stubbed(ef2inv._STUBS)` (4 repeats each,
   `bgi2_imp2_93941`): 5.92/5.35/5.36/5.20 s without, 5.51/5.34/5.32/5.37 s with; `torch._dynamo` is imported by something else anyway. No gain, not adopted.
 
 Arithmetic of the steady window (39.6 s, 64 % = 25.6 s busy): the host-only stretches (design front and writer tail 7.3 s idle, inverse_folding 2.4 s, the folding and design_folding fronts 4-5 s, the
@@ -539,7 +539,7 @@ Found and fixed on the way:
 Residual idle stretches at N=8, 2 lanes (stack samples, `prof_94607`, seconds after the first step mark): sampler ends 9.6; design writers 9.6-10.5 (0.9 s); inverse_folding 10.5-13.0 (dataloader first group 0.65 s, decode, group writer 0.5 s); lane 0 refold model load/move 13.2-16.0 (3 s), lane 1 first-call set-up until about 16; so about 6 s with the card below 50 % between the sampler and the first folding kernel, plus the sampler's own 6-8 s start ramp. 98 % steady is not reached (76-79 % at N=8, 90 % at N=32).
 ## BoltzGen training: the whole micro-batch as one CUDA graph (`w-bgt3`)
 
-`foldjet.design.models.boltzgen.micrograph`: `Boltz.training_step` (embedder, MSA, trunk, heads, diffusion, losses) **and its backward** are captured as one CUDA graph per
+`foldjet.models.design.models.boltzgen.micrograph`: `Boltz.training_step` (embedder, MSA, trunk, heads, diffusion, losses) **and its backward** are captured as one CUDA graph per
 `(recycling_steps, sampling_steps, batch shapes)`; parameter gradients accumulate inside the graph into the `OwnedGrads` buffers (`param.grad`), the loss is divided by
 `accumulate_grad_batches` inside it, the optimiser / clipping / EMA / logging stay outside, losses are cloned only at logging steps. All shapes of the run
 (4 recycling draws x 6 atom buckets 1536..4096 x the 2 `fake_atom_mask` dtypes the loader produces = 48 graphs, 29 s once) are captured at the start (`micro_prewarm`), so no capture lands in the steady window.
@@ -604,7 +604,7 @@ run-to-run nondeterminism of the step, not the prewarm.
 ### BoltzGen training: the recycling passes as graphs of their own (2026-12-21, H100 node02, `w-bgt2`; logs `$HOME/fj-w-bgt5-logs/`)
 
 48 captured graphs (4 recycling draws x 6 atom buckets x 2 `fake_atom_mask` dtypes) were most of the 20 s prewarm. The recycling count only repeats a no-gradient
-pass, so it is no longer part of a graph's name (`foldjet.design.models.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `runtime.off=micro_split` selects the
+pass, so it is no longer part of a graph's name (`foldjet.models.design.models.boltzgen.micrograph.SplitMicroBatchGraph`, on by default; `runtime.off=micro_split` selects the
 48-graph path, `runtime.off=micro_dtype` keeps the two mask dtypes apart):
 
 * micro-batch graph (per atom bucket): `Boltz.training_step` with `recycling_steps = 0` and its backward, whose single (differentiated) pass reads the previous

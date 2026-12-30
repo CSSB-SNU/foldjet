@@ -13,9 +13,9 @@ import pytest
 import torch
 from foldjet_engine.modules.apnovo import flax_names
 
-from foldjet.design.models.apnovo import train as T
-from foldjet.design.models.apnovo import train_data as D
-from foldjet.design.models.apnovo.sampler import (
+from foldjet.models.design.models.apnovo import train as T
+from foldjet.models.design.models.apnovo import train_data as D
+from foldjet.models.design.models.apnovo.sampler import (
     MASK_TOKEN,
     SamplingConfig,
     sequence_alpha,

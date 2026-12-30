@@ -775,8 +775,8 @@ def test_manual_model_is_never_downloaded(tmp_path, tiny_catalog, monkeypatch):
 def test_fold_without_registered_weights_says_how(tmp_path, tiny_catalog, monkeypatch):
     import click
 
-    from foldjet import paths as fj_paths
     from foldjet.models import checkpoints, inference
+    from foldjet.runtime import paths as fj_paths
 
     assert tiny_catalog
     monkeypatch.setattr(fj_paths, "checkpoints", lambda: tmp_path)

@@ -12,16 +12,16 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from foldjet.design.hallucination import bindcraft2 as bc2
-from foldjet.design.hallucination import loop as hl
-from foldjet.design.hallucination.spec import BINDCRAFT, BINDCRAFT2, SPECS
+from foldjet.models.design.hallucination import bindcraft2 as bc2
+from foldjet.models.design.hallucination import loop as hl
+from foldjet.models.design.hallucination.spec import BINDCRAFT, BINDCRAFT2, SPECS
 
-#: ``foldjet.design.models.af2`` imports openfold's config, which imports ``ml_collections``:
+#: ``foldjet.models.design.models.af2`` imports openfold's config, which imports ``ml_collections``:
 #: a dependency of the AlphaFold environment, not of FoldJet. The tests below that
 #: reach into the AF2 package skip where it is absent, rather than failing the file.
 needs_af2 = pytest.mark.skipif(
     importlib.util.find_spec("ml_collections") is None,
-    reason="foldjet.design.models.af2 needs ml_collections (the AlphaFold environment)",
+    reason="foldjet.models.design.models.af2 needs ml_collections (the AlphaFold environment)",
 )
 
 
@@ -95,7 +95,7 @@ def test_interface_weights_normalised():
 
 @needs_af2
 def test_padded_length():
-    from foldjet.design.models.af2.features import padded_length
+    from foldjet.models.design.models.af2.features import padded_length
 
     assert padded_length(215, 64) == 256
     assert padded_length(192, 64) == 192
@@ -105,7 +105,7 @@ def test_padded_length():
 
 def test_activation_checkpointing_is_decided_on_the_padded_length():
     """A length bucket runs (and allocates) at the padded length, so the threshold sees it."""
-    from foldjet.design.hallucination.targets import checkpoint_blocks
+    from foldjet.models.design.hallucination.targets import checkpoint_blocks
 
     assert checkpoint_blocks(175) is None  # binder 60, unpadded
     assert checkpoint_blocks(192) is None  # binder 60, bucket 64
@@ -118,7 +118,7 @@ def test_activation_checkpointing_is_decided_on_the_padded_length():
 
 @needs_af2
 def test_pad_features_masks_the_padding_and_keeps_the_real_rows():
-    from foldjet.design.models.af2.features import binder_features, pad_features
+    from foldjet.models.design.models.af2.features import binder_features, pad_features
 
     target = 6
     feats = binder_features(
@@ -194,7 +194,7 @@ def test_haiku_mpnn_weights_load_strictly_into_the_engine_module():
     from foldjet_engine.modules.mpnn import ProteinMPNN, ProteinMPNNConfig
     from foldjet_engine.modules.mpnn.dauparas import load_dauparas_state_dict
 
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     arrays = _haiku_arrays()
     state, neighbours = v.haiku_state_dict(arrays)
@@ -226,7 +226,7 @@ def _complex(target=6, binder=5):
 
 
 def test_interface_geometry():
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     pos, mask = _complex()
     held = v.held_residues(pos, mask, 6)
@@ -245,7 +245,7 @@ def test_interface_geometry():
 
 
 def test_pdae_is_the_best_anchored_tm_score():
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     pos, mask = _complex()
     good, bad = torch.zeros(11, 11), torch.full((11, 11), 25.0)
@@ -256,7 +256,7 @@ def test_pdae_is_the_best_anchored_tm_score():
 
 
 def _prediction(plddt, iptm=0.8, ptm=0.7, alone=0.9, pae=3.0):
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     pos, mask = _complex()
     return v.Prediction(
@@ -272,7 +272,7 @@ def _prediction(plddt, iptm=0.8, ptm=0.7, alone=0.9, pae=3.0):
 
 
 def test_filters_pass_fail_and_refuse_the_unknown():
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     settings = {
         "min_iptm_final": 0.7,
@@ -302,7 +302,7 @@ def test_filters_pass_fail_and_refuse_the_unknown():
 
 
 def test_ensemble_credits_the_sets_that_did_not_run_with_the_best_value():
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     one = _prediction(0.6, iptm=0.4)
     mean = v.ensemble([one, _prediction(0.8, iptm=0.6)])
@@ -319,7 +319,7 @@ def test_ensemble_credits_the_sets_that_did_not_run_with_the_best_value():
 
 
 def _validator(fold, **settings):
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     base = {
         "sequence_candidates": 4,
@@ -335,7 +335,7 @@ def _validator(fold, **settings):
 def test_validator_stops_a_candidate_at_the_first_failing_set_and_ranks_by_pdae(
     monkeypatch, tmp_path
 ):
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     calls = []
 
@@ -381,7 +381,7 @@ def test_validator_stops_a_candidate_at_the_first_failing_set_and_ranks_by_pdae(
 def test_validator_gives_up_when_the_remaining_sets_cannot_save_a_candidate(
     monkeypatch,
 ):
-    from foldjet.design.hallucination import validate as v
+    from foldjet.models.design.hallucination import validate as v
 
     monkeypatch.setattr(v, "redesign", lambda *a, **k: ["AAAAA"])
     seen = []
@@ -448,7 +448,7 @@ class _StubBank:
 )
 def test_a_captured_refold_returns_what_the_eager_one_returns():
     """The graphs the stage replays must not change a value the filters judge on."""
-    from foldjet.design.hallucination.targets import ValidationFold
+    from foldjet.models.design.hallucination.targets import ValidationFold
 
     device = torch.device("cuda")
     width, target, binder = 20, 6, 5
@@ -494,7 +494,7 @@ def test_a_captured_refold_returns_what_the_eager_one_returns():
 )
 def test_a_replay_does_not_hand_back_the_previous_candidates_buffers():
     """The stage holds one prediction per set, so a replay's values are copies."""
-    from foldjet.design.hallucination.targets import ValidationFold
+    from foldjet.models.design.hallucination.targets import ValidationFold
 
     device = torch.device("cuda")
     width, target, binder = 20, 6, 5
@@ -521,8 +521,8 @@ def test_a_replay_does_not_hand_back_the_previous_candidates_buffers():
 
 @needs_af2
 def test_backend_line_counts_engine_modules_in_the_one_format():
-    from foldjet.design.models.af2.connect import backend_modules
-    from foldjet.design.shared import report
+    from foldjet.models.design.models.af2.connect import backend_modules
+    from foldjet.models.design.shared import report
 
     taken = {}
     for block in range(2):  # a pair stack's five operations, then the MSA side
@@ -548,7 +548,7 @@ def test_backend_line_counts_engine_modules_in_the_one_format():
 def test_announce_says_once_after_entering():
     from contextlib import nullcontext
 
-    from foldjet.design.hallucination.targets import _Announce
+    from foldjet.models.design.hallucination.targets import _Announce
 
     calls = []
     with _Announce(nullcontext({"evoformer": 48}), lambda: calls.append(1)) as parts:

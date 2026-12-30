@@ -19,12 +19,14 @@ from torch import nn
 
 from foldjet.models.checkpoints import miniworld
 from foldjet.models.checkpoints.legacy import released
-from foldjet.modules.dense import atom_cross_attention as aca
-from foldjet.modules.dense.diffusion_transformer import DiffusionCrossAttTransformer
-from foldjet.modules.dense.spec import ESMFOLD2
-from foldjet.modules.engine.modules import engine_has_atom_dit, model_keys
-from foldjet.modules.engine.transformers import AtomDiTStack, atom_dit_stack
-from foldjet.utils import atom_layout
+from foldjet.models.modules.dense import atom_cross_attention as aca
+from foldjet.models.modules.dense.diffusion_transformer import (
+    DiffusionCrossAttTransformer,
+)
+from foldjet.models.modules.dense.spec import ESMFOLD2
+from foldjet.models.modules.engine.modules import engine_has_atom_dit, model_keys
+from foldjet.models.modules.engine.transformers import AtomDiTStack, atom_dit_stack
+from foldjet.runtime.utils import atom_layout
 
 pytestmark = pytest.mark.skipif(
     not engine_has_atom_dit("esmfold2_pair"),

@@ -458,7 +458,7 @@ same random amino-acid ids on both arms from `--seed`), bf16, `inference_mode`, 
 * kit `off` = `ESMC_OPT` unset (stock `ESMC.from_pretrained(esmc_<v>)`, `client.model(...)` under bf16 autocast); kit `exact` = `ESMC_OPT=exact`.
   The kit's stack is CUDA 13 (torch 2.11.0+cu130); the cluster driver is 575 (CUDA <= 12.9), so the kit arm runs inside the existing Ubuntu 22.04
   container with CUDA 13 forward-compat libcuda (`~/kitenv/cu130run.sh`, a copy of the folding side's wrapper that also passes `ESMC_*` and `KIT_*`).
-* FoldJet = `foldjet.modules.language_model.load_esmc_masked_lm(path, cuda, bf16)`, the vendored Biohub ESMC that ef2inv's pseudo-perplexity
+* FoldJet = `foldjet.models.modules.language_model.load_esmc_masked_lm(path, cuda, bf16)`, the vendored Biohub ESMC that ef2inv's pseudo-perplexity
   term drives. Its weights are the user's own HF-layout copy of the same release (`~/esmc-6b`); the kit arm reads its private downloaded snapshot.
   The smoke variant is `600m` (kit downloader; FoldJet loads the same snapshot with `--fj-weights`), the real one `6b`.
 * Incomparability: the kit's `exact` replaces the residual + LayerNorm and attention glue (`levers_applied=pipe,fused` on the `APPLIED` line);

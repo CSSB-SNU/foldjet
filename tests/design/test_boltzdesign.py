@@ -5,7 +5,7 @@ import types
 import pytest
 import torch
 
-from foldjet.design import boltzdesign
+from foldjet.models.design import boltzdesign
 
 upstream = pytest.importorskip(
     "boltz.model.modules.trunk",

@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 #: Both releases of the family that folds from a language model. Membership is
 #: stated per FAMILY, not per release: a convention named on one release is a
@@ -27,7 +27,7 @@ def test_esm_class_widening_is_a_permutation_not_a_shift():
     nucleic class and shifts every nucleic class down one -- invisible to any
     single-sequence protein fold, because both are then identically zero.
     """
-    from foldjet.modules.dense.featurization import widen_to_esm_classes
+    from foldjet.models.modules.dense.featurization import widen_to_esm_classes
 
     features = torch.arange(2 * 447, dtype=torch.float32).reshape(2, 447)
     wide = widen_to_esm_classes(features)
@@ -52,7 +52,7 @@ def test_esm_class_widening_is_a_permutation_not_a_shift():
 
 def test_rotary_tables_fill_half_the_atom_head_exactly():
     """3 axes x 2 spatial pairs + 10 uid pairs = 16 = head_dim / 2."""
-    from foldjet.modules.dense.atom_cross_attention import build_atom_rope
+    from foldjet.models.modules.dense.atom_cross_attention import build_atom_rope
 
     spec = SPECS["esmfold2"]
     assert spec.atom_rope is not None
@@ -71,7 +71,7 @@ def test_rotary_is_tiled_not_interleaved():
     Interleaving instead reads correlation 0.88 on the atom encoder: high
     enough to look like noise, low enough to ruin the fold.
     """
-    from foldjet.modules.dense.diffusion_transformer import apply_rope
+    from foldjet.models.modules.dense.diffusion_transformer import apply_rope
 
     x = torch.randn(2, 3, 1, 8)
     cos, sin = torch.ones(2, 3, 4), torch.zeros(2, 3, 4)
@@ -86,8 +86,8 @@ def test_rotary_is_tiled_not_interleaved():
 
 def test_sliding_window_counts_valid_atoms_not_slots():
     """The window is +/-N by RANK among valid atoms, not by position."""
-    from foldjet.modules.dense.atom_cross_attention import sliding_window_mask
-    from foldjet.utils import atom_layout
+    from foldjet.models.modules.dense.atom_cross_attention import sliding_window_mask
+    from foldjet.runtime.utils import atom_layout
 
     queries_mask = torch.tensor([[1.0, 0.0, 1.0, 1.0]])
     identity = atom_layout.GatherInfo(
@@ -227,7 +227,7 @@ def test_structural_roles_split_every_standard_residue_but_glycine():
 def test_the_language_model_shim_mixes_the_tower_s_last_layers():
     """The mix peaks on the LAST states, so the tower cannot be truncated."""
     from foldjet.models.checkpoints import DEFAULT_DIR
-    from foldjet.modules.language_model import load_pair_shim
+    from foldjet.models.modules.language_model import load_pair_shim
 
     path = DEFAULT_DIR / "esmfold2" / "esmfold2.lm.npz"
     if not path.is_file():
@@ -251,7 +251,7 @@ def test_the_language_model_packs_the_protein_tokens_it_is_given():
     positions. Every ESMFold2 fold ran without its language model and still
     produced a structure, which is why nothing caught it.
     """
-    from foldjet.modules.language_model import build_lm_inputs
+    from foldjet.models.modules.language_model import build_lm_inputs
 
     protein = torch.tensor([[True, True, True, False]])
     ids = torch.tensor([[5, 7, 9, 3]])
@@ -299,7 +299,7 @@ def test_pair_only_families_build_neither_single_track_nor_pair_attention():
 def test_only_the_atom_blocks_take_the_rms_conditioning():
     """Gating on the family alone would strip the token blocks that have it."""
     from foldjet.models.checkpoints.legacy import dense_model
-    from foldjet.modules.dense.diffusion_transformer import RMSNorm
+    from foldjet.models.modules.dense.diffusion_transformer import RMSNorm
 
     with torch.device("meta"):
         model = dense_model(SPECS["esmfold2"])
@@ -375,7 +375,7 @@ def test_keep_query_subsampling_never_drops_the_query():
     WORSE the moment it is given a real one, which is how this was found.
     """
     from foldjet.data.features import dense as features
-    from foldjet.modules.dense import featurization
+    from foldjet.models.modules.dense import featurization
 
     depth, width, keep = 40, 6, 8
     # Row i is all i, so a subsample can be read straight off the first column.
@@ -418,7 +418,7 @@ def test_the_relative_chain_bucket_flips_every_pair_of_a_monomer():
     reference measured it at 1.522 -> 0.719 A when it was first found.
     """
     from foldjet.data.features import dense as features
-    from foldjet.modules.dense import featurization
+    from foldjet.models.modules.dense import featurization
 
     n = 4
     tokens = features.TokenFeatures(
@@ -622,7 +622,7 @@ def test_the_confidence_head_branches_on_facts_not_on_family_names():
     # choice (re-embedding the pair) is a boolean of its own.
     head = (
         _pathlib.Path(__file__).resolve().parents[2]
-        / "src/foldjet/modules/dense/head.py"
+        / "src/foldjet/models/modules/dense/head.py"
     )
     source = head.read_text()
     names = [n for n in SPECS if f'== "{n}"' in source]
@@ -675,7 +675,7 @@ _ESM_CLASS_OF_AF3 = [*range(2, 23), 1, 23, 24, 25, 26, 28, 29, 30, 31, 27]
 def test_widening_puts_each_af3_class_on_its_esmfold2_class():
     import torch
 
-    from foldjet.modules.dense.featurization import widen_to_esm_classes
+    from foldjet.models.modules.dense.featurization import widen_to_esm_classes
 
     x = torch.zeros(31, 447)
     x[torch.arange(31), torch.arange(31)] = 1
@@ -717,7 +717,7 @@ def test_converted_esmfold2_columns_are_reordered_onto_their_bases():
 
 def test_nucleic_order_is_sliced_not_indexed():
     """The runs spell the same order as the tuple (a list index is a host copy)."""
-    from foldjet.modules.dense.featurization import (
+    from foldjet.models.modules.dense.featurization import (
         _NUCLEIC_RUNS,
         AF3_NUCLEIC_IN_ESM_ORDER,
     )

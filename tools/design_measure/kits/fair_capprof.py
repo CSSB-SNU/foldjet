@@ -9,7 +9,7 @@ import sys
 
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.hallucination import loop
+from foldjet.models.design.hallucination import loop
 
 _orig = loop.Hallucination.capture
 LEAF = (

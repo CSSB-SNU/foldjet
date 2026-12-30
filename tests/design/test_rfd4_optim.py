@@ -6,7 +6,7 @@ import pytest
 import torch
 
 grouped_muon = pytest.importorskip("rfproteina.utils.grouped_muon")
-rfd4_optim = pytest.importorskip("foldjet.design.training.optim")
+rfd4_optim = pytest.importorskip("foldjet.train.design.optim")
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 

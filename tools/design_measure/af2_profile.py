@@ -21,15 +21,15 @@ import sys
 import torch
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.hallucination import loop as L
+from foldjet.models.design.hallucination import loop as L
 
-_conn = importlib.import_module("foldjet.design.models.af2.connect")
+_conn = importlib.import_module("foldjet.models.design.models.af2.connect")
 if os.environ.get(
     "AF2_RESIDUAL"
     # run the production step with this residual mode ("fp32": update-only
     # modules into an fp32 stream)
 ):
-    import foldjet.design.models.af2 as _A2
+    import foldjet.models.design.models.af2 as _A2
 
     _orig_connect = _A2.connect
     _A2.connect = lambda model, **kw: _orig_connect(
@@ -722,7 +722,7 @@ elif (
         Arms OFF (upstream's column attention and MSA transition), COL, TR, BOTH; one graph each, replayed in a rotating order,
         AF2_REPS reps (default 9), the first two dropped.
         """
-        conn = importlib.import_module("foldjet.design.models.af2.connect")
+        conn = importlib.import_module("foldjet.models.design.models.af2.connect")
         every = {
             "OFF": (False, False),
             "COL": (True, False),

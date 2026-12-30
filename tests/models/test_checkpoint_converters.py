@@ -353,7 +353,7 @@ def test_opendde_v2_refuses_a_release_tensor_it_does_not_map(tmp_path, monkeypat
 
 def test_opendde_v2_is_the_512_channel_opendde():
     from foldjet.models.checkpoints.converters import opendde
-    from foldjet.modules.dense.spec import EXACT_CONVENTIONS, SPECS
+    from foldjet.models.modules.dense.spec import EXACT_CONVENTIONS, SPECS
 
     v1, v2 = SPECS["opendde"], SPECS["opendde-v2"]
     assert opendde.FAMILIES == {"opendde": "opendde", "opendde_v2": "opendde-v2"}

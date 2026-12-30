@@ -15,8 +15,8 @@ import pytest
 import torch
 
 from foldjet.models import sampler_graph
+from foldjet.models.modules.engine import capture as engine_capture
 from foldjet.models.sampler_graph import SamplerGraphCache, _Entry, _LayoutMismatch
-from foldjet.modules.engine import capture as engine_capture
 
 
 class Stale(RuntimeError):
@@ -469,7 +469,7 @@ def test_grouped_fold_tree_drops_the_epochs_and_bind_restores_the_state() -> Non
 
 
 def test_head_adopts_a_fold_under_the_key_of_its_batch_and_embeddings() -> None:
-    from foldjet.modules.dense.diffusion_head import DiffusionHead
+    from foldjet.models.modules.dense.diffusion_head import DiffusionHead
 
     head = object.__new__(DiffusionHead)
     torch.nn.Module.__init__(head)
@@ -495,7 +495,7 @@ def test_head_adopts_a_fold_under_the_key_of_its_batch_and_embeddings() -> None:
 
 
 def test_token_dit_stack_reports_the_pair_cast_it_made() -> None:
-    from foldjet.modules.engine.transformers import TokenDiTStack
+    from foldjet.models.modules.engine.transformers import TokenDiTStack
 
     stack = TokenDiTStack([])
     assert stack.engine_pair_cast() is None

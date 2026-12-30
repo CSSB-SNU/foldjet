@@ -100,7 +100,7 @@ def test_runtime_imports_nothing_of_the_legacy_released_graph():
         "m.startswith('foldjet.models.checkpoints.legacy') or "
         "m.endswith('checkpoints.haiku'))\n"
         "assert not bad, bad\n"
-        "assert 'foldjet.modules.dense.pairformer' not in sys.modules\n"
+        "assert 'foldjet.models.modules.dense.pairformer' not in sys.modules\n"
     )
     done = subprocess.run(
         [sys.executable, "-c", code], capture_output=True, text=True, check=False

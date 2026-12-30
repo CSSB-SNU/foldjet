@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-rfd4_ae_train = pytest.importorskip("foldjet.design.models.rfd4.ae_train")
+rfd4_ae_train = pytest.importorskip("foldjet.models.design.models.rfd4.ae_train")
 
 
 def test_arguments_name_the_checkpoint_and_let_overrides_win(tmp_path):

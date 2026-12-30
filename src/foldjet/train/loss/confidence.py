@@ -35,10 +35,10 @@ import torch
 import torch.nn.functional as F
 
 from foldjet.data.constants import atom_types, residue_names
-from foldjet.utils import atom_layout
+from foldjet.runtime.utils import atom_layout
 
 if TYPE_CHECKING:
-    from foldjet.modules.dense.head import ConfidenceHead
+    from foldjet.models.modules.dense.head import ConfidenceHead
 
 PROTEIN_FRAME = (atom_types.N, atom_types.CA, atom_types.C)
 NUCLEIC_FRAME = (atom_types.C1PRIME, atom_types.C3PRIME, atom_types.C4PRIME)

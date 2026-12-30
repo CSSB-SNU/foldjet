@@ -1,4 +1,4 @@
-"""``foldjet.diffusion`` must stay movable into its own package.
+"""``foldjet.models.diffusion`` must stay movable into its own package.
 
 No import of another foldjet module (bar the seed contract, ``SEED_CONTRACT``) or
 of the engine.
@@ -10,7 +10,7 @@ import ast
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import foldjet.diffusion as diffusion
+import foldjet.models.diffusion as diffusion
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -28,9 +28,9 @@ def _imports(path: Path) -> Iterator[str]:
 
 
 #: The one dependence outside the package: every seed in FoldJet goes through the
-#: seed contract (``foldjet.utils.seed``: one seeding of torch / numpy / python
+#: seed contract (``foldjet.runtime.utils.seed``: one seeding of torch / numpy / python
 #: for every model), so the samplers take it from there rather than keep a copy.
-SEED_CONTRACT = "foldjet.utils.seed"
+SEED_CONTRACT = "foldjet.runtime.utils.seed"
 
 
 def test_imports_stay_inside_the_subpackage():
@@ -40,8 +40,8 @@ def test_imports_stay_inside_the_subpackage():
             top = module.split(".")[0]
             if top == "foldjet":
                 if not (
-                    module == "foldjet.diffusion"
-                    or module.startswith("foldjet.diffusion.")
+                    module == "foldjet.models.diffusion"
+                    or module.startswith("foldjet.models.diffusion.")
                     or module == SEED_CONTRACT
                 ):
                     offenders.append((str(path.relative_to(ROOT)), module))

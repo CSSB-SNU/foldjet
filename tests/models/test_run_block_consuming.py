@@ -12,7 +12,7 @@ import torch
 from foldjet_engine.modules import PairformerBlock
 from foldjet_engine.modules.pairformer import PairformerConfig
 
-from foldjet.modules.engine import graph as engine_graph
+from foldjet.models.modules.engine import graph as engine_graph
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

@@ -19,10 +19,10 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 from support import REFERENCE_ROOT, REPOSITORY_ROOT
 
-from foldjet import paths
 from foldjet.data.ccd import CCDDatabase
 from foldjet.data.inputs.build import load
 from foldjet.models.checkpoints.legacy.reference.attention import attention
+from foldjet.runtime import paths
 
 REPOSITORY = REPOSITORY_ROOT
 REFERENCE = Path(

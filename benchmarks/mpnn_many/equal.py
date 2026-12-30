@@ -17,8 +17,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from foldjet.design import inputs, mpnn, mpnn_generate
-from foldjet.design._prefetch import read_backbone
+from foldjet.models.design import inputs, mpnn, mpnn_generate
+from foldjet.models.design._prefetch import read_backbone
 
 
 def fasta(path: Path) -> tuple[list[str], list[float]]:

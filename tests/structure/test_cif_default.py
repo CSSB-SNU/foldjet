@@ -1,7 +1,7 @@
 """The native CIF parser / writer is the default of ``foldjet.data.featurise.cif``; written files carry no wall clock."""
 
 from foldjet.data.featurise import cif
-from foldjet.structure import cif_out
+from foldjet.data.structure import cif_out
 
 TEXT = """data_X
 #

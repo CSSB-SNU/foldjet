@@ -14,10 +14,10 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn.functional as F
 
-from foldjet.utils import atom_layout
+from foldjet.runtime.utils import atom_layout
 
 if TYPE_CHECKING:
-    from foldjet.utils.atom_layout import GatherInfo
+    from foldjet.runtime.utils.atom_layout import GatherInfo
 
 
 def distogram_loss(

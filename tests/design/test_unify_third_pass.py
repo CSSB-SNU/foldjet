@@ -8,8 +8,8 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.generation.sequence_base import run_record
-from foldjet.design.shared import loading
+from foldjet.models.design.generation.sequence_base import run_record
+from foldjet.models.design.shared import loading
 
 
 def test_read_state_maps_a_zip_checkpoint(tmp_path: Path) -> None:
@@ -40,7 +40,7 @@ def test_mmap_torch_load_tries_mmap_and_restores(tmp_path: Path) -> None:
 
 
 def test_init_draws_is_the_one_list() -> None:
-    from foldjet.design.models.rfd4 import core
+    from foldjet.models.design.models.rfd4 import core
 
     assert core.DRAWS is loading.INIT_DRAWS
     assert set(loading.INIT_DRAWS) <= set(loading._RANDOM_INITIALISERS)

@@ -2,7 +2,7 @@
 
 Usage: fold_ours.py FAMILY TARGET SEED RUN_ROOT [--precision P] [-- extra config]
 Writes <RUN_ROOT>/<family>/<target>/seed<k>/ (RUN_ROOT is relative to the runs
-tree, foldjet.paths.runs()),
+tree, foldjet.runtime.paths.runs()),
 the tree ``foldjet validate`` reads.
 """
 
@@ -16,7 +16,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 from foldjet.cli import main as foldjet
-from foldjet.eval.references import FAMILIES, REFERENCES
+from foldjet.runtime.eval.references import FAMILIES, REFERENCES
 
 parser = argparse.ArgumentParser()
 parser.add_argument("family", choices=list(FAMILIES))

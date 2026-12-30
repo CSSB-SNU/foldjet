@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import torch
 
-from foldjet.modules.dense import fused_template
-from foldjet.modules.engine.configure import engine_activation
+from foldjet.models.modules.dense import fused_template
+from foldjet.models.modules.engine.configure import engine_activation
 
 
 def test_fp32_becomes_the_autocast_dtype_inside_autocast():

@@ -11,8 +11,8 @@ import time
 
 import torch
 
-from foldjet.design.models.caliby import generate, sampler
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.models.caliby import generate, sampler
+from foldjet.models.design.shared.structure import read_structure
 
 p = argparse.ArgumentParser()
 p.add_argument("structure")

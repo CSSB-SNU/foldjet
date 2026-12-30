@@ -182,7 +182,7 @@ def run_kit(mode: str, n: int, work: Path) -> None:
 
 
 def foldjet_present() -> bool:
-    src = (FJ_WT / "src/foldjet/design/hallucination/runner.py").read_text()
+    src = (FJ_WT / "src/foldjet/models/design/hallucination/runner.py").read_text()
     return bool(re.search(r'"mosaic":\s*ModelEntry', src))
 
 

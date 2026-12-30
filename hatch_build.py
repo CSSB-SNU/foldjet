@@ -1,7 +1,7 @@
 """Hatchling build hook: the wheel is a platform wheel that carries the prebuilt native libraries.
 
 * Wheel target only (the sdist ships the C++ sources, never the ``.so``).
-* ``src/foldjet/structure/_native/MANIFEST.json`` and every library it lists must exist and match their
+* ``src/foldjet/data/structure/_native/MANIFEST.json`` and every library it lists must exist and match their
   sha256, else the build stops: a wheel without the native libraries would fail at the first read_cif.
 * ``FOLDJET_BUILD_NATIVE=1``: run ``_native/build.sh`` first (needs g++ >= 12; use inside a CPU job).
 * Wheel tag ``py3-none-<platform>``; the platform is ``linux_x86_64`` unless ``FOLDJET_WHEEL_PLAT`` is set
@@ -18,7 +18,7 @@ from pathlib import Path
 
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
-NATIVE = Path("src/foldjet/structure/_native")
+NATIVE = Path("src/foldjet/data/structure/_native")
 
 
 class NativeBuildHook(BuildHookInterface):

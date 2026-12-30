@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from foldjet.design import pxdesign_data, pxdesign_train
+from foldjet.models.design import pxdesign_data, pxdesign_train
 
 
 def test_lr_schedule_is_protenix_af3():
@@ -31,7 +31,7 @@ def test_task_dict(tmp_path):
 
 
 def test_ema_lerp():
-    from foldjet.design.training import optim as train_optim
+    from foldjet.train.design import optim as train_optim
 
     p = torch.nn.Parameter(torch.zeros(3))
     ema = train_optim.Ema([p], 0.9)

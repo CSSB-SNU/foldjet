@@ -4,7 +4,7 @@
 
 usage (inside the upstream env's python, ``PYTHONPATH=<foldjet>/src:<engine>/src``):
     python fj_generate.py MODEL SEED [--deterministic] -- <the release's own argv>
-Same calls as ``foldjet.design.generation.driver`` makes for the CLI verb, so the FoldJet arm of a kit comparison is the real command.
+Same calls as ``foldjet.models.design.generation.driver`` makes for the CLI verb, so the FoldJet arm of a kit comparison is the real command.
 """
 
 import sys
@@ -19,7 +19,7 @@ def main() -> None:
     if rest and rest[0] == "--":
         rest.pop(0)
     sys.argv = ["foldjet", *rest]
-    from foldjet.design import generation
+    from foldjet.models.design import generation
 
     row = generation.spec_for(model)
     moved = generation.generate(

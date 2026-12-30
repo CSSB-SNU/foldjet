@@ -13,10 +13,10 @@ import torch
 
 pytest.importorskip("foldjet_engine.modules.esm_if1")
 
-from foldjet.design.models.esmif1 import backbone_of
-from foldjet.design.models.esmif1.core import CHAIN_GAP, bucket_length, pack
-from foldjet.design.models.esmif1.generate import Sampler, score
-from foldjet.design.shared import terms
+from foldjet.models.design.models.esmif1 import backbone_of
+from foldjet.models.design.models.esmif1.core import CHAIN_GAP, bucket_length, pack
+from foldjet.models.design.models.esmif1.generate import Sampler, score
+from foldjet.models.design.shared import terms
 
 
 def _chain(length, seed, letters="ACDEFGHIKLMNPQRSTVWY") -> tuple:
@@ -82,7 +82,7 @@ def test_a_backbone_is_packed_into_whole_buckets_and_its_padding_is_masked():
 
 
 def test_the_licence_notice_is_printed_and_nothing_has_to_be_accepted():
-    """ESM-IF1's weights are MIT: the notice is shown on load, no flag is required (foldjet.design.shared.terms)."""
+    """ESM-IF1's weights are MIT: the notice is shown on load, no flag is required (foldjet.models.design.shared.terms)."""
     stream = io.StringIO()
     terms.require(
         "esmif1", accepted=False, stream=stream
@@ -168,8 +168,8 @@ def _reference_draws(model, backbone, num, seed) -> list[str]:
     drawn from ``sample_generator(seed, i, device, "draw")`` as one ``[cache, vocabulary]`` uniform, one decoder step per position."""
     from foldjet_engine.modules.esm_if1.alphabet import CATH, decode
 
-    from foldjet.design.generation.sequence_base import round_up as _round
-    from foldjet.utils import seed as seeding
+    from foldjet.models.design.generation.sequence_base import round_up as _round
+    from foldjet.runtime.utils import seed as seeding
 
     c = model.config
     steps, cache = backbone.target_length, _round(backbone.target_length + 1)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from foldjet.design.models.boltzgen import core
+from foldjet.models.design.models.boltzgen import core
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="needs a CUDA device"

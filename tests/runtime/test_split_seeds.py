@@ -11,13 +11,13 @@ import torch
 from conftest import cli
 from torch import nn
 
-from foldjet.diffusion.edm.sampling import EulerSampler
 from foldjet.models.config import Config, ExecutionConfig
+from foldjet.models.diffusion.edm.sampling import EulerSampler
 from foldjet.models.execution import ExecutedCallable
 from foldjet.models.io.cli import parse
 from foldjet.models.io.request import Request
 from foldjet.models.sampling import bind_sampling_seed
-from foldjet.utils.seed import RNGState, conformer_seed, seed_all, seed_context
+from foldjet.runtime.utils.seed import RNGState, conformer_seed, seed_all, seed_context
 
 
 @pytest.mark.parametrize("seed", [-1, 2**32, True, 1.5])

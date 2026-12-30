@@ -8,7 +8,7 @@ import torch
 
 from foldjet.models import checkpoints
 from foldjet.models.io import language
-from foldjet.modules import language_model as tower
+from foldjet.models.modules import language_model as tower
 
 
 class _Shim(torch.nn.Module):

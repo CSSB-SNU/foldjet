@@ -59,7 +59,7 @@ from foldjet.models.checkpoints.converters.tensors import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from foldjet.modules.dense.spec import DenseSpec
+    from foldjet.models.modules.dense.spec import DenseSpec
 
 MODELS = ("esmfold2", "esmfold2_fast")
 
@@ -201,7 +201,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 
 def _spec(model: str) -> DenseSpec:
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     return SPECS[model.replace("_fast", "-fast")]
 

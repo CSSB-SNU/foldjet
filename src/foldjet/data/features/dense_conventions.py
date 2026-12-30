@@ -16,7 +16,7 @@ import numpy as np
 from foldjet.data.featurise.layout import unwrap, wrap
 
 if TYPE_CHECKING:
-    from foldjet.modules.dense.spec import DenseSpec
+    from foldjet.models.modules.dense.spec import DenseSpec
 
 _NAME_CLASSES = 64
 

@@ -5,7 +5,7 @@ No GPU and no release: the command lines only, up to the one call that would run
 
 import pytest
 
-generation = pytest.importorskip("foldjet.design.generation")
+generation = pytest.importorskip("foldjet.models.design.generation")
 
 
 def test_a_releases_own_first_word_is_not_taken_for_the_model():
@@ -28,7 +28,7 @@ def test_the_binder_command_passes_a_bare_dashdash_line_to_the_default_model(
     """The line `design binder -- infer ...` that the command's own help gives."""
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import BINDER_MODEL, design
+    from foldjet.models.design.cli.commands import BINDER_MODEL, design
 
     seen = {}
 
@@ -123,7 +123,7 @@ def test_the_fast_exit_only_fires_when_this_process_is_the_command(monkeypatch):
     """``leave`` is the teardown of a finished command, not of whoever imported it."""
     import sys
 
-    from foldjet.design.generation import driver
+    from foldjet.models.design.generation import driver
 
     monkeypatch.setattr(sys, "argv", ["pytest", "design", "generate"])
     assert driver.leave(0) == 0  # a test keeps its process
@@ -147,7 +147,7 @@ def test_the_generate_command_still_refuses_a_model_it_does_not_know():
     that is not a model is a mistake there and is named as one."""
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import design
+    from foldjet.models.design.cli.commands import design
 
     result = CliRunner().invoke(design, ["generate", "--", "infer", "-i", "t.yaml"])
     assert result.exit_code != 0
@@ -158,7 +158,7 @@ def test_a_model_with_its_own_options_is_reached_through_its_capability_verb(tmp
     """``generate esm3`` / ``sample esmif1`` / ``score esmif1``: the verb dispatches, the model parses its own line."""
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import design
+    from foldjet.models.design.cli.commands import design
 
     runner = CliRunner()
     for line, expected in (

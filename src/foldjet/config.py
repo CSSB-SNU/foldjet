@@ -7,7 +7,7 @@ Configuration is loaded once from ``~/.config/foldjet/config.toml`` (or the path
 
 No environment variable changes behaviour: a variable that used to (:data:`REMOVED_ENVIRONMENT`)
 still set raises, naming the config field. Only the bootstrap variables ``FOLDJET_CONFIG`` and
-``FOLDJET_HOME`` are read (:mod:`foldjet.env`).
+``FOLDJET_HOME`` are read (:mod:`foldjet.runtime.env`).
 """
 
 from __future__ import annotations

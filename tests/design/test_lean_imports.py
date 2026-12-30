@@ -1,4 +1,4 @@
-"""foldjet.design.shared.lean_imports: scoped, reversible, and loud when a stand-in is called."""
+"""foldjet.models.design.shared.lean_imports: scoped, reversible, and loud when a stand-in is called."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from foldjet.design.shared import lean_imports as lean
+from foldjet.models.design.shared import lean_imports as lean
 
 
 def test_blocked_makes_import_fail_then_restores() -> None:
@@ -49,7 +49,7 @@ def test_stub_skips_a_module_already_imported() -> None:
 
 
 def test_ef2inv_lean_imports_tables_name_only_stubs_and_blocks() -> None:
-    from foldjet.design import ef2inv
+    from foldjet.models.design import ef2inv
 
     for module, names in ef2inv._STUBS.items():
         assert module.startswith("transformers.")

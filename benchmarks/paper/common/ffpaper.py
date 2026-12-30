@@ -217,7 +217,7 @@ def backend_plan(device: str = "cuda:0") -> dict | None:
     """Per op class, the backend FoldJet's engine policy chooses on this card (printed first in a real run: a Triton / PyTorch route in an engine run is a bug)."""
     try:
         import torch
-        from foldjet.modules.engine.backends import OPS, choose_backend, op_classes
+        from foldjet.models.modules.engine.backends import OPS, choose_backend, op_classes
 
         dev = torch.device(device)
         plan = {op: {c.__name__: choose_backend("miniworld", c, dev)[0] for c in op_classes(op)} for op in OPS}
@@ -234,7 +234,7 @@ def backend_table(predictor) -> dict | None:
     try:
         import collections
 
-        from foldjet.modules.engine.serving import report_observations
+        from foldjet.models.modules.engine.serving import report_observations
 
         rep = report_observations(predictor._network)["modules"]
         agg = collections.defaultdict(lambda: [collections.Counter(), collections.Counter(), collections.Counter(), 0])

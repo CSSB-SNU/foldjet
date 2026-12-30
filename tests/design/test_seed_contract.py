@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.shared.structure import read_structure
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def structure(tmp_path):
 
 def _model():
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design.models import mpnn
+    from foldjet.models.design.models import mpnn
 
     torch.manual_seed(0)
     return mpnn.ProteinMPNN(
@@ -51,7 +51,7 @@ def _model():
 
 
 def _sequences(model, structure, **kwargs):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     kwargs.setdefault("graph", False)
     kwargs.setdefault("temperature", 0.5)
@@ -92,8 +92,8 @@ def test_the_global_stream_does_not_reach_the_designs(structure):
 
 
 def test_the_bucket_moves_no_draw(structure, monkeypatch):
-    from foldjet.design import mpnn_generate
-    from foldjet.design.models import mpnn
+    from foldjet.models.design import mpnn_generate
+    from foldjet.models.design.models import mpnn
 
     model = _model()
     padded = _sequences(model, structure, sequences=4, seed=5)
@@ -104,7 +104,7 @@ def test_the_bucket_moves_no_draw(structure, monkeypatch):
 
 def _fake_release(monkeypatch, record):
     """A release that reads its own flag, torch's and NumPy's streams, like the three do."""
-    from foldjet.design.generation import spec as spec_module
+    from foldjet.models.design.generation import spec as spec_module
 
     def entry(args=None, standalone_mode=False):
         record.append(
@@ -130,7 +130,7 @@ def _fake_release(monkeypatch, record):
 
 
 def test_the_driver_gives_the_release_its_flag_and_seeds_the_process(monkeypatch):
-    from foldjet.design.generation import driver
+    from foldjet.models.design.generation import driver
 
     record: list = []
     spec = _fake_release(monkeypatch, record)
@@ -143,7 +143,7 @@ def test_the_driver_gives_the_release_its_flag_and_seeds_the_process(monkeypatch
 
 
 def test_an_explicit_release_flag_wins(monkeypatch):
-    from foldjet.design.generation import driver
+    from foldjet.models.design.generation import driver
 
     record: list = []
     spec = _fake_release(monkeypatch, record)
@@ -152,7 +152,7 @@ def test_an_explicit_release_flag_wins(monkeypatch):
 
 
 def test_a_release_without_a_flag_still_gets_a_seeded_process(monkeypatch):
-    from foldjet.design.generation import driver
+    from foldjet.models.design.generation import driver
 
     record: list = []
     spec = dataclasses.replace(_fake_release(monkeypatch, record), seed_flag=None)
@@ -163,7 +163,7 @@ def test_a_release_without_a_flag_still_gets_a_seeded_process(monkeypatch):
 
 
 def test_without_a_seed_the_driver_seeds_nothing(monkeypatch):
-    from foldjet.design.generation import driver
+    from foldjet.models.design.generation import driver
 
     record: list = []
     spec = _fake_release(monkeypatch, record)
@@ -173,7 +173,7 @@ def test_without_a_seed_the_driver_seeds_nothing(monkeypatch):
 
 def test_deterministic_is_opt_in_and_only_for_the_run(monkeypatch):
     """Off by default (speed, and the release's own behaviour); on inside the run only."""
-    from foldjet.design.generation import driver
+    from foldjet.models.design.generation import driver
 
     seen: list = []
     spec = _fake_release(monkeypatch, [])

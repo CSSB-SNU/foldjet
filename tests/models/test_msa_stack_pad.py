@@ -8,8 +8,8 @@ from dataclasses import replace
 import pytest
 import torch
 
-from foldjet.modules.dense.spec import spec_for
-from foldjet.modules.engine import graph
+from foldjet.models.modules.dense.spec import spec_for
+from foldjet.models.modules.engine import graph
 
 pytestmark = [pytest.mark.gpu]
 _H100 = torch.cuda.is_available() and torch.cuda.get_device_capability() == (9, 0)

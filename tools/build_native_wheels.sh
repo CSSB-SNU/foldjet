@@ -17,7 +17,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 OUT=${OUT:-$root/dist}
 PYTHON=${PYTHON:-python3}
-native=src/foldjet/structure/_native
+native=src/foldjet/data/structure/_native
 
 build_wheel() {  # plat
   FOLDJET_WHEEL_PLAT=$1 "$PYTHON" -m build --wheel --outdir "$OUT" .

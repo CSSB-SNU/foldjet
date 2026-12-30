@@ -1,7 +1,7 @@
 """The whole micro-batch (forward, loss, backward, accumulation) as one CUDA graph: gradients, randomness, logging and dispatch.
 
 A toy ``training_step`` with the draws of BoltzGen's (dropout mask, noise, random scale from the device generator) stands for the model: what
-:class:`foldjet.design.models.boltzgen.micrograph.MicroBatchGraph` must keep is checked on it, on the GPU only."""
+:class:`foldjet.models.design.models.boltzgen.micrograph.MicroBatchGraph` must keep is checked on it, on the GPU only."""
 
 import time
 import types
@@ -9,8 +9,8 @@ import types
 import pytest
 import torch
 
-from foldjet.design.models.boltzgen import micrograph
-from foldjet.design.models.boltzgen import train as t
+from foldjet.models.design.models.boltzgen import micrograph
+from foldjet.models.design.models.boltzgen import train as t
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU"
@@ -220,7 +220,7 @@ def _atom_batch(atoms: int, dtype: torch.dtype, seed: int):
 def _atoms_run(prewarm_dtypes):
     import contextlib
 
-    from foldjet.utils.seed import cuda_rng_offset
+    from foldjet.runtime.utils.seed import cuda_rng_offset
 
     model = _Atoms()
     runner = micrograph.MicroBatchGraph(
@@ -267,7 +267,7 @@ def test_prewarming_every_dtype_at_once_keeps_the_random_stream():
 
 
 def test_advance_cuda_offset_is_the_state_after_the_draws():
-    from foldjet.utils.seed import advance_cuda_offset, cuda_rng_offset
+    from foldjet.runtime.utils.seed import advance_cuda_offset, cuda_rng_offset
 
     torch.cuda.manual_seed(11)
     start = cuda_rng_offset()

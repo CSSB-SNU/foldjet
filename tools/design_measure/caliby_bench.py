@@ -15,8 +15,8 @@ import time
 
 import torch
 
-from foldjet.design.models.caliby import generate
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.models.caliby import generate
+from foldjet.models.design.shared.structure import read_structure
 
 
 def timed(
@@ -33,8 +33,8 @@ def timed(
 
 def accuracy(model, structure) -> None:
     """The Potts model of this backend/precision against float64 (same random weights), relative rms and max over the real positions."""
-    from foldjet.design.models.caliby import core
-    from foldjet.design.shared.structure import bucketed
+    from foldjet.models.design.models.caliby import core
+    from foldjet.models.design.shared.structure import bucketed
 
     padded = bucketed(structure, 64)
     parts = generate._arrays(padded, torch.device("cuda"))

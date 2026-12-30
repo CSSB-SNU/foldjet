@@ -232,7 +232,7 @@ def _adopt_dense_atom_stacks(model: nn.Module, state: dict[str, torch.Tensor]) -
     from foldjet.models.checkpoints.legacy import (
         released,
     )
-    from foldjet.modules.engine.transformers import (
+    from foldjet.models.modules.engine.transformers import (
         AtomDiTStack,
     )
 
@@ -275,10 +275,10 @@ def _converters(engine_model: nn.Module) -> list[tuple[str, Any, nn.Module]]:
     from foldjet.models.checkpoints.legacy import (
         released,
     )
-    from foldjet.modules.engine.graph import (
+    from foldjet.models.modules.engine.graph import (
         EvoformerBlock,
     )
-    from foldjet.modules.engine.transformers import (
+    from foldjet.models.modules.engine.transformers import (
         AtomDiTStack,
         TokenDiTStack,
     )
@@ -491,10 +491,10 @@ def convert_haiku(
     from foldjet.models.checkpoints.legacy.haiku import (
         import_jax_weights_,
     )
-    from foldjet.modules.dense.spec import (
+    from foldjet.models.modules.dense.spec import (
         spec_for,
     )
-    from foldjet.modules.engine.install import (
+    from foldjet.models.modules.engine.install import (
         skip_engine_init,
     )
 

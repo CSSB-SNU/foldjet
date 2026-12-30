@@ -3,7 +3,7 @@
 import pytest
 
 from foldjet.models.checkpoints.converters import protenix
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def _matching(model: str) -> dict[str, int]:

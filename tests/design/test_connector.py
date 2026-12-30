@@ -1,4 +1,4 @@
-"""The contract the design connectors share (:mod:`foldjet.design.shared.connector`).
+"""The contract the design connectors share (:mod:`foldjet.models.design.shared.connector`).
 
 Toy blocks, so that what is tested is the contract itself and not any one upstream:
 an "upstream" block with a LayerNorm and one fused ``Linear(c, 2c)``, and an "engine"
@@ -11,7 +11,7 @@ from collections.abc import Iterator
 import pytest
 import torch
 
-from foldjet.design.shared import connector
+from foldjet.models.design.shared import connector
 
 WIDTH, BLOCKS = 4, 2
 

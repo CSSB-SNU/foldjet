@@ -11,16 +11,16 @@ import pytest
 import torch
 from test_bindcraft import DEFAULT_4STAGE, make_loop
 
-from foldjet.design import bindcraft as bc
-from foldjet.design.hallucination import designs
-from foldjet.utils import seed as seeding
+from foldjet.models.design import bindcraft as bc
+from foldjet.models.design.hallucination import designs
+from foldjet.runtime.utils import seed as seeding
 
-#: ``foldjet.design.models.af2`` imports openfold's config, which imports ``ml_collections``:
+#: ``foldjet.models.design.models.af2`` imports openfold's config, which imports ``ml_collections``:
 #: a dependency of the AlphaFold environment, not of FoldJet. The one test below that
 #: reaches into the AF2 package skips where it is absent, rather than failing the file.
 needs_af2 = pytest.mark.skipif(
     importlib.util.find_spec("ml_collections") is None,
-    reason="foldjet.design.models.af2 needs ml_collections (the AlphaFold environment)",
+    reason="foldjet.models.design.models.af2 needs ml_collections (the AlphaFold environment)",
 )
 
 SMALL = {
@@ -90,7 +90,7 @@ def test_the_writer_reports_a_missing_design_as_bad(tmp_path):
 def test_the_command_without_a_target_still_prints_the_procedure():
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import design
+    from foldjet.models.design.cli.commands import design
 
     result = CliRunner().invoke(design, ["hallucinate", "boltzdesign1", "--json"])
     assert result.exit_code == 0
@@ -100,7 +100,7 @@ def test_the_command_without_a_target_still_prints_the_procedure():
 def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import design
+    from foldjet.models.design.cli.commands import design
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
@@ -114,7 +114,7 @@ def test_a_target_without_an_output_directory_is_a_usage_error(tmp_path):
 def test_dry_run_prints_the_procedure_even_with_a_target(tmp_path):
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import design
+    from foldjet.models.design.cli.commands import design
 
     target = tmp_path / "t.pdb"
     target.write_text("END\n")
@@ -136,7 +136,7 @@ def test_a_restart_leaves_the_captured_buffer_in_place():
 def test_a_released_parameter_file_names_its_model(tmp_path):
     from pathlib import Path
 
-    from foldjet.design.hallucination import targets
+    from foldjet.models.design.hallucination import targets
 
     assert (
         targets._model_name(Path("x/params_model_3_multimer_v3.npz"))
@@ -145,7 +145,7 @@ def test_a_released_parameter_file_names_its_model(tmp_path):
 
 
 def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
-    from foldjet.design.hallucination.runner import _weight_files
+    from foldjet.models.design.hallucination.runner import _weight_files
 
     (tmp_path / "a").mkdir()
     (tmp_path / "a" / "model.safetensors").write_bytes(b"x")
@@ -161,7 +161,7 @@ def test_read_ahead_takes_a_directorys_safetensors_and_a_files_itself(tmp_path):
 def test_ef2inv_names_what_it_needs_on_the_command_line():
     from click.testing import CliRunner
 
-    from foldjet.design.cli.commands import hallucinate_command
+    from foldjet.models.design.cli.commands import hallucinate_command
 
     result = CliRunner().invoke(
         hallucinate_command,
@@ -173,8 +173,8 @@ def test_ef2inv_names_what_it_needs_on_the_command_line():
 
 @needs_af2
 def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
-    from foldjet.design.models.af2 import model as af2
-    from foldjet.design.models.af2._openfold.model import primitives
+    from foldjet.models.design.models.af2 import model as af2
+    from foldjet.models.design.models.af2._openfold.model import primitives
 
     original = primitives.trunc_normal_init_
     weights = torch.full((4, 4), 7.0)
@@ -191,7 +191,7 @@ def test_building_for_released_weights_skips_the_random_draw_and_puts_it_back():
 
 @needs_af2
 def test_released_weights_build_also_skips_the_linear_default_draw_and_restores_it():
-    from foldjet.design.models.af2 import model as af2
+    from foldjet.models.design.models.af2 import model as af2
 
     with af2._released_weights_follow():
         layer = torch.nn.Linear(3, 3)
@@ -212,7 +212,7 @@ def test_released_weights_build_also_skips_the_linear_default_draw_and_restores_
 def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
     import numpy as np
 
-    from foldjet.design.models.af2 import read_released_arrays
+    from foldjet.models.design.models.af2 import read_released_arrays
 
     rng = np.random.default_rng(0)
     saved = {
@@ -228,7 +228,7 @@ def test_released_arrays_read_on_a_thread_are_the_file(tmp_path):
 
 
 def test_boltzdesign1_recycles_default_to_upstreams_zero():
-    from foldjet.design.cli.commands import hallucinate_command
+    from foldjet.models.design.cli.commands import hallucinate_command
 
     option = next(p for p in hallucinate_command.params if p.name == "recycles")
     assert option.default == 0
@@ -237,7 +237,7 @@ def test_boltzdesign1_recycles_default_to_upstreams_zero():
 
 
 def test_every_hallucination_model_has_one_runner_entry():
-    from foldjet.design.hallucination import runner, spec
+    from foldjet.models.design.hallucination import runner, spec
 
     assert set(runner.SETUPS) == set(spec.MODELS)
 
@@ -245,7 +245,7 @@ def test_every_hallucination_model_has_one_runner_entry():
 def test_the_runner_checks_each_models_required_options(tmp_path):
     import rich_click as click
 
-    from foldjet.design.hallucination import runner
+    from foldjet.models.design.hallucination import runner
 
     base = {"target": tmp_path / "t.pdb", "out": tmp_path / "o"}
     for model, needle in {
@@ -275,7 +275,7 @@ def test_both_bindcraft_versions_take_the_length_bucket_and_the_lane_checkpointi
 ):
     """One bucket path for BindCraft v1 and v2: the design bucket (64) reaches ``bindcraft_setup`` for both, as the AF2 trunk's padded
     shape, and a second lane keeps activation checkpointing on."""
-    from foldjet.design.hallucination import runner, targets
+    from foldjet.models.design.hallucination import runner, targets
 
     seen = {}
     monkeypatch.setattr(

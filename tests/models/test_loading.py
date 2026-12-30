@@ -14,9 +14,9 @@ import torch
 from torch import nn
 
 import foldjet
-from foldjet import paths
 from foldjet.models import get_model, load, loading
-from foldjet.modules.dense.spec import SPECS, spec_for
+from foldjet.models.modules.dense.spec import SPECS, spec_for
+from foldjet.runtime import paths
 
 
 class TinyModel(nn.Module):

@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 import foldjet as ff
-from foldjet.modules.engine.configure import activation_autocast
+from foldjet.models.modules.engine.configure import activation_autocast
 from foldjet.train import (
     TrainBatch,
     TrainConfig,
@@ -840,7 +840,7 @@ def main() -> None:
     # the SUM over ranks of the scaled gradients is the mean over accum x world micro
     # steps
     micro_scale = 1.0 / (accum * world.world_size)
-    from foldjet.modules.engine.serving import (
+    from foldjet.models.modules.engine.serving import (
         report_observations,
         reset_observations,
     )

@@ -5,9 +5,9 @@ import tarfile
 
 import pytest
 
-from foldjet import msa_server
 from foldjet.errors import InputError
-from foldjet.query import from_fasta
+from foldjet.runtime import msa_server
+from foldjet.runtime.query import from_fasta
 
 
 def _archive(files: dict[str, str]) -> bytes:
@@ -147,7 +147,7 @@ def test_a_server_outage_is_a_one_line_error(monkeypatch):
 def test_batch_inputs_get_their_msas_in_json_copies(tmp_path, monkeypatch):
     import json
 
-    from foldjet.batch import add_msa_server_msas
+    from foldjet.runtime.batch import add_msa_server_msas
 
     searched = []
 
@@ -172,7 +172,7 @@ def test_batch_inputs_get_their_msas_in_json_copies(tmp_path, monkeypatch):
 
 
 def test_batch_msa_server_refuses_yaml(tmp_path):
-    from foldjet.batch import add_msa_server_msas
+    from foldjet.runtime.batch import add_msa_server_msas
 
     (tmp_path / "x.yaml").write_text(
         "name: x\nchain_letters: {0: A}\nfasta: {A: a.fasta}\n"

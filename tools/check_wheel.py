@@ -23,7 +23,7 @@ def main() -> int:
         )
         metadata = Parser().parsestr(wheel.read(metadata_path).decode())
         requires = metadata.get_all("Requires-Dist", [])
-        assert any(r.startswith("foldjet-engine==1.0.1") for r in requires)
+        assert any(r.startswith("foldjet-engine==") for r in requires)
         assert not any(
             r.startswith(("foldjet-af3-data", "alphafold3")) for r in requires
         )

@@ -8,7 +8,7 @@ import time
 
 import torch
 
-from foldjet.design.hallucination import loop
+from foldjet.models.design.hallucination import loop
 
 _orig_run = loop.Hallucination.run
 _n = [0]

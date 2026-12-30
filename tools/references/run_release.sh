@@ -14,7 +14,7 @@
 # (default $FOLDJET_HOME/releases; see tests/release_references/README.md for how each was built); the Python environments of
 # Boltz, Protenix and Chai-lab live under /public_data/thalkak_envs.
 set -euo pipefail
-# as foldjet.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
+# as foldjet.runtime.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
 if [[ -z ${FOLDJET_HOME:-} ]]; then
     FOLDJET_HOME=$HOME/.cache/foldjet
     [[ -d $FOLDJET_HOME || ! -d $HOME/.cache/foldforge ]] || FOLDJET_HOME=$HOME/.cache/foldforge

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from foldjet.allocator import DEFAULT_ALLOC_CONF
+from foldjet.runtime.allocator import DEFAULT_ALLOC_CONF
 
 VARIABLES = ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
 REPORT = (

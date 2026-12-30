@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from foldjet.design.models.pxdesign import data
+from foldjet.models.design.models.pxdesign import data
 
 _HEADER = (
     "data_t\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n_atom_site.label_atom_id\n"

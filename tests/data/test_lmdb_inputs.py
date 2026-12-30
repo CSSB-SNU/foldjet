@@ -12,7 +12,6 @@ import yaml
 from biomol.core import FeatureContainer, IndexTable, NodeFeature
 from biomol.core.utils import to_bytes
 
-from foldjet import paths
 from foldjet.data.inputs.build import limit_msa, load
 from foldjet.data.inputs.lmdb import (
     Alignment,
@@ -20,6 +19,7 @@ from foldjet.data.inputs.lmdb import (
     species_aliases,
 )
 from foldjet.data.inputs.template_mol import TemplateMol
+from foldjet.runtime import paths
 
 CCD_DATABASE = Path(
     os.environ.get(

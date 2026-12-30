@@ -54,7 +54,7 @@ scripts/            training drivers (Protenix v1 / AF3, MiniWorld fine-tune)   
 
 Nothing machine-specific lives in the checkout. `$FOLDJET_HOME` (default `~/.cache/foldjet`) holds `checkpoints/`,
 `ccd/preprocessed_CCD.lmdb`, `releases/` and `benchmarks/`, each overridable (`paths.checkpoint_dir`, `paths.ccd_db`,
-`paths.release_root`, `paths.benchmarks`; `src/foldjet/paths.py`). `paths.runs` sets the parent of CLI outputs written
+`paths.release_root`, `paths.benchmarks`; `src/foldjet/runtime/paths.py`). `paths.runs` sets the parent of CLI outputs written
 without `--out` (default `./foldjet_out`). Code ownership and where a change goes: [CODE-STRUCTURE.md](CODE-STRUCTURE.md).
 
 ## Rules

@@ -241,7 +241,7 @@ foldjet design generate rfd4 --spec in.yaml --weights rfd4_weights/ --num 8 --ou
 foldjet design hallucinate bindcraft --target t.pdb --chain A --binder-length 80 --weights params_model_1_multimer_v3.npz --out out/
 ```
 
-Every randomized command takes `--seed` (default `0`). FoldJet ships no design checkpoints (pass your own `--checkpoint` / `--weights`); models with separate terms require `--accept-terms`. From Python: `import foldjet.design as fd` (`fd.describe_models()`, `fd.sample_sequence()`, `fd.score_sequence()`, `fd.run_design()`).
+Every randomized command takes `--seed` (default `0`). FoldJet ships no design checkpoints (pass your own `--checkpoint` / `--weights`); models with separate terms require `--accept-terms`. From Python: `import foldjet.models.design as fd` (`fd.describe_models()`, `fd.sample_sequence()`, `fd.score_sequence()`, `fd.run_design()`).
 
 Quickstart: [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md) · Full guide:
 [DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md) · Benchmarks:

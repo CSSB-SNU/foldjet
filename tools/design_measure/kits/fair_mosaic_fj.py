@@ -12,7 +12,7 @@ import time
 
 import torch
 
-from foldjet.design.hallucination import loop, targets
+from foldjet.models.design.hallucination import loop, targets
 
 DTYPE = {"bf16": torch.bfloat16, "fp32": torch.float32}[
     os.environ.get("K6_ACT", "bf16")

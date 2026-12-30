@@ -21,7 +21,7 @@ from foldjet.data.features import (
     dense_conventions,
     structural_tokens,
 )
-from foldjet.eval import ranking
+from foldjet.runtime.eval import ranking
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.io import dense_atoms
 assert fj.load_inputs(fj.protein('AG')).payload['sequences']

@@ -8,7 +8,7 @@
                default $FOLDBENCH_ROOT
   --resources  the BioMolDB `lmdb` directory holding the FoldBench cut package `foldbench/msa/a3m.lmdb`, `foldbench/msa/a3m_rna.lmdb`,
                `foldbench/template/template.lmdb`; default $FOLDBENCH_RESOURCES (the 2026-11-17 run: BioMolDB_20261014/lmdb)
-  --ccd-db     FoldJet's CCD LMDB (its own format, manifest.json; holds all 956 codes FoldBench needs); default foldjet.paths.ccd_db()
+  --ccd-db     FoldJet's CCD LMDB (its own format, manifest.json; holds all 956 codes FoldBench needs); default foldjet.runtime.paths.ccd_db()
                ($FOLDJET_CCD_DB, else ~/.cache/foldjet/ccd/preprocessed_CCD.lmdb)
   --rna-msa    another RNA MSA database for a sensitivity run (the release's 58 RNA records are 1-3 rows deep for most keys); default the release's
 
@@ -51,7 +51,7 @@ if not args.foldbench or not args.resources:
         "--foldbench / --resources (or FOLDBENCH_ROOT / FOLDBENCH_RESOURCES) are required"
     )
 if args.ccd_db is None:
-    from foldjet import paths
+    from foldjet.runtime import paths
 
     args.ccd_db = str(paths.ccd_db())
 FB = Path(args.foldbench)

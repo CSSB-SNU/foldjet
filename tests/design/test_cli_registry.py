@@ -10,9 +10,9 @@ import sys
 import pytest
 import rich_click as click
 
-from foldjet.design import cli
-from foldjet.design.cli import commands, options
-from foldjet.design.shared import registry
+from foldjet.models.design import cli
+from foldjet.models.design.cli import commands, options
+from foldjet.models.design.shared import registry
 
 
 def test_the_registry_has_one_row_per_model_and_every_model_is_listed_once():
@@ -113,8 +113,8 @@ def test_user_errors_turns_a_library_failure_into_a_click_error_and_leaves_the_r
 def test_the_command_line_layer_imports_no_torch():
     """``foldjet design --help`` must stay light: the registry, the options and both command modules load without torch."""
     code = (
-        "import sys; import foldjet.design, foldjet.design.api, foldjet.design.cli.commands, "
-        "foldjet.design.cli, foldjet.design.shared.registry, foldjet.design.cli.options; "
+        "import sys; import foldjet.models.design, foldjet.models.design.api, foldjet.models.design.cli.commands, "
+        "foldjet.models.design.cli, foldjet.models.design.shared.registry, foldjet.models.design.cli.options; "
         "assert 'torch' not in sys.modules, 'torch imported'"
     )
     done = subprocess.run(
@@ -143,7 +143,7 @@ def test_design_models_cli_json_plain_and_filter(
 
 
 def test_public_design_api_lists_models_and_runs_cli() -> None:
-    import foldjet.design as design_pkg
+    import foldjet.models.design as design_pkg
 
     assert set(design_pkg.__all__) >= {
         "describe_models",

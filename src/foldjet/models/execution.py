@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, cast
 import numpy as np
 import torch
 
-from foldjet.utils.seed import RNGState, fork_torch_rng
+from foldjet.runtime.utils.seed import RNGState, fork_torch_rng
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -379,7 +379,7 @@ def _static_inputs(on: bool):
     """
     if not on:
         return contextlib.nullcontext()
-    from foldjet.modules.engine.capture import static_inputs, static_weights
+    from foldjet.models.modules.engine.capture import static_inputs, static_weights
 
     return _StaticScopes(static_weights, static_inputs)
 
@@ -657,7 +657,7 @@ class SamplerScope:
         self, denoiser: ExecutedCallable, config: ExecutionPolicy | None = None
     ) -> None:
         from foldjet.models import sampler_graph
-        from foldjet.modules.engine import capture as engine_capture
+        from foldjet.models.modules.engine import capture as engine_capture
 
         self.denoiser = denoiser
         self.reset_counters()
@@ -704,7 +704,7 @@ def _autocast_entries(model: torch.nn.Module) -> None:
     ``fp32``). Installed once per model; the graph-captured sites inside run in the same context."""
     if getattr(model, "foldjet_autocast_entries", False):
         return
-    from foldjet.modules.engine.configure import activation_autocast
+    from foldjet.models.modules.engine.configure import activation_autocast
 
     for name in ("run_trunk", "sample_diffusion", "forward"):
         inner = getattr(model, name, None)
@@ -727,7 +727,7 @@ class Execution:
     def __init__(
         self, model: torch.nn.Module, family: str, config: ExecutionConfig
     ) -> None:
-        from foldjet.modules.engine.serving import reset_observations
+        from foldjet.models.modules.engine.serving import reset_observations
 
         self.model = model
         reset_observations(model)
@@ -736,7 +736,7 @@ class Execution:
         # The engine's FP32 kernels are TF32 tensor core kernels: they serve where TF32
         # is allowed, and in the
         # diffusion head of the af3_default policy (``reference_precision``).
-        from foldjet.modules.engine.configure import set_tf32_policy
+        from foldjet.models.modules.engine.configure import set_tf32_policy
 
         set_tf32_policy(
             model,
@@ -849,7 +849,7 @@ class Execution:
 
     def begin_request(self) -> None:
         """Reset observations while preserving compiled callables and graph caches."""
-        from foldjet.modules.engine.serving import reset_observations
+        from foldjet.models.modules.engine.serving import reset_observations
 
         reset_observations(self.model)
         self.initial_graphs = _unique_graphs()
@@ -885,7 +885,7 @@ class Execution:
 
     def report(self, *, require_compile: bool = True) -> dict[str, Any]:
         """Report observed compiler graphs and successful manual replays."""
-        from foldjet.modules.engine.serving import report_observations
+        from foldjet.models.modules.engine.serving import report_observations
 
         compiled = int(_unique_graphs() - self.initial_graphs)
         # A second predictor of the same model in one process reuses the compiled code of the first (its guards pass: no new graph is counted).

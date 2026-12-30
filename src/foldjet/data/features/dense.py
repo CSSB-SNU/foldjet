@@ -18,7 +18,7 @@ from typing import Any, ClassVar, Self
 import torch
 
 from foldjet.data.features import bond_orders, chirality
-from foldjet.utils import atom_layout
+from foldjet.runtime.utils import atom_layout
 
 type BatchDict = dict[str, torch.Tensor]
 

@@ -193,7 +193,7 @@ def dimensions(states: Mapping[str, State]) -> dict[str, int]:
 
 def check(model: str, dims: Mapping[str, int]) -> None:
     """Refuse a release whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(

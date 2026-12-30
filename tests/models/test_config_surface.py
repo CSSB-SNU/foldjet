@@ -56,7 +56,7 @@ def test_the_engine_skip_reaches_the_install():
     """``skip`` is the only route: the install reads no environment."""
     import inspect
 
-    from foldjet.modules.engine import install, modules
+    from foldjet.models.modules.engine import install, modules
 
     assert "environ" not in inspect.getsource(install)
     assert "environ" not in inspect.getsource(modules)

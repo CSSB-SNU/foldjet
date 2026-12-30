@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Source from Bash before running Python directly; Slurm runners source this too.
 # Weights, databases, release envs and runs live outside the checkout.
-# as foldjet.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
+# as foldjet.runtime.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
 if [[ -z ${FOLDJET_HOME:-} ]]; then
     FOLDJET_HOME=$HOME/.cache/foldjet
     [[ -d $FOLDJET_HOME || ! -d $HOME/.cache/foldforge ]] || FOLDJET_HOME=$HOME/.cache/foldforge

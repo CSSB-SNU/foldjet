@@ -34,14 +34,14 @@ from typing import TYPE_CHECKING, TypeAlias, cast
 
 import torch
 
-from foldjet.modules.engine.modules import set_norm_eps
+from foldjet.models.modules.engine.modules import set_norm_eps
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from torch import nn
 
-    from foldjet.modules.engine.transformers import AtomDiTStack, TokenDiTStack
+    from foldjet.models.modules.engine.transformers import AtomDiTStack, TokenDiTStack
 
 Tensor = torch.Tensor
 State: TypeAlias = "Mapping[str, Tensor]"  # noqa: UP040 - a string alias: Mapping is a typing-only import

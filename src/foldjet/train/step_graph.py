@@ -63,10 +63,10 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from foldjet.models.execution import capture_graph
-from foldjet.modules.engine import capture as engine_capture
+from foldjet.models.modules.engine import capture as engine_capture
+from foldjet.runtime.utils import seed as seedlib
 from foldjet.train import compile as train_compile
 from foldjet.train import rollout_graph
-from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

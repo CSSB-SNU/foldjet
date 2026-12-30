@@ -1,4 +1,4 @@
-"""``foldjet.structure.px_compat``: the ``biotite`` names PXDesign uses, on our container.
+"""``foldjet.data.structure.px_compat``: the ``biotite`` names PXDesign uses, on our container.
 
 These tests need no ``biotite``.  The equality against ``biotite`` 1.0.1 (randomised arrays, corpus CIFs,
 every CCD code, the PDL1 quick start end to end) is run in a scratch env that has it; the scripts are
@@ -15,7 +15,7 @@ import types
 import numpy as np
 import pytest
 
-from foldjet.structure import px_compat as P
+from foldjet.data.structure import px_compat as P
 
 
 def test_bondlist_keeps_first_duplicate_and_lower_index_first() -> None:

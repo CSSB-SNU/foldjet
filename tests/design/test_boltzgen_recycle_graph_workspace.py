@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from foldjet.design import boltzgen_train as bt
+from foldjet.models.design import boltzgen_train as bt
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA graphs need a CUDA GPU"

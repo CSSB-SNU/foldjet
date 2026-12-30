@@ -15,12 +15,12 @@ from click.testing import CliRunner
 
 from foldjet.cli import app
 from foldjet.errors import InputError, InputWarning
-from foldjet.inputs import check_residues, check_smiles
 from foldjet.models import inference
 from foldjet.models.checkpoints import download
 from foldjet.models.checkpoints.commands import model_lists
 from foldjet.models.io.options import FoldArguments
-from foldjet.query import read_query
+from foldjet.runtime.inputs import check_residues, check_smiles
+from foldjet.runtime.query import read_query
 
 URL = "https://huggingface.co/x"
 SEQUENCE = (

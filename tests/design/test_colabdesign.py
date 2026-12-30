@@ -18,12 +18,12 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from foldjet.design.cli import colabdesign_options
-from foldjet.design.hallucination import colabdesign as cd
-from foldjet.design.hallucination import loop as hl
-from foldjet.design.hallucination import optim, supervised
-from foldjet.design.hallucination.colabdesign_setup import prep_pdb, prep_pos
-from foldjet.design.hallucination.spec import Stage
+from foldjet.models.design.cli import colabdesign_options
+from foldjet.models.design.hallucination import colabdesign as cd
+from foldjet.models.design.hallucination import loop as hl
+from foldjet.models.design.hallucination import optim, supervised
+from foldjet.models.design.hallucination.colabdesign_setup import prep_pdb, prep_pos
+from foldjet.models.design.hallucination.spec import Stage
 
 DT = torch.float64
 
@@ -715,7 +715,7 @@ def test_prep_pdb_numbers_chains_with_a_gap_drops_residues_without_n_and_rebuild
 
 
 def test_the_writer_names_chains_from_the_loops_chain_lengths():
-    from foldjet.design.hallucination.designs import _pdb_text
+    from foldjet.models.design.hallucination.designs import _pdb_text
 
     n = 5
     payload = {

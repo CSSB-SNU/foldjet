@@ -62,7 +62,7 @@ number is quoted, as `docs/design_benchmark_results.md` measured them.
 
 `tools/design_audit/refusal_probe.py`, jobs 98294 (token / pair classes: 4542 cases) and 98355 (atom classes, sampler glue, ESM3 ops, pair
 embeds: 1530 cases), H100 node02, every row of each class in eval and train mode. `fallback` is where FoldJet's `guard` sends a refused call
-(`foldjet.modules.engine.policy.fallback_backend`: **`cuda` -> `triton` -> `pytorch`**, so a refusal in a FoldJet-native run is served by
+(`foldjet.models.modules.engine.policy.fallback_backend`: **`cuda` -> `triton` -> `pytorch`**, so a refusal in a FoldJet-native run is served by
 Triton wherever the class has it).
 
 | class | refused on `cuda` | where | fallback | who is exposed |
@@ -164,8 +164,8 @@ By evidence available without a new profile; the owner confirms the share before
 
 | change | file | A/B | accuracy |
 |---|---|---|---|
-| `Triton:` field of every backend line derives from the module list (`design/report.py`), test added | `src/foldjet/design/shared/report.py`, `tests/design/test_report.py` | none: a log line, no measured path | n/a |
-| RFD4 inference: each engine connection (`rfd4_embed`, `rfd4_heads`, `rfd4_ae` encoder / decoder) is recorded and printed on one backend line, a refusal with its reason | `src/foldjet/design/models/rfd4/core.py` | none: the same connections run, in the same order; only the swallowed result is reported | n/a |
+| `Triton:` field of every backend line derives from the module list (`design/report.py`), test added | `src/foldjet/models/design/shared/report.py`, `tests/design/test_report.py` | none: a log line, no measured path | n/a |
+| RFD4 inference: each engine connection (`rfd4_embed`, `rfd4_heads`, `rfd4_ae` encoder / decoder) is recorded and printed on one backend line, a refusal with its reason | `src/foldjet/models/design/models/rfd4/core.py` | none: the same connections run, in the same order; only the swallowed result is reported | n/a |
 | refusal probe, census sbatch jobs | `tools/design_audit/` | -- | -- |
 
 No requirements row, prebuild plan, `backend_versions` or module `version` was changed (engine `e-kaud` has no commit): every cell that needs a row needs a

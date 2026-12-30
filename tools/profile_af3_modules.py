@@ -20,9 +20,9 @@ from typing import Any
 import torch
 import yaml
 
-from foldjet import paths
 from foldjet.models.io import runtime as runtime_module
 from foldjet.models.io.paths import run_directory
+from foldjet.runtime import paths
 
 STAGES = (
     "evoformer_conditioning",

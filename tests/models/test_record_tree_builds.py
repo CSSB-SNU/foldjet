@@ -16,7 +16,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def _translation(family: str) -> dict:

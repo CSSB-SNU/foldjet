@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from foldjet.data.features.dense import MSA
-from foldjet.modules.dense.spec import (
+from foldjet.models.modules.dense.spec import (
     ALPHAFOLD3,
     EXACT_CONVENTIONS,
     MODES,

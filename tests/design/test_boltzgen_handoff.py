@@ -14,8 +14,8 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.models.boltzgen import core, handoff
-from foldjet.utils import seed as seeding
+from foldjet.models.design.models.boltzgen import core, handoff
+from foldjet.runtime.utils import seed as seeding
 
 
 class _Tok:

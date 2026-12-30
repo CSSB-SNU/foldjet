@@ -5,8 +5,8 @@ import json
 import pytest
 
 from foldjet.errors import InputError, InputWarning
-from foldjet.inputs import load_inputs
-from foldjet.query import from_fasta, from_sequence, read_query
+from foldjet.runtime.inputs import load_inputs
+from foldjet.runtime.query import from_fasta, from_sequence, read_query
 
 
 def test_typed_headers_give_ids_types_ligands_and_msa(tmp_path):
@@ -221,7 +221,7 @@ def test_x_in_a_protein_warns():
 
 
 def test_unknown_ccd_codes_are_named_with_their_chain():
-    from foldjet.inputs import check_ccd_codes
+    from foldjet.runtime.inputs import check_ccd_codes
 
     payload = from_fasta(
         ">A|protein\nMKTA\n>B|ccd\nXYZ9\n>C|protein\nMK(SEP)\n", name="x"

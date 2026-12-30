@@ -7,7 +7,7 @@ import random
 import numpy as np
 import torch
 
-from foldjet.utils.seed import seed_everything
+from foldjet.runtime.utils.seed import seed_everything
 
 
 def test_seed_reproducibility_and_determinism_reset():

@@ -15,7 +15,7 @@ from foldjet.api import (
 from foldjet.api import predict, resolve_config
 from foldjet.data.inputs.build import load
 from foldjet.models.io.paths import run_directory
-from foldjet.query import Query, read_query, target_name
+from foldjet.runtime.query import Query, read_query, target_name
 
 if TYPE_CHECKING:
     from foldjet.models.config import Config
@@ -474,7 +474,11 @@ def validate_chemistry(query: Query) -> dict | None:
     """
     from copy import deepcopy
 
-    from foldjet.inputs import is_server_json, normalize_payload, server_json_error
+    from foldjet.runtime.inputs import (
+        is_server_json,
+        normalize_payload,
+        server_json_error,
+    )
 
     payload = _payload(query)
     if payload is None:
@@ -506,7 +510,7 @@ def ccd_lookup(arguments: FoldArguments) -> set[str] | None:
 
 def validate_ccd_codes(arguments: FoldArguments, payload: dict) -> None:
     """Check CCD codes against the database, when it is present (it is small)."""
-    from foldjet.inputs import check_ccd_codes
+    from foldjet.runtime.inputs import check_ccd_codes
 
     lookup = ccd_lookup(arguments)
     if lookup is not None:
@@ -557,7 +561,7 @@ def execute(arguments: FoldArguments) -> int:
     query = _query(arguments)
     if arguments.msa_server and query.kind == "yaml":
         # the refusal lives in add_msas, which runs after the weights; say it here
-        from foldjet.msa_server import NO_MSA_SERVER_FOR_YAML
+        from foldjet.runtime.msa_server import NO_MSA_SERVER_FOR_YAML
 
         raise click.ClickException(NO_MSA_SERVER_FOR_YAML)
     payload = validate_chemistry(query)
@@ -580,7 +584,7 @@ def execute(arguments: FoldArguments) -> int:
             require_weights(arguments.model)
     inputs = query.source
     if arguments.msa_server:
-        from foldjet.msa_server import add_msas
+        from foldjet.runtime.msa_server import add_msas
 
         inputs = add_msas(inputs, cache=output / "msa")
     result = predict(

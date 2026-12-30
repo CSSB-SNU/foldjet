@@ -9,8 +9,8 @@ from __future__ import annotations
 import pytest
 import torch
 
-from foldjet.modules.dense import atom_cross_attention as aca
-from foldjet.modules.dense.chirality import _segment_sum, dihedral_error_gradient
+from foldjet.models.modules.dense import atom_cross_attention as aca
+from foldjet.models.modules.dense.chirality import _segment_sum, dihedral_error_gradient
 
 
 def _overlapping(

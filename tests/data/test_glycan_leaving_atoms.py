@@ -9,10 +9,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from foldjet import paths
 from foldjet.data.featurise import assembly
 from foldjet.data.featurise.layout import AtomLayout, unwrap
 from foldjet.data.featurise.structure import BRANCHED_CHAIN, PROTEIN_CHAIN
+from foldjet.runtime import paths
 
 CCD_DATABASE = Path(os.environ.get("FOLDFORGE_TEST_CCD_DB", str(paths.ccd_db())))
 UBIQUITIN = (

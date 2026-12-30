@@ -2,7 +2,7 @@
 
 One section per area; each lists the features that existed more than once, the single owner, and what a model still supplies itself.
 
-## Training layer (`foldjet.design.training`, u3train, 2026-12-23)
+## Training layer (`foldjet.train.design`, u3train, 2026-12-23)
 
 Scope: the trainers of PXDesign, RFD4 (flow + autoencoder), AlphaProtein Novo, BoltzGen, ProteinMPNN / LigandMPNN
 (`design/<model>/train.py`, `rfd4/ae_train.py`) and the checkpoint / optimizer / EMA / graph glue around them.
@@ -17,8 +17,8 @@ Rule of the refactor: training results unchanged (checked below), steady util un
 | CUDA graph per key (side-stream warm-up, one pool, `capture_graph`) | `training/graphs.py` `GraphCache` (AP-novo, MPNN) **and** PXDesign `GraphedMicroStep` (own side stream, own pool, own `capture_graph` call) | **`GraphCache`**; `GraphedMicroStep` now only holds the shape key and the static copies |
 | autocast state re-entered inside a capture (`cache_enabled=False`) | BoltzGen `GraphedNoGrad` and `GraphedGradModule`, two copies | **`graphs.ambient_autocast()`** |
 | EMA of the parameters | PXDesign `Ema` class (`lerp`), AP-novo inline foreach (sub / mul / add with a tensor weight), RFD4 / BoltzGen upstream callbacks | **`training/optim.py` `Ema`** (`update()` = lerp path, `update(weight_tensor)` = ramp path; both keep their exact ops). Upstream's own EMA callbacks (RFD4 `SimpleEMA`, BoltzGen `EMA`) stay upstream's, only fast-pathed |
-| optimizer step as one CUDA graph (`OptimizerGraph`, `unsupported`) | `rfd4/optim.py`, imported *by PXDesign from the RFD4 package* | moved to **`training/optim.py`** (legacy alias `foldjet.design.rfd4_optim` kept) |
-| deterministic mode | RFD4 only, own context manager that copied `foldjet.utils.seed._deterministic_mode` | **`training/runtime.py` `deterministic_run()`** (on `foldjet.utils.seed.seed_context`), entered once by `training/cli.run` for every trainer; `runtime.deterministic=1` now also makes AP-novo / PXDesign / BoltzGen / MPNN deterministic where torch can |
+| optimizer step as one CUDA graph (`OptimizerGraph`, `unsupported`) | `rfd4/optim.py`, imported *by PXDesign from the RFD4 package* | moved to **`training/optim.py`** (legacy alias `foldjet.models.design.rfd4_optim` kept) |
+| deterministic mode | RFD4 only, own context manager that copied `foldjet.runtime.utils.seed._deterministic_mode` | **`training/runtime.py` `deterministic_run()`** (on `foldjet.runtime.utils.seed.seed_context`), entered once by `training/cli.run` for every trainer; `runtime.deterministic=1` now also makes AP-novo / PXDesign / BoltzGen / MPNN deterministic where torch can |
 | process seed (`seed_all(derive(seed, "process"))`) | `loop.seed_process` (AP-novo, RFD4 cli) and a hand-written copy in MPNN | **`loop.seed_process`** |
 | `last.pt` write / read of `"model"` | `checkpoint.save/resume`, AP-novo `load_init` and MPNN-style `torch.load` + `load_state_dict` | **`checkpoint.load`** (resume uses it; AP-novo `load_init` uses it) |
 | summary JSON (`dump`) | `training/logs.dump_summary` plus two one-line wrappers `pxdesign.train.dump`, `boltzgen.train.dump` | **`logs.dump_summary`** called by the dispatch; wrappers deleted |
@@ -72,7 +72,7 @@ Three families of design models must share one implementation of every feature t
 | feature | owner (one implementation) | what a model still supplies |
 |---|---|---|
 | design bucket (64) and rounding | `generation/sampler_base.BUCKET`, `round_up` (re-exported by `sequence_base`, `connector`) | its own extra rows (ESM-IF1: +2 legacy rows; ESM3: +2 specials) |
-| per-sample seeded streams, Gumbel | `sampler_base.sample_streams` over `foldjet.utils.seed` | the distribution it draws from |
+| per-sample seeded streams, Gumbel | `sampler_base.sample_streams` over `foldjet.runtime.utils.seed` | the distribution it draws from |
 | CUDA-graph capture (warm-up, side stream, reset, pool) | `design/graphs.capture_step` over `models.execution.capture_graph`; step loop `sampler_base.StepGraph` | the step body |
 | temperature check | `sequence_base.require_positive_temperature` | - |
 | FASTA records, chain `/` split | `sequence_base.fasta_text`, `sequence_base.chain_fasta` | the header text (NLL / Potts energy / ESM3 name) |
@@ -83,7 +83,7 @@ Three families of design models must share one implementation of every feature t
 | hallucination trajectory, schedule, optimiser step | `hallucination/{loop,spec,optim}.py`, one row per model in `spec.py` | spec row + `spec_from_settings` |
 | hallucination graph capture / replay key | `hallucination/{graph,loop}.py` | - |
 | hallucination filters / ranking / result writers | `hallucination/{validate,designs}.py` (`_pdb_text`, summary csv/json) | per-model verdict (BindCraft clash/pLDDT gates; BindCraft2 stage gates) |
-| structure read/write | `design/structure.py` (read, `Structure`), `foldjet.structure` writers; `generation/sampler_base.write_design_cif` | - |
+| structure read/write | `design/structure.py` (read, `Structure`), `foldjet.data.structure` writers; `generation/sampler_base.write_design_cif` | - |
 
 ### What this pass removed
 
@@ -116,8 +116,8 @@ Sequence designer: pad with `round_up`, draw with `sample_streams`, capture with
 ### Generation and hallucination families, second pass (u4fam, 2026-12-23)
 
 Audit of `design/hallucination`, `generation`, `genie3`, `pxdesign`, `apnovo`, `rfd4` (inference side). Already one, kept: the bucket (`connector.BUCKET` / `round_up`),
-per-sample streams (`sampler_base.sample_streams` over `foldjet.utils.seed`; the hallucination loop derives `derive(seed, "trajectory", i)`), the step graph (`StepGraph` over
-`graphs.capture_step`), the backend line (`report.say_backends`), the atom-table writers (`foldjet.structure`).
+per-sample streams (`sampler_base.sample_streams` over `foldjet.runtime.utils.seed`; the hallucination loop derives `derive(seed, "trajectory", i)`), the step graph (`StepGraph` over
+`graphs.capture_step`), the backend line (`report.say_backends`), the atom-table writers (`foldjet.data.structure`).
 
 | feature | existed more than once | owner now |
 |---|---|---|
@@ -129,7 +129,7 @@ per-sample streams (`sampler_base.sample_streams` over `foldjet.utils.seed`; the
 | design bucket 64 | `pxdesign/pad.BUCKET = 64` | `connector.BUCKET` |
 | model-prefixed progress line | `click.echo(f"{model}: ...", err=True)` in `hallucination/runner` | `report.say` |
 
-Bug found on the way: `rfd4_native._load_target` called `foldjet.structure.cif.read_cif`, which does not exist, so the native RFD4 path with a target never ran. It now reads the
+Bug found on the way: `rfd4_native._load_target` called `foldjet.data.structure.cif.read_cif`, which does not exist, so the native RFD4 path with a target never ran. It now reads the
 target with `design.structure.read_atoms` (protein C-alpha only: a HETATM calcium named `CA` is no longer a residue).
 
 Audited and kept, with the reason: `rfd4/core.py` (three captures hold upstream's autocast / RNG / `_INSIDE_STEP_GRAPH` state and the training `mutable_weights`; `capture_step` has no hook
@@ -144,7 +144,7 @@ Tests: `tests/design/test_residues.py` (tables; `atom_table` and `write_complex`
 ## CLI layer
 
 Scope: `foldjet design ...` command registration, the option sets every model repeats, start-up helpers, error translation.
-Files: `src/foldjet/design/{registry,options,loading,cli,cli}.py` (`registry` and `options` are torch-free: `foldjet design --help`
+Files: `src/foldjet/models/design/{registry,options,loading,cli,cli}.py` (`registry` and `options` are torch-free: `foldjet design --help`
 imports them and must stay light).
 
 ### Audit (before)
@@ -202,7 +202,7 @@ Recorded in the report of the unification round (output identity of `generate ge
 
 ## Third pass: function-by-function audit (u5audit, 2026-12-23)
 
-Method: a duplicate-window scan of `src/foldjet/design` (normalised 6- and 8-line windows, vendored `_openfold` excluded, run as a CPU job) plus greps per function
+Method: a duplicate-window scan of `src/foldjet/models/design` (normalised 6- and 8-line windows, vendored `_openfold` excluded, run as a CPU job) plus greps per function
 class (seeds, `torch.load`, streams / captures, readers, run records, option lists) over all 16 models. Most hits of the scan are the vendored OpenFold files and
 `connector.Leaves` tables; the rest is ranked below.
 
@@ -221,7 +221,7 @@ class (seeds, `torch.load`, streams / captures, readers, run records, option lis
 | 9 | structure readers `esm3/io.read_complex`, `esmif1/core.read_chains`, `hallucination/targets.read_chain`, `structure.read_structure` | four | **kept**: four different residue filters and chain orders (ESM3 `|`-joined N/CA/C, ESM-IF1 one residue per CA with NaN, BindCraft per-chain atom37); a merge changes the model's input. Common pieces (`THREE_TO_ONE`, `read_atoms`, `_backbone_atoms`) are already shared |
 | 10 | `mpnn/core`, `mpnn/run`, `mpnn/train`, `mpnn/settings` `torch.load(..., weights_only=True)` of the released state | four one-line calls | **kept**: one line each, no fallback logic; MPNN is only run on 5090 / A5000 so no output gate here |
 
-Seeds / RNG: no `manual_seed` outside `foldjet.utils.seed` and upstream's own `seed_everything` wrappers (PXDesign, BoltzGen), which are the models' own streams.
+Seeds / RNG: no `manual_seed` outside `foldjet.runtime.utils.seed` and upstream's own `seed_everything` wrappers (PXDesign, BoltzGen), which are the models' own streams.
 Option declarations: all through `design/options.py` (pass 1). Weight terms, backends line, bucket, FASTA, summary: already one owner (pass 2).
 
 ### Identity evidence (H100)

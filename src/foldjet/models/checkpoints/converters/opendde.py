@@ -97,7 +97,7 @@ class _Read(dict):
 
 def check(model: str, state: State) -> None:
     """Refuse a release whose widths or block counts are not ``model``'s spec."""
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     spec = SPECS[FAMILIES[model]]
     dims = protenix.dimensions(state)

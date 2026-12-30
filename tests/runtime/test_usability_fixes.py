@@ -9,8 +9,8 @@ import click
 import pytest
 
 import foldjet
-from foldjet.batch.cli import fold_batch_command
 from foldjet.data.inputs.spec import InferenceSpec
+from foldjet.runtime.batch.cli import fold_batch_command
 
 
 def test_version_is_the_installed_one():
@@ -271,7 +271,7 @@ def test_several_seeds_stop_a_single_fold():
 
 
 def test_a_batch_warns_about_the_seeds_it_does_not_fold(capsys, tmp_path: Path):
-    from foldjet.batch.cli import _unfolded_seeds, _warn_unfolded_seeds
+    from foldjet.runtime.batch.cli import _unfolded_seeds, _warn_unfolded_seeds
 
     assert _unfolded_seeds({"modelSeeds": [7]}, {1, 2}) == [7]
     assert _unfolded_seeds({"modelSeeds": [0]}, {1, 2}) == []  # a lone zero: nothing
@@ -289,7 +289,7 @@ def test_a_batch_warns_about_the_seeds_it_does_not_fold(capsys, tmp_path: Path):
 def test_a_batch_without_the_option_names_the_seed_not_a_configuration(
     capsys, tmp_path: Path
 ):
-    from foldjet.batch.cli import _warn_unfolded_seeds
+    from foldjet.runtime.batch.cli import _warn_unfolded_seeds
 
     _warn_unfolded_seeds({tmp_path / "x.json": [7]}, "4:0", from_option=False)
     error = capsys.readouterr().err
@@ -300,14 +300,14 @@ def test_a_batch_without_the_option_names_the_seed_not_a_configuration(
 
 def test_a_batch_quotes_the_seeds_option_as_it_was_typed(capsys, tmp_path: Path):
     """`--seeds 3:4,1:2` comes back whole: the trunk seeds alone fold something else."""
-    from foldjet.batch.cli import _warn_unfolded_seeds
+    from foldjet.runtime.batch.cli import _warn_unfolded_seeds
 
     _warn_unfolded_seeds({tmp_path / "x.json": [7]}, "3:4,1:2", from_option=True)
     assert "--seeds 3:4,1:2" in capsys.readouterr().err
 
 
 def test_the_seeds_option_is_checked_where_it_is_typed():
-    from foldjet.batch.cli import _ints
+    from foldjet.runtime.batch.cli import _ints
 
     assert _ints("1,2:9") == [1, (2, 9)]
     assert _ints(None) is None
@@ -317,7 +317,7 @@ def test_the_seeds_option_is_checked_where_it_is_typed():
 
 
 def test_a_batch_takes_the_seeds_of_the_option_else_the_configuration():
-    from foldjet.batch.cli import _requested_seeds
+    from foldjet.runtime.batch.cli import _requested_seeds
 
     config = SimpleNamespace(trunk_seed=4)
     assert _requested_seeds(None, config) == {4}
@@ -325,7 +325,7 @@ def test_a_batch_takes_the_seeds_of_the_option_else_the_configuration():
 
 
 def test_a_batch_refuses_an_empty_run(tmp_path: Path):
-    from foldjet.batch.cli import _check_not_empty
+    from foldjet.runtime.batch.cli import _check_not_empty
 
     with pytest.raises(click.ClickException, match="no input files"):
         _check_not_empty([])
@@ -334,8 +334,8 @@ def test_a_batch_refuses_an_empty_run(tmp_path: Path):
 
 def test_two_inputs_of_one_target_name_are_refused_by_that_name(tmp_path: Path):
     """The name is the one `plan_batch` uses: the input's own, not the file's."""
-    from foldjet.batch import sanitised_name
-    from foldjet.batch.cli import _check_name
+    from foldjet.runtime.batch import sanitised_name
+    from foldjet.runtime.batch.cli import _check_name
 
     seen: dict[str, Path] = {}
     # two files of one stem but distinct names inside: a batch plan_batch accepts
@@ -364,7 +364,7 @@ def test_a_configuration_seed_counts_as_a_seed_asked_for(tmp_path: Path, capsys)
 
 
 def test_a_server_job_file_is_recognised():
-    from foldjet.inputs import is_server_json
+    from foldjet.runtime.inputs import is_server_json
 
     assert is_server_json([{"name": "j", "sequences": [{"proteinChain": {}}]}])
     assert is_server_json({"dialect": "alphafoldserver", "sequences": []})
@@ -374,7 +374,7 @@ def test_a_server_job_file_is_recognised():
 
 
 def test_a_server_job_file_is_refused_with_the_formats_foldjet_reads():
-    from foldjet.inputs import InputError, normalize_payload, server_json_error
+    from foldjet.runtime.inputs import InputError, normalize_payload, server_json_error
 
     message = str(server_json_error())
     for format_read in ("alphafold3", "FASTA", "YAML", "bare sequence"):
@@ -390,7 +390,7 @@ def test_a_server_job_file_is_refused_before_the_weights(tmp_path: Path):
     """``validate_chemistry`` runs before any download, and must refuse it there."""
     from foldjet.errors import InputError
     from foldjet.models.inference import validate_chemistry
-    from foldjet.query import read_query
+    from foldjet.runtime.query import read_query
 
     path = tmp_path / "job.json"
     path.write_text(
@@ -433,7 +433,7 @@ def test_a_missing_kernel_wheel_is_one_line_and_the_footnote_installs_it(
 
     monkeypatch.delenv("FOLDJET_ENGINE_NO_DOWNLOAD", raising=False)
     monkeypatch.delenv("FOLDJET_ENGINE_NO_KERNEL_DOWNLOAD", raising=False)
-    monkeypatch.setattr(gpu_module, "_kernel_wheel", lambda _arch: None)
+    monkeypatch.setattr(gpu_module, "_kernel_wheel_state", lambda _arch: "missing")
     monkeypatch.setattr(gpu_module, "_engine_serves_sm86", lambda: True)
     assert KERNEL_EXTRA[arch] == extra
     card, report = _report(capability, PREBUILT_CUDA)
@@ -465,7 +465,7 @@ def test_a_card_this_engine_serves_with_triton_gets_no_install_advice(monkeypatc
 
     monkeypatch.delenv("FOLDJET_ENGINE_NO_DOWNLOAD", raising=False)
     monkeypatch.delenv("FOLDJET_ENGINE_NO_KERNEL_DOWNLOAD", raising=False)
-    monkeypatch.setattr(gpu_module, "_kernel_wheel", lambda _arch: None)
+    monkeypatch.setattr(gpu_module, "_kernel_wheel_state", lambda _arch: "missing")
     monkeypatch.setattr(gpu_module, "_engine_serves_sm86", lambda: False)
     card, report = _report((8, 6), PREBUILT_CUDA)
     assert "Triton kernels" in report.kernels(card)
@@ -486,7 +486,7 @@ def test_a_cuda_mismatch_gets_no_install_advice_even_with_the_download_off(monke
     from foldjet import gpu as gpu_module
     from foldjet.gpu import kernel_footnote
 
-    monkeypatch.setattr(gpu_module, "_kernel_wheel", lambda _arch: None)
+    monkeypatch.setattr(gpu_module, "_kernel_wheel_state", lambda _arch: "missing")
     monkeypatch.setenv("FOLDJET_ENGINE_NO_DOWNLOAD", "1")
     _, report = _report((9, 0), "13.0")
     assert kernel_footnote(report) is None
@@ -502,13 +502,13 @@ def test_the_download_switch_is_read_as_the_engine_reads_it(
     value, off, variable, monkeypatch
 ):
     """The engine reads either variable; both must turn the download off here too."""
-    from foldjet.gpu import NO_KERNEL_DOWNLOAD, PREBUILT_CUDA, _without_wheel
+    from foldjet.gpu import NO_KERNEL_DOWNLOAD, _without_wheel
 
     assert variable in NO_KERNEL_DOWNLOAD
     for name in NO_KERNEL_DOWNLOAD:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(variable, value)
-    message = _without_wheel("sm90", PREBUILT_CUDA)
+    message = _without_wheel("sm90")
     assert ("compiled on first use" in message) is off
 
 
@@ -525,8 +525,8 @@ def _batch_run(
     """
     from click.testing import CliRunner
 
-    from foldjet.batch import cli as batch_cli
     from foldjet.models import inference
+    from foldjet.runtime.batch import cli as batch_cli
 
     calls: list[tuple[str, bool, bool]] = []
     monkeypatch.setattr(
@@ -542,7 +542,7 @@ def _batch_run(
         ran.append({"files": list(files), "out": out, **options})
         return SimpleNamespace(done=["x"], failed=[], skipped=[], out=Path(out))
 
-    monkeypatch.setattr("foldjet.batch.predict_batch", predict_batch)
+    monkeypatch.setattr("foldjet.runtime.batch.predict_batch", predict_batch)
     result = CliRunner().invoke(
         batch_cli.fold_batch_command,
         ["boltz2", *args, "--out", str(tmp_path / "out")],
@@ -651,7 +651,7 @@ def _spec(path: Path, body: str) -> Path:
 def test_a_yaml_spec_is_named_as_plan_batch_names_it(tmp_path: Path):
     """`target_name` folds `_draft` to `draft`; `plan_batch` does not, so nor may the
     check that refuses two inputs of one name."""
-    from foldjet.batch import _name_of, spec_name
+    from foldjet.runtime.batch import _name_of, spec_name
 
     for name in ("_draft", "a  b", "x" * 70):
         spec = _spec(tmp_path / f"{name.strip()[:8]}.yaml", f'name: "{name}"\n')
@@ -687,10 +687,10 @@ def _checked_inputs(
     of a message is read here and the command's own test checks the exit and the
     order of the downloads.
     """
-    from foldjet.batch import collect_inputs
-    from foldjet.batch.cli import _check_inputs
     from foldjet.models import inference
     from foldjet.models.io.options import FoldArguments
+    from foldjet.runtime.batch import collect_inputs
+    from foldjet.runtime.batch.cli import _check_inputs
 
     monkeypatch.setattr(inference, "ccd_lookup", lambda _arguments: ccd)
     _check_inputs(
@@ -745,8 +745,8 @@ def test_msa_server_with_a_yaml_spec_stops_before_the_weights(tmp_path, monkeypa
 def test_a_gpu_the_machine_does_not_have_stops_before_the_weights(
     tmp_path, monkeypatch
 ):
-    from foldjet.batch import cli as batch_cli
     from foldjet.models import inference
+    from foldjet.runtime.batch import cli as batch_cli
 
     report = SimpleNamespace(
         problem=None, gpus=[SimpleNamespace(index=0), SimpleNamespace(index=1)]
@@ -762,7 +762,7 @@ def test_a_gpu_the_machine_does_not_have_stops_before_the_weights(
 
 
 def test_scaling_seeds_are_checked_where_they_are_typed():
-    from foldjet.scaling import parse_seed_list
+    from foldjet.runtime.scaling import parse_seed_list
 
     assert parse_seed_list("3") == [1, 2, 3]
     assert parse_seed_list("42,66,1-3") == [42, 66, 1, 2, 3]
@@ -787,7 +787,7 @@ def test_scaling_leaves_the_sample_count_to_the_spec_as_fold_does():
     `n_diffusion_samples` with a literal 5 while every other entry point kept it."""
     import inspect
 
-    from foldjet.scaling import _command, run_scaling
+    from foldjet.runtime.scaling import _command, run_scaling
 
     samples = next(p for p in _command().params if "--samples" in p.opts)
     assert samples.default is None
@@ -799,7 +799,7 @@ def test_scaling_names_a_model_as_fold_does(tmp_path):
     from click.testing import CliRunner
 
     from foldjet.models.io.options import ModelChoice
-    from foldjet.scaling import scaling_command
+    from foldjet.runtime.scaling import scaling_command
 
     model = next(p for p in scaling_command.params if p.name == "model")
     assert isinstance(model.type, ModelChoice)
@@ -834,7 +834,7 @@ def test_fold_batch_refuses_an_unknown_ccd_code_before_the_weights(
 
 
 def test_a_batch_warning_truncates_the_inputs_it_names(capsys, tmp_path: Path):
-    from foldjet.batch.cli import _warn_unfolded_seeds
+    from foldjet.runtime.batch.cli import _warn_unfolded_seeds
 
     dropped = {tmp_path / f"{i}.json": [7] for i in range(5)}
     _warn_unfolded_seeds(dropped, "1", from_option=True)
@@ -896,7 +896,7 @@ def test_a_spec_is_counted_among_the_inputs_the_msa_warning_names(
 def test_a_list_of_ranges_is_held_in_memory_as_a_whole(tmp_path):
     """Each range of `--seeds` fits, the list does not: the cap is on what the run
     holds, so it is checked after the parts are joined."""
-    from foldjet.scaling import parse_seed_list
+    from foldjet.runtime.scaling import parse_seed_list
 
     with pytest.raises(ValueError, match="more than the 100000"):
         parse_seed_list("1-99999,100000-199997")
@@ -906,7 +906,7 @@ def test_a_list_of_ranges_is_held_in_memory_as_a_whole(tmp_path):
 def test_a_seed_range_folds_in_a_batch_too(tmp_path, monkeypatch):
     """`--seeds 1-4` meant "seed must be an integer" in `fold-batch` while
     `foldjet scaling` read it as a range; both now name the same seeds."""
-    from foldjet.batch.cli import _ints
+    from foldjet.runtime.batch.cli import _ints
 
     assert _ints("1-4") == [1, 2, 3, 4]
     assert _ints("1-2,7,9:10") == [1, 2, 7, (9, 10)]
@@ -937,7 +937,7 @@ def test_a_batch_honours_the_ccd_database_it_was_given(tmp_path, monkeypatch):
 
 def test_the_batch_worker_takes_the_ccd_database_as_an_option():
     """The parent passes `--ccd-db`; the worker has to have somewhere to put it."""
-    from foldjet.batch.worker import parser
+    from foldjet.runtime.batch.worker import parser
 
     options = {
         name
@@ -950,9 +950,9 @@ def test_the_batch_worker_takes_the_ccd_database_as_an_option():
 def test_a_python_batch_provisions_what_its_workers_load_without(tmp_path, monkeypatch):
     """The workers load with download=False; `predict_batch` never provisioned, so a
     first batch died as "no worker left (respawn limit)" with the reason in a log."""
-    from foldjet import batch as batch_pkg
-    from foldjet.batch import runner
     from foldjet.models import inference
+    from foldjet.runtime import batch as batch_pkg
+    from foldjet.runtime.batch import runner
 
     calls: list[tuple[str, bool, bool]] = []
     monkeypatch.setattr(
@@ -1027,7 +1027,7 @@ def test_a_name_renames_the_files_of_a_json_input_too(tmp_path):
     """`--name` moved the output directory but left every file named after the
     input, because a JSON input names its files from its own `name` field."""
     from foldjet.models.inference import _named
-    from foldjet.query import read_query
+    from foldjet.runtime.query import read_query
 
     path = _json_input(tmp_path / "3ptb-smiles.json", "3ptb-smiles", [0])
     named = _named(read_query(path), "trypsin")
@@ -1041,7 +1041,7 @@ def test_a_name_renames_the_files_of_a_json_input_too(tmp_path):
 def test_a_name_renames_the_files_of_a_spec_too(tmp_path):
     """The same for a YAML spec, whose files follow `spec.name`."""
     from foldjet.models.inference import _named
-    from foldjet.query import read_query
+    from foldjet.runtime.query import read_query
 
     spec = _spec(tmp_path / "spec.yaml", "")
     named = _named(read_query(spec), "trypsin")

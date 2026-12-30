@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from foldjet.data.featurise.ccd import ChemComps
-    from foldjet.structure.cif import CIFBlock
+    from foldjet.data.structure.cif import CIFBlock
 
 from pydantic import BaseModel, ConfigDict
 
@@ -148,7 +148,7 @@ class _CIFView(_RecordView):
     """Represent c i f view."""
 
     def __getitem__(self, key: str) -> CIFBlock:
-        from foldjet.structure.cif import CIFBlock, CIFCategory
+        from foldjet.data.structure.cif import CIFBlock, CIFCategory
 
         cache = self.database.cache("cif_block")
         if key not in cache:
@@ -195,6 +195,6 @@ def database_cache(function: Callable | None = None, **_options: Any) -> Callabl
 
 def default_path() -> Path:
     """Shared CLI default, independent of the selected model."""
-    from foldjet import paths
+    from foldjet.runtime import paths
 
     return paths.ccd_db()

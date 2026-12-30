@@ -13,9 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet.modules.dense.dead import clear_dead
+from foldjet.models.modules.dense.dead import clear_dead
+from foldjet.runtime.utils import seed as seedlib
 from foldjet.train import freeze
-from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Callable

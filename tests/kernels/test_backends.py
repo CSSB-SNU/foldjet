@@ -21,9 +21,9 @@ from foldjet_engine.modules.primitives import BackendUnsupported
 from torch import nn
 
 from foldjet.models.config import Config
-from foldjet.modules.engine import backends, modules, policy
-from foldjet.modules.engine.install import install_engine
-from foldjet.modules.engine.serving import report_observations
+from foldjet.models.modules.engine import backends, modules, policy
+from foldjet.models.modules.engine.install import install_engine
+from foldjet.models.modules.engine.serving import report_observations
 
 
 @pytest.fixture(autouse=True)
@@ -188,7 +188,7 @@ def test_composite_children_are_refused_one_by_one(monkeypatch):
     Each child has its own backend, so one child without a kernel does not take the
     block.
     """
-    from foldjet.modules.engine.pairformer import pairformer_block
+    from foldjet.models.modules.engine.pairformer import pairformer_block
 
     monkeypatch.setattr(backends, "capability", lambda _d: (9, 0))
     block = pairformer_block(

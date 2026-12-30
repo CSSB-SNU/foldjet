@@ -14,7 +14,7 @@ from pathlib import Path
 import torch
 
 from foldjet.models.checkpoints.legacy import haiku
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def main() -> int:

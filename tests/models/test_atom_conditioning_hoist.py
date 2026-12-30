@@ -11,14 +11,14 @@ from dataclasses import replace
 import pytest
 import torch
 
-from foldjet.modules.dense.diffusion_transformer import (
+from foldjet.models.modules.dense.diffusion_transformer import (
     AdaLNZero,
     AdaptiveLayerNorm,
     CrossAttention,
     DiffusionCrossAttTransformer,
     conditioned_transition,
 )
-from foldjet.modules.dense.spec import spec_for
+from foldjet.models.modules.dense.spec import spec_for
 
 
 def randomise(module: torch.nn.Module, seed: int) -> None:

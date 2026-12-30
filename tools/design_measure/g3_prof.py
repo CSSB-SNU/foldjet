@@ -9,9 +9,9 @@ from pathlib import Path
 import torch
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.models.genie3.backend import load_model
-from foldjet.design.models.genie3.model import build_static
-from foldjet.design.models.genie3.sampler import DDIMConfig, Run
+from foldjet.models.design.models.genie3.backend import load_model
+from foldjet.models.design.models.genie3.model import build_static
+from foldjet.models.design.models.genie3.sampler import DDIMConfig, Run
 
 mode = sys.argv[1]
 B = int(sys.argv[2]) if len(sys.argv) > 2 else 16

@@ -29,16 +29,16 @@ import torch
 from foldjet.models.architectures.af3 import AlphaFold3, Evoformer
 from foldjet.models.checkpoints import miniworld
 from foldjet.models.checkpoints.legacy import dense_model
-from foldjet.modules.dense import featurization
-from foldjet.modules.dense.spec import spec_for
-from foldjet.modules.engine import graph, modules
-from foldjet.modules.engine.modules import MODEL_KEYS
-from foldjet.modules.engine.transformers import (
+from foldjet.models.modules.dense import featurization
+from foldjet.models.modules.dense.spec import spec_for
+from foldjet.models.modules.engine import graph, modules
+from foldjet.models.modules.engine.modules import MODEL_KEYS
+from foldjet.models.modules.engine.transformers import (
     AtomDiTStack,
     TokenDiTStack,
     engine_key_window,
 )
-from foldjet.utils import atom_layout
+from foldjet.runtime.utils import atom_layout
 
 TOLERANCE = {"rtol": 1e-4, "atol": 1e-4}
 CASES = (("chai1", "fast"), ("chai1", "exact"), ("esmfold2", "fast"))

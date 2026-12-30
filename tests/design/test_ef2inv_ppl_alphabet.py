@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import torch
 
-from foldjet.design.hallucination import ef2inv
-from foldjet.design.hallucination.spec import AA_ALPHABET
-from foldjet.modules.language_model import ESMC_VOCAB
+from foldjet.models.design.hallucination import ef2inv
+from foldjet.models.design.hallucination.spec import AA_ALPHABET
+from foldjet.models.modules.language_model import ESMC_VOCAB
 
 SEQUENCE = "ACDEFGHIKLMNPQRSTVWY"  # every amino acid once
 VOCAB, MASK = 64, 32

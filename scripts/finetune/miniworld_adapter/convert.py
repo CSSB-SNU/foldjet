@@ -71,8 +71,8 @@ class Converter:
         fixed_atoms: int = 4096,
         ccd_root: str | Path | None = None,
     ) -> None:
-        from foldjet import paths
         from foldjet.data.ccd import CCDDatabase
+        from foldjet.runtime import paths
 
         self.tokens, self.atoms, self.msa_pool, self.templates = (
             tokens,
@@ -85,7 +85,7 @@ class Converter:
         self.db = CCDDatabase(ccd_root or paths.ccd_db())
         self.ccd = self.db.chem_comps()
         from foldjet.models import entry
-        from foldjet.modules.dense.spec import spec_for
+        from foldjet.models.modules.dense.spec import spec_for
 
         spec = spec_for(entry(family).family or "alphafold3", mode)
         # drop_atoms removes OXT / OP3 from the layouts of the INFERENCE featurisation; MiniWorld's loader already removed them from the cropped

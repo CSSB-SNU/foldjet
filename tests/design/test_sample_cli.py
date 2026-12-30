@@ -19,10 +19,12 @@ def test_only_design_sequence_commands_skip_finalisation():
     """The fence: ``fold`` and ``fold-batch`` shut a server and workers down at exit."""
     from foldjet import cli
 
-    assert cli._EXIT_WITHOUT_FINALISING == (
+    assert cli._FAST_EXIT_PREFIXES == (
         ("design", "sample"),
         ("design", "score"),
         ("design", "sequence"),
+        ("design", "generate", "esm3"),
+        ("design", "esm3"),
     )
 
 
@@ -35,7 +37,7 @@ def test_console_returns_normally_for_every_other_command(monkeypatch):
 
 
 def test_the_warm_up_is_skipped_without_a_card():
-    from foldjet.design.shared.loading import warm_first_step as _warm_the_card
+    from foldjet.models.design.shared.loading import warm_first_step as _warm_the_card
 
     assert _warm_the_card("cpu") is None
 
@@ -44,7 +46,7 @@ def test_the_warm_up_leaves_the_sampling_stream_alone():
     """It runs `multinomial`, so it must not draw from the default CUDA generator."""
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
-    from foldjet.design.shared.loading import warm_first_step as _warm_the_card
+    from foldjet.models.design.shared.loading import warm_first_step as _warm_the_card
 
     torch.cuda.manual_seed(1234)
     before = torch.cuda.get_rng_state()

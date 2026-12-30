@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from foldjet.design.models.mpnn.data import (
+from foldjet.models.design.models.mpnn.data import (
     FIELDS,
     Split,
     collate,
@@ -111,7 +111,7 @@ def test_select_units_reads_split_flags(tmp_path) -> None:
 
 
 def test_unit_ligand_keeps_heavy_non_protein_atoms_near_the_chains() -> None:
-    from foldjet.design.models.mpnn.data import unit_ligand
+    from foldjet.models.design.models.mpnn.data import unit_ligand
 
     ca = np.zeros((2, 4, 3), np.float32)
     record = {
@@ -129,8 +129,8 @@ def test_unit_ligand_keeps_heavy_non_protein_atoms_near_the_chains() -> None:
 
 
 def test_nearest_atoms_follow_the_original_parser_rule() -> None:
-    from foldjet.design.models.mpnn.data import nearest_atoms
-    from foldjet.design.shared.structure import Structure, nearest_ligand_atoms
+    from foldjet.models.design.models.mpnn.data import nearest_atoms
+    from foldjet.models.design.shared.structure import Structure, nearest_ligand_atoms
 
     rng = np.random.default_rng(0)
     backbone = rng.normal(size=(6, 4, 3)).astype(np.float32) * 3

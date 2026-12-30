@@ -28,8 +28,8 @@ def build_shard(job):
     sys.path.insert(0, AD)
     import fast_ref
 
-    from foldjet import paths
     from foldjet.data.ccd import CCDDatabase
+    from foldjet.runtime import paths
 
     if "ccd" not in _ctx:
         db = CCDDatabase(paths.ccd_db())

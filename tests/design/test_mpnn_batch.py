@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.shared import inputs
-from foldjet.design.shared.prefetch import Readahead, ReadError, read_backbone
+from foldjet.models.design.shared import inputs
+from foldjet.models.design.shared.prefetch import Readahead, ReadError, read_backbone
 
 
 def write_pdb(path, residues, seed, *, ligand=False):
@@ -133,7 +133,7 @@ def test_readahead_without_fork_reads_in_process(folder, monkeypatch):
 
 def _model(*, ligand):
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design.models import mpnn
+    from foldjet.models.design.models import mpnn
 
     torch.manual_seed(0)
     if ligand:
@@ -157,7 +157,7 @@ def test_a_batched_backbone_is_the_single_structure_run_at_its_seed(
     Two buckets (20/30/33 residues -> 64, 70/71 -> 128); the last group of a bucket is
     short and repeats its first backbone, which must change nothing.
     """
-    from foldjet.design import mpnn_batch, mpnn_generate
+    from foldjet.models.design import mpnn_batch, mpnn_generate
 
     paths = inputs.expand([str(folder)])
     if ligand:
@@ -203,7 +203,7 @@ def test_a_batched_backbone_is_the_single_structure_run_at_its_seed(
 
 
 def test_a_backbone_does_not_depend_on_the_others_in_the_run(folder):
-    from foldjet.design import mpnn_batch
+    from foldjet.models.design import mpnn_batch
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)
@@ -224,7 +224,7 @@ def test_a_backbone_does_not_depend_on_the_others_in_the_run(folder):
 
 
 def test_an_unreadable_backbone_fails_alone(folder, tmp_path):
-    from foldjet.design import mpnn_batch
+    from foldjet.models.design import mpnn_batch
 
     bad = tmp_path / "broken.pdb"
     bad.write_text("")
@@ -240,8 +240,8 @@ def test_an_unreadable_backbone_fails_alone(folder, tmp_path):
 
 
 def test_scores_match_the_single_structure_score(folder):
-    from foldjet.design import mpnn_batch
-    from foldjet.design.models import mpnn
+    from foldjet.models.design import mpnn_batch
+    from foldjet.models.design.models import mpnn
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)
@@ -270,8 +270,8 @@ def test_scores_match_the_single_structure_score(folder):
 @pytest.mark.parametrize("workers", [1, 3])
 def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, workers):
     """Helpers that fill shared slots (no unpickling in the parent) give the same scores bit for bit."""
-    from foldjet.design import mpnn_batch
-    from foldjet.design.models.mpnn.fast import Arena, FastReader
+    from foldjet.models.design import mpnn_batch
+    from foldjet.models.design.models.mpnn.fast import Arena, FastReader
 
     paths = inputs.expand([str(folder)])
     names = [p.stem for p in paths]
@@ -304,7 +304,7 @@ def test_shared_slot_reading_scores_as_the_ordinary_path_does(folder, ligand, wo
 def test_more_than_one_structure_needs_an_output_directory(folder):
     import rich_click as click
 
-    from foldjet.design.cli.commands import _backbones
+    from foldjet.models.design.cli.commands import _backbones
 
     with pytest.raises(click.UsageError, match="--out-dir"):
         _backbones((folder,), (), (), None)
@@ -313,7 +313,7 @@ def test_more_than_one_structure_needs_an_output_directory(folder):
 
 
 def test_the_single_structure_call_is_unchanged(folder):
-    from foldjet.design.cli.commands import _backbones
+    from foldjet.models.design.cli.commands import _backbones
 
     assert _backbones((folder / "a.pdb",), (), (), None) is None
     assert [b.path.name for b in _backbones((folder,), (), (), folder / "out")] == [
@@ -325,7 +325,7 @@ def test_a_replayed_graph_serves_every_group_of_its_bucket(folder):
     """GPU: the one captured graph of a bucket, refilled with each group's backbones, gives the eager result."""
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
-    from foldjet.design import mpnn_batch
+    from foldjet.models.design import mpnn_batch
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False).cuda()
@@ -350,7 +350,7 @@ def test_a_captured_scoring_group_gives_the_eager_score(folder, ligand):
     """GPU: the captured encoder + score of a bucket, refilled with each group, equals the eager score."""
     if not torch.cuda.is_available():
         pytest.skip("needs a CUDA GPU")
-    from foldjet.design import mpnn_batch
+    from foldjet.models.design import mpnn_batch
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=ligand).cuda()
@@ -449,7 +449,7 @@ def test_manifest_names_must_be_unique(folder):
 
 def test_per_backbone_options_equal_the_single_structure_call_with_them(folder):
     """Number of sequences, temperature, omit, a fixed range and a chain per backbone, in one run."""
-    from foldjet.design import mpnn_batch, mpnn_generate
+    from foldjet.models.design import mpnn_batch, mpnn_generate
 
     torch = pytest.importorskip("torch")  # noqa: F841
     paths = inputs.expand([str(folder)])
@@ -488,7 +488,7 @@ def test_per_backbone_options_equal_the_single_structure_call_with_them(folder):
 
 def test_exact_is_one_backbone_per_batch(folder):
     """Items=1 groups equal the single-structure call exactly (numbers included)."""
-    from foldjet.design import mpnn_batch, mpnn_generate
+    from foldjet.models.design import mpnn_batch, mpnn_generate
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)
@@ -512,8 +512,8 @@ def test_exact_is_one_backbone_per_batch(folder):
 
 
 def test_score_options_per_backbone(folder):
-    from foldjet.design import mpnn_batch
-    from foldjet.design.models import mpnn
+    from foldjet.models.design import mpnn_batch
+    from foldjet.models.design.models import mpnn
 
     paths = inputs.expand([str(folder)])
     model = _model(ligand=False)
@@ -530,7 +530,7 @@ def test_score_options_per_backbone(folder):
         structure = read_backbone(folder / f"{name}.pdb")
         fixed = None
         if want.fixed:
-            from foldjet.design import mpnn_generate
+            from foldjet.models.design import mpnn_generate
 
             fixed = mpnn_generate.fixed_positions(structure, want.fixed)
         counted = got[name].scored

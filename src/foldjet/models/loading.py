@@ -16,8 +16,8 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from foldjet.models import entry
+from foldjet.models.modules.engine.backends import BACKENDS, BackendPlan
 from foldjet.models.msa_policy import RECORD
-from foldjet.modules.engine.backends import BACKENDS, BackendPlan
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -84,7 +84,7 @@ def reorder_esm_nucleic_columns(model: Any) -> int:
     """
     import torch
 
-    from foldjet.modules.dense.featurization import (
+    from foldjet.models.modules.dense.featurization import (
         AF3_NUCLEIC_IN_ESM_ORDER,
     )
 
@@ -174,7 +174,7 @@ def load_checkpoint(
         raise NotImplementedError(name)
     family = spec.family
     from foldjet.models.checkpoints import miniworld
-    from foldjet.modules.dense.spec import spec_for
+    from foldjet.models.modules.dense.spec import spec_for
 
     dense_spec = spec_for(family or "alphafold3", mode)
     if checkpoint is None:
@@ -195,7 +195,7 @@ def load_checkpoint(
         # Fields that change a parameter shape make the strict load fail loudly.
         dense_spec = dataclasses.replace(dense_spec, **dense_spec_override)
         report["dense_spec_override"] = json.dumps(dense_spec_override)
-    from foldjet.modules.engine.install import skip_engine_init
+    from foldjet.models.modules.engine.install import skip_engine_init
 
     if not miniworld.is_native(checkpoint):
         message = (
@@ -225,8 +225,8 @@ def load_checkpoint(
         report["esm_nucleic_columns"] = reorder_esm_nucleic_columns(model)
 
     setattr(model, "foldjet_load_report", report)  # noqa: B010 - runtime metadata
-    from foldjet.modules.engine.configure import configure_model, set_tf32_policy
-    from foldjet.modules.engine.install import install_engine
+    from foldjet.models.modules.engine.configure import configure_model, set_tf32_policy
+    from foldjet.models.modules.engine.install import install_engine
 
     source = model.get_submodule("diffusion_head.fourier_embeddings")
     fourier_fp32 = (source.weight.float().clone(), source.bias.float().clone())
@@ -239,7 +239,7 @@ def load_checkpoint(
     fourier = model.get_submodule("diffusion_head.fourier_embeddings")
     fourier.weight = fourier_fp32[0].to(device)
     fourier.bias = fourier_fp32[1].to(device)
-    from foldjet.modules.engine.capture import clear_weight_caches
+    from foldjet.models.modules.engine.capture import clear_weight_caches
 
     clear_weight_caches()
     model = install_engine(
@@ -258,7 +258,7 @@ def load_checkpoint(
     set_tf32_policy(model, tf32=False, diffusion_tf32=precision_policy == "af3_default")
     # Residual modules whose every parameter is ~1e-37 return their input at inference
     # (the kits skip them too); `engine.skip_dead_modules: false` runs them all.
-    from foldjet.modules.dense.dead import clear_dead, mark_dead
+    from foldjet.models.modules.dense.dead import clear_dead, mark_dead
 
     dead_modules: dict[str, int] = {}
     if skip_dead_modules:

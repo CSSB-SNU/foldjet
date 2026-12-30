@@ -151,7 +151,7 @@ def _prefetch_job(
     from foldjet.data.featurise.ccd import ChemComps
     from foldjet.data.featurise.query import FoldInput
     from foldjet.models import entry
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     payload = target.af3(trunk_seed)
     payload["modelSeeds"] = [trunk_seed]
@@ -341,7 +341,7 @@ def _prepare(args: Request, database: CCDDatabase, runtime: Runtime) -> Iterator
     from foldjet.data.features import structural_tokens
     from foldjet.models import entry
     from foldjet.models.bucketing import bucket_af3
-    from foldjet.modules.dense.spec import SPECS, spec_for
+    from foldjet.models.modules.dense.spec import SPECS, spec_for
 
     # A family that folds on structural tokens needs the AtomLayouts the
     # featurisation keeps to itself, so take them from the one call that
@@ -759,7 +759,7 @@ def _sample_cifs(empty: Any, coords: Any, plddt: Any) -> list[str]:
     caller that ranks on a process pool (`eval.ranking.set_executor`: the batch worker,
     ``foldjet scaling``, ``predict``) writes the text there too.
     """
-    from foldjet.eval import ranking
+    from foldjet.runtime.eval import ranking
 
     executor = ranking.executor()
     if executor is None or len(coords) < 2:

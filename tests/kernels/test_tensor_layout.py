@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from foldjet.utils.atom_layout import GatherInfo, convert
+from foldjet.runtime.utils.atom_layout import GatherInfo, convert
 
 
 def _info() -> GatherInfo:

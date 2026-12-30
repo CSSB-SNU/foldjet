@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from foldjet.design.generation.native import GeneratedDesign, write_design_cif
-from foldjet.design.shared import connector, report
+from foldjet.models.design.generation.native import GeneratedDesign, write_design_cif
+from foldjet.models.design.shared import connector, report
 
 
 def test_backends_line_has_the_one_format() -> None:
@@ -47,8 +47,8 @@ def test_say_prefixes_the_model(capsys) -> None:
 
 
 def test_diffusion_models_share_one_backend_table() -> None:
-    from foldjet.design.hallucination import ef2inv
-    from foldjet.design.models import boltzgen, pxdesign
+    from foldjet.models.design.hallucination import ef2inv
+    from foldjet.models.design.models import boltzgen, pxdesign
 
     for module in (boltzgen, pxdesign, ef2inv):
         assert module._BACKENDS is connector.GENERATIVE_BACKENDS

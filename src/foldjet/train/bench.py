@@ -25,9 +25,9 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 import foldjet as fj
+from foldjet.runtime.utils import seed as seedlib
 from foldjet.train.bucket_batch import BucketSpec, bucket_example, count_signatures
 from foldjet.train.data import TrainBatch, features_to_device, fixed_atom_index
-from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence

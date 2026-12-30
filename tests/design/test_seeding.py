@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.utils import seed as seeding
+from foldjet.runtime.utils import seed as seeding
 
 
 def test_derive_is_pure_and_in_range():
@@ -36,7 +36,7 @@ def test_derive_keys_are_typed_and_ordered():
 
 
 def test_derive_is_the_same_in_another_process():
-    code = "from foldjet.utils import seed as seeding; print(seeding.derive(11, 'sample', 5, 'noise'))"
+    code = "from foldjet.runtime.utils import seed as seeding; print(seeding.derive(11, 'sample', 5, 'noise'))"
     values = {
         subprocess.run(
             [sys.executable, "-c", code],

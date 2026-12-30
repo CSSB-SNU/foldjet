@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.modules.engine.backends import ALIASES, SERVES
+from foldjet.models.modules.engine.backends import ALIASES, SERVES
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

@@ -9,7 +9,7 @@ import foldjet
 from foldjet.models.io import paths
 from foldjet.models.io.output import Decoded, write_output
 from foldjet.models.io.request import Request
-from foldjet.prediction import Prediction
+from foldjet.runtime.prediction import Prediction
 
 
 @pytest.fixture

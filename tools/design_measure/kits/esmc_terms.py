@@ -26,11 +26,11 @@ TARGET, BINDER = 115, 80
 
 
 def build(device: torch.device):
-    from foldjet.design.hallucination import ef2inv, ef2inv_device
+    from foldjet.models.design.hallucination import ef2inv, ef2inv_device
     from foldjet.models.io import language
     from foldjet.models.io.language import _install_plan
-    from foldjet.modules import language_model as lmod
-    from foldjet.utils.seed import seed_all
+    from foldjet.models.modules import language_model as lmod
+    from foldjet.runtime.utils.seed import seed_all
 
     lm = lmod.load_esmc_masked_lm(str(ESMC), device=device, dtype=torch.bfloat16)
     cache: dict = {}
@@ -163,7 +163,7 @@ def ref_hidden(tower, stub, device) -> None:
     """fp64 reference of the folding tower's hidden states (same weights, the module's math) against the module (fused or not, per ``runtime.off``): rms / max per layer."""
     import torch.nn.functional as F
 
-    from foldjet.modules.esmc import modeling
+    from foldjet.models.modules.esmc import modeling
 
     ids = torch.cat([stub.lm_prefix, stub.binder_ids[stub.index], stub.lm_suffix])[
         None
@@ -249,9 +249,9 @@ def ppl_diag(tower, lm, stub, device) -> None:
     then the gradient of the bf16 term against fp32 and fp64 evaluations of the same weights and masks."""
     import copy
 
-    from foldjet.design.hallucination import ef2inv
-    from foldjet.design.hallucination.spec import AA_ALPHABET
-    from foldjet.utils.seed import seed_all
+    from foldjet.models.design.hallucination import ef2inv
+    from foldjet.models.design.hallucination.spec import AA_ALPHABET
+    from foldjet.runtime.utils.seed import seed_all
 
     seq = "MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG"
     cols = torch.tensor([AA_ALPHABET.index(c) for c in seq], device=device)
@@ -325,7 +325,7 @@ def flag_target(spec: str):
     import importlib
 
     mod, _, name = spec.rpartition(":")
-    return importlib.import_module(mod or "foldjet.modules.esmc.modeling"), name
+    return importlib.import_module(mod or "foldjet.models.modules.esmc.modeling"), name
 
 
 def main() -> None:
@@ -353,7 +353,7 @@ def main() -> None:
     ap.add_argument(
         "--flag",
         default="FUSED_FOLD_TOWER",
-        help="ab / cmp: a boolean switch (MODULE:NAME, default module foldjet.modules.esmc.modeling), True = new",
+        help="ab / cmp: a boolean switch (MODULE:NAME, default module foldjet.models.modules.esmc.modeling), True = new",
     )
     ap.add_argument(
         "--sdpa",
@@ -363,10 +363,10 @@ def main() -> None:
     ap.add_argument("--stack", type=int, default=0)
     a = ap.parse_args()
     device = torch.device("cuda")
-    from foldjet.utils.seed import seed_all
+    from foldjet.runtime.utils.seed import seed_all
 
     pair, ppl, tower, lm, stub = build(device)
-    from foldjet.design.hallucination import ef2inv as _ef2inv
+    from foldjet.models.design.hallucination import ef2inv as _ef2inv
 
     jterm = _ef2inv.pseudo_perplexity_gradient(lm)
     jterm.attach(tower, stub, stub.shim)
@@ -468,7 +468,7 @@ def main() -> None:
                 flush=True,
             )
     elif a.mode == "jointcheck":
-        from foldjet.design.hallucination import ef2inv
+        from foldjet.models.design.hallucination import ef2inv
 
         term = ef2inv.pseudo_perplexity_gradient(lm)
         seed_all(7)
@@ -498,7 +498,7 @@ def main() -> None:
     elif a.mode == "gradref":
         import copy
 
-        from foldjet.design.hallucination import ef2inv
+        from foldjet.models.design.hallucination import ef2inv
 
         term = ef2inv.pseudo_perplexity_gradient(lm)
         grads = {}

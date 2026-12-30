@@ -17,7 +17,7 @@ from foldjet.models.config import ExecutionConfig
 from foldjet.models.io.cli import parse
 from foldjet.models.io.output import Decoded, write_output
 from foldjet.models.io.request import Request
-from foldjet.prediction import Prediction
+from foldjet.runtime.prediction import Prediction
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -284,7 +284,7 @@ def test_artifact_comparison_detects_absent_head_regressions(tmp_path):
 
 
 def test_best_cif_is_a_copy_of_the_top_ranked_sample(tmp_path, monkeypatch):
-    from foldjet.eval import ranking
+    from foldjet.runtime.eval import ranking
 
     monkeypatch.setattr(
         ranking,

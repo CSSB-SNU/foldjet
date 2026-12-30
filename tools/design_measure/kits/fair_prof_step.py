@@ -11,7 +11,7 @@ import time
 import torch
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.hallucination import loop
+from foldjet.models.design.hallucination import loop
 
 _orig_run = loop.Hallucination.run
 _n = [0]

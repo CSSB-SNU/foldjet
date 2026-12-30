@@ -42,8 +42,8 @@ class GroupedSampler:
     """Sample NT retained trunks in ONE sampler run (see the module docstring)."""
 
     def __init__(self, net: Any, *, atoms_grouped: bool = True) -> None:
-        import foldjet.modules.dense.atom_cross_attention as aca
-        import foldjet.modules.dense.diffusion_head as dh
+        import foldjet.models.modules.dense.atom_cross_attention as aca
+        import foldjet.models.modules.dense.diffusion_head as dh
 
         self.net, self.aca, self.dh, self.atoms_grouped = net, aca, dh, atoms_grouped
         head = getattr(net, "diffusion_head", None)

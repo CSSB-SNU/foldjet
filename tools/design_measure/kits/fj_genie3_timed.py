@@ -14,8 +14,8 @@ import time
 
 import torch
 
-from foldjet.design.models.genie3 import backend as be
-from foldjet.design.models.genie3 import sampler as sm
+from foldjet.models.design.models.genie3 import backend as be
+from foldjet.models.design.models.genie3 import sampler as sm
 
 CALLS: list[dict] = []
 

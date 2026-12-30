@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from foldjet.models.checkpoints.legacy.haiku import import_jax_weights_
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def main() -> int:
@@ -57,7 +57,7 @@ def main() -> int:
                 pair_mask=data["pair_mask"],
             )
         elif args.kind == "atom_transformer":
-            from foldjet.utils import atom_layout
+            from foldjet.runtime.utils import atom_layout
 
             gather = atom_layout.GatherInfo(
                 gather_idxs=data["key_idxs"],

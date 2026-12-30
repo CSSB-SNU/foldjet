@@ -6,7 +6,7 @@ import pytest
 from foldjet.models.checkpoints.converters import alphabets
 from foldjet.models.checkpoints.converters import blocks as b
 from foldjet.models.checkpoints.converters import rosettafold3 as rf3
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 MODEL = "rosettafold3"
 

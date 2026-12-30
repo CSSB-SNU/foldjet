@@ -10,7 +10,7 @@ import traceback
 
 import torch
 
-from foldjet.design.hallucination import loop
+from foldjet.models.design.hallucination import loop
 
 _orig = loop.Hallucination.capture
 _get = torch.Tensor.__getitem__

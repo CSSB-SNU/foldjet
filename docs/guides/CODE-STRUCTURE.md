@@ -116,7 +116,7 @@ compile / graph execution and bucketing in `models/`, TFG guidance, the ESM-C mo
 | the unit | lives in |
 |---|---|
 | wraps a kernel, one PyTorch reference | foldjet-engine |
-| diffusion process (EDM, decoupled x-prediction, augmentation, schedules, samplers) | `foldjet.diffusion` (self-contained: movable into its own package) |
+| diffusion process (EDM, decoupled x-prediction, augmentation, schedules, samplers) | `foldjet.models.diffusion` (self-contained: movable into its own package) |
 | specific to one predictor | a `DenseSpec` field (`modules/dense/spec.py`) and the one place in the graph that reads it |
 | needed by two or more predictors, no reason for the engine to carry it | `modules/` |
 

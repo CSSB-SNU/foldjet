@@ -171,7 +171,7 @@ def main() -> int:
                     why = module.unsupported(**probe)
                 rec.update(status="served" if why is None else "refused", reason=why)
                 if why is not None:
-                    # where the FoldJet guard sends the refused call (foldjet.modules.engine.policy.fallback_backend): the engine's
+                    # where the FoldJet guard sends the refused call (foldjet.models.modules.engine.policy.fallback_backend): the engine's
                     # own ladder cuda -> triton -> pytorch. ``triton`` on an H100 run is the bug the audit looks for.
                     fallback = "pytorch"
                     if args.backend == "cuda" and "triton" in case.cls.backends:

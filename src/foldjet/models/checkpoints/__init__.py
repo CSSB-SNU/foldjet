@@ -8,7 +8,7 @@ AF3 in another.
 Lookup order for ``<model>``:
 
 1. ``<checkpoints>/<model>``, where ``<checkpoints>`` is
-   ``foldjet.paths.checkpoints()`` (``$paths.checkpoint_dir``, else
+   ``foldjet.runtime.paths.checkpoints()`` (``$paths.checkpoint_dir``, else
    ``$FOLDJET_HOME/checkpoints``).
 2. the ``path`` recorded for that model in ``<checkpoints>/registry.yaml``,
    which is where a shared cluster location goes.
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import yaml
 
-from foldjet import paths
+from foldjet.runtime import paths
 
 #: Per-model directories live under here.
 DEFAULT_DIR = paths.checkpoints()

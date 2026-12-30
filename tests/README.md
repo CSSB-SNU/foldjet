@@ -9,7 +9,7 @@ Run `pytest tests` from the repository root. Tests are grouped by responsibility
 | `kernels/` | Backend dispatch, fused operators and precision contracts |
 | `runtime/` | Bucketing, execution, cache supervision and output destinations |
 | `utils/` | Shared numerical, serialization and process-state utilities |
-| `diffusion/` | `foldjet.diffusion` stays self-contained; alignment defaults |
+| `diffusion/` | `foldjet.models.diffusion` stays self-contained; alignment defaults |
 | `guidance/` | TFG guidance (Vina) |
 | `design/` | the design models: CLI shape and hidden aliases, terms gate, seed contract, one capture helper, backend policies, per-model packages (`test_<model>*.py`) |
 | `structure/` | the native structure core; `test_no_foreign_structure_imports.py` is the banned-import guard (gemmi, biotite, atomworks, BioMol, DataCooker, Biopython, ProDy) |

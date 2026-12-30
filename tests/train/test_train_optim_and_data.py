@@ -215,7 +215,7 @@ def test_train_batch_fixed_index_fields_are_optional_and_with_fixed_atom_index_f
 def test_features_to_device_keeps_the_gather_shape_metadata_on_the_host():
     features = {"a:input_shape": torch.tensor([3, 4]), "a:gather_idxs": torch.arange(3)}
     out = data.features_to_device(features, torch.device("cpu"))
-    from foldjet.utils.atom_layout import GatherInfo
+    from foldjet.runtime.utils.atom_layout import GatherInfo
 
     info = GatherInfo.from_dict(
         {

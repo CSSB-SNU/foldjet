@@ -40,7 +40,7 @@ def cli(*extra: str) -> list[str]:
 def fresh_engine_weight_caches():
     """Weights built by a test may reuse a freed address: no stale re-layout."""
     try:
-        from foldjet.modules.engine.capture import clear_weight_caches
+        from foldjet.models.modules.engine.capture import clear_weight_caches
 
         clear_weight_caches()
     except ImportError:

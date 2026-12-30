@@ -11,8 +11,8 @@ import torch
 from support import REFERENCE_ROOT, REPOSITORY_ROOT
 from torch import nn
 
-from foldjet.diffusion import tensor_layout as layout
 from foldjet.models.config import ExecutionConfig
+from foldjet.models.diffusion import tensor_layout as layout
 from foldjet.models.execution import ExecutedCallable
 
 
@@ -143,7 +143,7 @@ def test_full_model_graph_rejects_host_sampling():
 
 
 def test_af3_atom_layout_shape_contract():
-    from foldjet.utils.atom_layout import GatherInfo, convert
+    from foldjet.runtime.utils.atom_layout import GatherInfo, convert
 
     info = GatherInfo(torch.tensor([0, 3]), torch.tensor([True, False]), (2, 2))
     x = torch.arange(4.0).reshape(2, 2)
@@ -206,7 +206,7 @@ def test_shared_layout_imports_are_live(family):
     )
     for relative, name in records:
         relative.removesuffix(".py").replace("/", ".")
-        actual = importlib.import_module("foldjet.diffusion.tensor_layout")
+        actual = importlib.import_module("foldjet.models.diffusion.tensor_layout")
         assert getattr(actual, name) is getattr(layout, name), (family, name)
 
 

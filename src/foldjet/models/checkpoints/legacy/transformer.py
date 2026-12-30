@@ -1,7 +1,7 @@
 """The dense released-layout token transformer and its self attention.
 
 The token transformer is ``DiffusionTransformer`` (converter graph only). Runtime graphs
-hold ``TokenDiT*`` engine blocks (:mod:`foldjet.modules.engine.transformers`); this is
+hold ``TokenDiT*`` engine blocks (:mod:`foldjet.models.modules.engine.transformers`); this is
 the released AF3 layout the Haiku blob is read into before
 :mod:`foldjet.models.checkpoints.legacy.released` converts it. Module and parameter
 names are the checkpoints' record names.
@@ -13,13 +13,13 @@ import torch.nn as nn
 from foldjet.models.checkpoints.legacy.reference.attention import (
     dot_product_attention,
 )
-from foldjet.modules.dense.diffusion_transformer import (
+from foldjet.models.modules.dense.diffusion_transformer import (
     AdaLNZero,
     AdaptiveLayerNorm,
     conditioned_residual,
     conditioned_transition,
 )
-from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
+from foldjet.models.modules.dense.spec import ALPHAFOLD3, DenseSpec
 
 #: ``x.ndim`` of an unbatched ``[tokens, channels]`` activation.
 _UNBATCHED_NDIM = 2

@@ -8,7 +8,7 @@ from collections.abc import Callable
 import torch
 from pydantic import BaseModel, ConfigDict, Field
 
-from foldjet.modules.dense.diffusion_transformer import swiglu
+from foldjet.models.modules.dense.diffusion_transformer import swiglu
 
 Tensor = torch.Tensor
 Projection = Callable[[Tensor], Tensor]

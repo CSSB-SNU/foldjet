@@ -7,7 +7,7 @@ are final.
 import torch
 from torch import nn
 
-from foldjet.modules.dense.dead import THRESHOLD, clear_dead, is_dead, mark_dead
+from foldjet.models.modules.dense.dead import THRESHOLD, clear_dead, is_dead, mark_dead
 
 
 class Residual(nn.Module):

@@ -148,7 +148,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, state: State, dims: Mapping[str, int]) -> None:
     """Refuse the other release, or a checkpoint that is not ``model``'s graph."""
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     found = release_model(state)
     if found != model:

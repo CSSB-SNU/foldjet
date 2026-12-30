@@ -1,7 +1,7 @@
 # One seed contract for `foldjet design`
 
-Status: proposal plus measurements (2026-12-14). Code: `src/foldjet/utils/seed.py` (the one seed module, prediction and design; tested in
-`tests/design/test_seeding.py`) and `src/foldjet/design/cli/__init__.py` (the `foldjet design` group of the console). Nothing in an
+Status: proposal plus measurements (2026-12-14). Code: `src/foldjet/runtime/utils/seed.py` (the one seed module, prediction and design; tested in
+`tests/design/test_seeding.py`) and `src/foldjet/models/design/cli/__init__.py` (the `foldjet design` group of the console). Nothing in an
 existing design file has been changed; section 8 lists the patches, one per owner file, that apply it.
 
 The folding side already has the shape this document asks for: one `DenseSpec`, models as data, `foldjet fold <model>`,
@@ -84,7 +84,7 @@ salted `hash`). `sample_noise(seed, indices, shape)` draws row `i` from its own 
 same bits whether the run asked for 1 sample or 16. Where a model draws one `[N, ...]` block from one generator, that is
 a defect against this section (section 7 names them).
 
-**PXDesign** meets this section in `foldjet.design.models.pxdesign.unblocked_sampler`. Sample `i` of a run owns the generator
+**PXDesign** meets this section in `foldjet.models.design.models.pxdesign.unblocked_sampler`. Sample `i` of a run owns the generator
 `sample_generator(seed, i, "cuda", "noise")` (`seed` is the one upstream passes to `seed_everything`, a value of
 `--seeds`); one draw per sample per block of `NOISE_BLOCK = 16` steps hands out, for each step, a quaternion (the
 rotation of the augmentation: a normalised Gaussian quaternion is uniform on SO(3), so SciPy's host draw is gone), a

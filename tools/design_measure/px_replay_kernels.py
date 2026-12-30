@@ -8,7 +8,7 @@ import sys
 import torch
 from torch.profiler import ProfilerActivity, profile
 
-from foldjet.design.models.pxdesign import core
+from foldjet.models.design.models.pxdesign import core
 
 REPLAYS = int(os.environ.get("RK_REPLAYS", "5"))
 TOP = int(os.environ.get("RK_TOP", "60"))

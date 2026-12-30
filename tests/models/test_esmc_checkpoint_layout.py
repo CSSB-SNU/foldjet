@@ -17,8 +17,8 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from foldjet.modules import language_model as tower
-from foldjet.modules.esmc import ESMCConfig, ESMCModel
+from foldjet.models.modules import language_model as tower
+from foldjet.models.modules.esmc import ESMCConfig, ESMCModel
 
 D_MODEL, HEADS, LAYERS = 64, 4, 2
 
@@ -133,7 +133,7 @@ def test_loading_needs_no_transformers(tmp_path):
     script = (
         "import sys; sys.modules['transformers'] = None\n"
         "import torch\n"
-        "from foldjet.modules.language_model import load_esmc\n"
+        "from foldjet.models.modules.language_model import load_esmc\n"
         "model = load_esmc(sys.argv[1], dtype=torch.float32)\n"
         "out = model(torch.tensor([[0, 5, 6, 2]]), output_hidden_states=True)\n"
         "assert torch.isfinite(out.hidden_states).all()\n"

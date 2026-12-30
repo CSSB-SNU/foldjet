@@ -9,8 +9,8 @@ import time
 import pytest
 import torch
 
-from foldjet.design.models.apnovo import runner
-from foldjet.design.shared import fused
+from foldjet.models.design.models.apnovo import runner
+from foldjet.models.design.shared import fused
 
 
 def test_ahead_keeps_order_and_never_runs_more_than_one_item_ahead():
@@ -93,7 +93,7 @@ def test_download_gives_what_float_cpu_numpy_gives():
 
 
 def test_noise_drawn_into_buffers_is_the_same_draw():
-    from foldjet.design.models.apnovo import sampler
+    from foldjet.models.design.models.apnovo import sampler
 
     cfg = sampler.SamplingConfig(num_timesteps=5)
     device = torch.device("cpu")

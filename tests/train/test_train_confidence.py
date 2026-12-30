@@ -14,10 +14,10 @@ import torch
 from torch import nn
 
 from foldjet.data.constants import atom_types, residue_names
+from foldjet.runtime.utils.atom_layout import GatherInfo
 from foldjet.train.config import TrainConfig
 from foldjet.train.loss import confidence as conf
 from foldjet.train.step import confidence_step, mini_rollout
-from foldjet.utils.atom_layout import GatherInfo
 
 RES, ATOMS = 6, 5
 CODES = residue_names.POLYMER_TYPES_WITH_UNKNOWN_AND_GAP

@@ -1,7 +1,7 @@
 """The dense family network: input embedding, recycled trunk, diffusion sampler, heads.
 
 Follows the AF3 paper's Algorithm 1 (main inference loop); every family that
-shares this topology is a :class:`~foldjet.modules.dense.spec.DenseSpec`.
+shares this topology is a :class:`~foldjet.models.modules.dense.spec.DenseSpec`.
 """
 
 from __future__ import annotations
@@ -15,29 +15,33 @@ import torch.nn as nn
 
 from foldjet.data.features import dense as features
 from foldjet.data.features import dense_batch as feat_batch
-from foldjet.diffusion.augmentation import (
-    masked_dense_rigid_motion,
-)
-from foldjet.diffusion.edm.sampling import EulerSampler
-from foldjet.diffusion.edm.schedules import PowerLawSchedule
 from foldjet.models import sampler_graph
 from foldjet.models.bucketing import MSA_SHAPES, ceiling, pad_axis
-from foldjet.modules.dense import atom_cross_attention, diffusion_head, featurization
-from foldjet.modules.dense.fused_template import FusedTemplateEmbedding
-from foldjet.modules.dense.head import ConfidenceHead, DistogramHead
-from foldjet.modules.dense.pair_init import (
+from foldjet.models.diffusion.augmentation import (
+    masked_dense_rigid_motion,
+)
+from foldjet.models.diffusion.edm.sampling import EulerSampler
+from foldjet.models.diffusion.edm.schedules import PowerLawSchedule
+from foldjet.models.modules.dense import (
+    atom_cross_attention,
+    diffusion_head,
+    featurization,
+)
+from foldjet.models.modules.dense.fused_template import FusedTemplateEmbedding
+from foldjet.models.modules.dense.head import ConfidenceHead, DistogramHead
+from foldjet.models.modules.dense.pair_init import (
     ChaiTokenEmbedder,
     ContactConditioning,
     SummedInputEmbedder,
     token_bond_types,
 )
-from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
-from foldjet.modules.dense.structural_tokens import StructuralTokenExpander
-from foldjet.modules.dense.template import TemplateEmbedding
-from foldjet.modules.engine import graph as engine_graph
-from foldjet.modules.engine import modules as engine_modules
-from foldjet.modules.engine.configure import diffusion_autocast
-from foldjet.utils.rigid_align import kabsch_rotation
+from foldjet.models.modules.dense.spec import ALPHAFOLD3, DenseSpec
+from foldjet.models.modules.dense.structural_tokens import StructuralTokenExpander
+from foldjet.models.modules.dense.template import TemplateEmbedding
+from foldjet.models.modules.engine import graph as engine_graph
+from foldjet.models.modules.engine import modules as engine_modules
+from foldjet.models.modules.engine.configure import diffusion_autocast
+from foldjet.runtime.utils.rigid_align import kabsch_rotation
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -930,7 +934,7 @@ class AlphaFold3(nn.Module):
         """The dtype the trunk's activations start in.
 
         bf16 for a ``master`` model (fp32 parameters, activations under
-        :func:`~foldjet.modules.engine.configure.activation_autocast`), fp32
+        :func:`~foldjet.models.modules.engine.configure.activation_autocast`), fp32
         otherwise. Set by ``configure_model``; parameters are always fp32.
         """
         return getattr(self, "foldjet_activation_dtype", torch.float32)

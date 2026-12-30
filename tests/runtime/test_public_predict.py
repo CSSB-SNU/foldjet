@@ -24,7 +24,7 @@ from foldjet.cli import app
 from foldjet.models.io import runtime
 from foldjet.models.io.options import parse
 from foldjet.models.io.output import Decoded
-from foldjet.prediction import Prediction
+from foldjet.runtime.prediction import Prediction
 
 
 @pytest.fixture

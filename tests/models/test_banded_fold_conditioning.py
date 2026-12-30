@@ -12,10 +12,10 @@ from torch import nn
 from foldjet.models import execution
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.execution import ExecutedCallable, Execution
-from foldjet.modules.dense import diffusion_head as dh
-from foldjet.modules.dense import spec as specs
-from foldjet.modules.dense.diffusion_head import DiffusionHead
-from foldjet.modules.engine.transformers import TokenDiTStack
+from foldjet.models.modules.dense import diffusion_head as dh
+from foldjet.models.modules.dense import spec as specs
+from foldjet.models.modules.dense.diffusion_head import DiffusionHead
+from foldjet.models.modules.engine.transformers import TokenDiTStack
 
 LENGTH = 21  # not a multiple of the band rows below
 
@@ -96,7 +96,7 @@ def test_threshold_is_in_bytes_and_default_is_a_no_op_for_small_pairs():
 
 
 def test_relative_encoding_rows_are_rows_of_the_whole():
-    from foldjet.modules.dense import featurization
+    from foldjet.models.modules.dense import featurization
 
     tokens = _tokens(LENGTH)
     whole = featurization.create_relative_encoding(tokens, 32, 2, dtype=torch.float32)

@@ -55,8 +55,8 @@ import torch
 
 from foldjet.models import sampler_graph
 from foldjet.models.execution import _flatten, _map, capture_graph
-from foldjet.modules.engine import capture as engine_capture
-from foldjet.utils import seed as seedlib
+from foldjet.models.modules.engine import capture as engine_capture
+from foldjet.runtime.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator

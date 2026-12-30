@@ -9,7 +9,7 @@ import torch.nn as nn
 from foldjet.models.checkpoints.legacy.reference.attention import (
     dot_product_attention,
 )
-from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
+from foldjet.models.modules.dense.spec import ALPHAFOLD3, DenseSpec
 
 
 def _row_chunked_attention(

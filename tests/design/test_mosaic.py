@@ -16,15 +16,15 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.hallucination import optimiser
-from foldjet.design.hallucination.loop import Hallucination
-from foldjet.design.hallucination.losses import (
+from foldjet.models.design.hallucination import optimiser
+from foldjet.models.design.hallucination.loop import Hallucination
+from foldjet.models.design.hallucination.losses import (
     Layout,
     binder_losses,
     offset_from_residue_index,
 )
-from foldjet.design.hallucination.spec import MODELS, MOSAIC, spec_for
-from foldjet.design.shared.readout import MOSAIC_BOLTZ2_BINS, Prediction
+from foldjet.models.design.hallucination.spec import MODELS, MOSAIC, spec_for
+from foldjet.models.design.shared.readout import MOSAIC_BOLTZ2_BINS, Prediction
 
 BINS = np.linspace(2.0, 22.0, 64)
 
@@ -259,7 +259,7 @@ def make_loop(seed: int = 0) -> Hallucination:
 
 
 def test_loop_follows_mosaics_apgm_trajectory_in_float64() -> None:
-    from foldjet.design.hallucination.losses import weighted_total
+    from foldjet.models.design.hallucination.losses import weighted_total
 
     loop = make_loop()
     x = loop.params.clone()
@@ -313,7 +313,7 @@ def test_best_design_is_the_iterate_the_best_step_led_to() -> None:
 def test_runner_knows_mosaic_and_names_what_it_needs(tmp_path) -> None:
     import rich_click as click
 
-    from foldjet.design.hallucination import runner
+    from foldjet.models.design.hallucination import runner
 
     assert "mosaic" in runner.SETUPS
     with pytest.raises(click.UsageError, match=r"boltz2.miniworld.pt"):
@@ -333,7 +333,7 @@ def test_runner_knows_mosaic_and_names_what_it_needs(tmp_path) -> None:
 
 
 def test_describe_prints_the_apgm_procedure(capsys) -> None:
-    from foldjet.design.hallucination import runner
+    from foldjet.models.design.hallucination import runner
 
     assert (
         runner.describe(runner.Options(model="mosaic", binder_length=60), as_json=True)
@@ -348,7 +348,7 @@ def test_describe_prints_the_apgm_procedure(capsys) -> None:
 
 
 def test_the_design_cli_lists_mosaic() -> None:
-    from foldjet.design import cli
+    from foldjet.models.design import cli
 
     assert "mosaic" in cli.CAPABILITIES["hallucinate"]
 
@@ -366,7 +366,7 @@ def test_sequence_reaches_the_trunk_and_the_graph_is_the_eager_step() -> None:
     import dataclasses
     from pathlib import Path
 
-    from foldjet.design.hallucination import targets
+    from foldjet.models.design.hallucination import targets
 
     kw = {
         "target": Path(os.environ["MOSAIC_TARGET"]),

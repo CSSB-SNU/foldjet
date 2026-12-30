@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from foldjet.models.config import Config
-from foldjet.modules.engine import sampler_ops
+from foldjet.models.modules.engine import sampler_ops
 
 
 def test_dead_module_skip_is_on_by_default_and_a_config_key():

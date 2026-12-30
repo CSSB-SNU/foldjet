@@ -3,7 +3,7 @@
 The timed op is the model-level masked-LM forward of a batch ``[B, L+2]`` token ids (cls + L random amino acids + eos, the same ids from ``--seed`` on both arms),
 bf16, ``inference_mode``, ``torch.cuda.synchronize`` around every call: ``model(input_ids, attention_mask)`` (``output_hidden_states`` only with ``--hidden``).
 Kit arm: ``ESMC.from_pretrained('esmc_<v>')`` (upstream ``esm`` 3.4.0), its ``.model`` under ``torch.autocast(bf16)`` as the kit README does.
-FoldJet arm: ``foldjet.modules.language_model.load_esmc_masked_lm(path, cuda, bfloat16)`` (the vendored Biohub ESMC, the tower of ``ef2inv``).
+FoldJet arm: ``foldjet.models.modules.language_model.load_esmc_masked_lm(path, cuda, bfloat16)`` (the vendored Biohub ESMC, the tower of ``ef2inv``).
 Prints ``DRV_LOAD <s>``, one ``DRV_FWD <ms>`` per call and a final ``DRV_SUMMARY <json>``; ``esmc.py`` turns them into the row.
 """
 
@@ -74,7 +74,7 @@ if a.arm == "kit":
         info["kit_status"] = f"esmc_opt not importable: {type(exc).__name__}"
     ctx = lambda: torch.autocast("cuda", dtype=torch.bfloat16)
 else:
-    from foldjet.modules.language_model import load_esmc_masked_lm
+    from foldjet.models.modules.language_model import load_esmc_masked_lm
 
     model = load_esmc_masked_lm(a.weights, dev, torch.bfloat16)
     ctx = lambda: torch.autocast("cuda", enabled=False)

@@ -1,4 +1,4 @@
-"""The FoldBench output layout of a `foldjet.batch` run (worker option ``--layout fb_layout:FoldBenchLayout``; fb_multi.py passes it).
+"""The FoldBench output layout of a `foldjet.runtime.batch` run (worker option ``--layout fb_layout:FoldBenchLayout``; fb_multi.py passes it).
 
 Inputs: ``<specs>/<target>.yaml`` (build_specs.py) and ``<specs>/<target>.chains.json`` (FoldJet chain letter -> FoldBench chain id).
 Per target: ``<target>_seed<s>_sample<k>_pred.cif`` with FoldBench's chain ids, ``ranking.csv`` (fb_io.RANKING_HEADER), ``run.json`` and
@@ -100,7 +100,7 @@ class FoldBenchLayout:
         )
         rank_basis = info["rank_basis"]
         if a.af3_ranking and rank_basis == "ptm/iptm":
-            rank_basis = "af3: ptm_iptm + 0.5 fraction_disordered - 100 has_clash (foldjet.eval.ranking)"
+            rank_basis = "af3: ptm_iptm + 0.5 fraction_disordered - 100 has_clash (foldjet.runtime.eval.ranking)"
         (d / "run.json").write_text(
             json.dumps(
                 {

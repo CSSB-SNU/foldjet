@@ -8,7 +8,7 @@ from typing import Any
 
 import torch
 
-from foldjet.prediction import Prediction
+from foldjet.runtime.prediction import Prediction
 
 
 def from_atom_confidence(output: Any) -> Prediction:

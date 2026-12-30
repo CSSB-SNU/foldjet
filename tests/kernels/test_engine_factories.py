@@ -27,11 +27,11 @@ from foldjet_engine.modules import (
 )
 from foldjet_engine.modules.primitives import MasterWeights
 
-from foldjet.modules.dense.spec import SPECS
-from foldjet.modules.engine import modules as factory
-from foldjet.modules.engine.configure import configure_model, precision_of
-from foldjet.modules.engine.pairformer import pairformer_block
-from foldjet.modules.engine.transformers import (
+from foldjet.models.modules.dense.spec import SPECS
+from foldjet.models.modules.engine import modules as factory
+from foldjet.models.modules.engine.configure import configure_model, precision_of
+from foldjet.models.modules.engine.pairformer import pairformer_block
+from foldjet.models.modules.engine.transformers import (
     atom_dit_stack,
     engine_key_window,
     token_dit_stack,

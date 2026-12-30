@@ -19,7 +19,6 @@ import numpy as np
 import torch
 import yaml
 
-from foldjet import paths
 from foldjet.data.ccd import CCDDatabase
 from foldjet.data.inputs.build import limit_msa, load, write_adapter_input
 from foldjet.models import entry
@@ -30,7 +29,8 @@ from foldjet.models.io.output import write_output
 from foldjet.models.io.paths import run_directory
 from foldjet.models.io.request import Request
 from foldjet.models.msa_policy import PREPARED_ROWS
-from foldjet.utils.seed import seed_all, seed_context
+from foldjet.runtime import paths
+from foldjet.runtime.utils.seed import seed_all, seed_context
 
 STEP_ATTRIBUTE = {"af3": "diffusion_steps"}
 CHECKPOINTS = {"af3": "af3.bin.zst"}

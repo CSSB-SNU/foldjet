@@ -1,4 +1,4 @@
-"""foldjet.batch without a GPU: scheduler, seeds, inputs, runner failure handling."""
+"""foldjet.runtime.batch without a GPU: scheduler, seeds, inputs, runner failure handling."""
 
 import json
 import textwrap
@@ -7,9 +7,9 @@ from pathlib import Path
 import click
 import pytest
 
-from foldjet.batch import _seeds_arg, collect_inputs, runner, schedule
-from foldjet.batch.layout import seed_name
-from foldjet.batch.worker import parse_seeds
+from foldjet.runtime.batch import _seeds_arg, collect_inputs, runner, schedule
+from foldjet.runtime.batch.layout import seed_name
+from foldjet.runtime.batch.worker import parse_seeds
 
 # A worker speaking the runner protocol without a model: targets named oom* fail with
 # "oom_graphs" while CUDA graphs are on, crash* kill the process once, bad* always fail.
@@ -221,8 +221,8 @@ def test_runner_retries_oom_without_graphs_respawns_and_resumes(tmp_path):
 
 def _missing_assets() -> str:
     """What the real worker needs and this machine lacks ("" when it has it all)."""
-    from foldjet import paths
     from foldjet.models import checkpoints
+    from foldjet.runtime import paths
 
     missing = []
     if not (paths.ccd_db() / "manifest.json").is_file():
@@ -302,8 +302,8 @@ def test_fold_batch_states_the_options_it_shares_with_fold_as_fold_states_them()
     add "As in `foldjet fold`: " in front, and may state a default of its own where
     it has one (`--download`, `--msa-server`).
     """
-    from foldjet.batch.cli import fold_batch_command
     from foldjet.models.io.options import fold_command
+    from foldjet.runtime.batch.cli import fold_batch_command
 
     def options(command):
         return {

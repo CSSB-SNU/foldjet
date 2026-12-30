@@ -21,7 +21,7 @@ import time
 
 import torch
 
-from foldjet.design.models.rfd4 import train as rfd4_train
+from foldjet.models.design.models.rfd4 import train as rfd4_train
 
 _ORIGINAL = rfd4_train.overwritten_init
 

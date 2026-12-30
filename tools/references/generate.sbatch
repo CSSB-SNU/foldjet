@@ -12,7 +12,7 @@
 #SBATCH --output=slurm-%A_%a.log
 #SBATCH --error=slurm-%A_%a.err
 set -euo pipefail
-# as foldjet.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
+# as foldjet.runtime.paths.home(): the pre-rename ~/.cache/foldforge while no ~/.cache/foldjet exists
 if [[ -z ${FOLDJET_HOME:-} ]]; then
     FOLDJET_HOME=$HOME/.cache/foldjet
     [[ -d $FOLDJET_HOME || ! -d $HOME/.cache/foldforge ]] || FOLDJET_HOME=$HOME/.cache/foldforge

@@ -132,16 +132,16 @@ def parse_blocks(text: str) -> dict[str, Mapping[str, list[str]]]:
 
 def parse(text: str) -> Mapping[str, list[str]]:
     """One data block as ``{"data_": [name], "_cat.item": [values], ...}``: the native parser's
-    (:func:`foldjet.structure.cifdict.parse`, a lazy mapping equal to the dict :func:`parse_python` returns).
+    (:func:`foldjet.data.structure.cifdict.parse`, a lazy mapping equal to the dict :func:`parse_python` returns).
     """
-    from foldjet.structure import cifdict
+    from foldjet.data.structure import cifdict
 
     return cifdict.parse(text)
 
 
 def write(cif: Mapping[str, Sequence[str]]) -> str:
-    """The CIF text of one block, written by :func:`foldjet.structure.cifdict.write` (natively formatted)."""
-    from foldjet.structure import cifdict
+    """The CIF text of one block, written by :func:`foldjet.data.structure.cifdict.write` (natively formatted)."""
+    from foldjet.data.structure import cifdict
 
     return cifdict.write(cif)
 

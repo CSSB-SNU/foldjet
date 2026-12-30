@@ -1,5 +1,5 @@
 """The native generation loop
-(``foldjet.design.generation.native.run_native_generation``) with the sequence stage and
+(``foldjet.models.design.generation.native.run_native_generation``) with the sequence stage and
 the MPNN settings table, on a card.
 
 No native backend returns all-atom coordinates yet (RFD4's native path is a C-alpha
@@ -22,9 +22,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from foldjet.design.generation import native
-from foldjet.design.shared.fused import SequenceStage
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.generation import native
+from foldjet.models.design.shared.fused import SequenceStage
+from foldjet.models.design.shared.structure import read_structure
 
 
 def main() -> None:

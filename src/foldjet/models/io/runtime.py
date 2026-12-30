@@ -20,8 +20,8 @@ from foldjet.models.execution import Execution, measured_forward
 from foldjet.models.io.output import Decoded, cpu_tree, json_value
 from foldjet.models.msa_policy import RECORD
 from foldjet.models.sampling import bind_sampling_seed
-from foldjet.result import DeferredFinish, PredictionResult
-from foldjet.utils.seed import RNGState, seed_all, seed_context
+from foldjet.runtime.result import DeferredFinish, PredictionResult
+from foldjet.runtime.utils.seed import RNGState, seed_all, seed_context
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -466,7 +466,7 @@ def sample_diffusion_group(
         execution.begin_request()
         # the model's entry points run under its activation autocast (master
         # precision); this staged entry bypasses them, so it opens the same scope
-        from foldjet.modules.engine.configure import activation_autocast
+        from foldjet.models.modules.engine.configure import activation_autocast
 
         with torch.no_grad(), activation_autocast(model):
             nt, a = len(records), request.samples

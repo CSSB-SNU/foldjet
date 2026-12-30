@@ -21,11 +21,11 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from torch import nn
 
-    from foldjet.modules.dense.spec import DenseSpec
+    from foldjet.models.modules.dense.spec import DenseSpec
 
 
 class _DenseBlocks:
-    """:class:`foldjet.modules.engine.graph.DenseBlocks` of the released layout."""
+    """:class:`foldjet.models.modules.engine.graph.DenseBlocks` of the released layout."""
 
     def pairformer_block(self, spec: DenseSpec, **o: Any) -> nn.Module:
         from foldjet.models.checkpoints.legacy.pairformer import (
@@ -79,7 +79,7 @@ class _DenseBlocks:
         )
 
     def conditioning_transition(self, width: int) -> nn.Module:
-        from foldjet.modules.dense.diffusion_transformer import (
+        from foldjet.models.modules.dense.diffusion_transformer import (
             DiffusionTransition,
         )
 
@@ -94,7 +94,7 @@ def dense_model(spec: DenseSpec, **kwargs: Any) -> nn.Module:
     from foldjet.models.architectures.af3 import (
         AlphaFold3,
     )
-    from foldjet.modules.engine import (
+    from foldjet.models.modules.engine import (
         graph as engine_graph,
     )
 

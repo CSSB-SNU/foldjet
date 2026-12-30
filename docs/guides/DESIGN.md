@@ -20,19 +20,19 @@ not connected".
 
 ## Layout: a package per capability, the models as data
 
-`src/foldjet/design/` is organised by **what a run does**, not by which project it came from, the way
-`foldjet.modules.dense.spec` organises the folding families. A capability is a package holding a spec and one
+`src/foldjet/models/design/` is organised by **what a run does**, not by which project it came from, the way
+`foldjet.models.modules.dense.spec` organises the folding families. A capability is a package holding a spec and one
 implementation; a model is a row of that spec plus a file for whatever is genuinely its own.
 
 | capability | package | spec rows | one implementation |
 |---|---|---|---|
-| binder design by hallucination | `foldjet.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv`, `mosaic`, `colabdesign` | `loop.py` + `losses.py` |
-| design by diffusion | `foldjet.design.generation` | `pxdesign`, `boltzgen`, `rfd4` (AlphaProtein Novo and ESM3 have packages of their own: `design/apnovo`, `design/esm3`) | `driver.py` |
-| sequence design | `foldjet.design.sequence` | — (the checkpoint is the model) | `core.py` |
+| binder design by hallucination | `foldjet.models.design.hallucination` | `bindcraft`, `bindcraft2`, `boltzdesign1`, `ef2inv`, `mosaic`, `colabdesign` | `loop.py` + `losses.py` |
+| design by diffusion | `foldjet.models.design.generation` | `pxdesign`, `boltzgen`, `rfd4` (AlphaProtein Novo and ESM3 have packages of their own: `design/apnovo`, `design/esm3`) | `driver.py` |
+| sequence design | `foldjet.models.design.sequence` | — (the checkpoint is the model) | `core.py` |
 
-Under all of them: `foldjet.design.shared.readout`, the contract a design loop reads a folded structure through
+Under all of them: `foldjet.models.design.shared.readout`, the contract a design loop reads a folded structure through
 (`Prediction`/`Predicted`, with `AF2Output` kept as the name it had while AlphaFold 2 was the only predictor), and
-`foldjet.design.shared.connector`, the mechanism that puts an engine stack under an upstream model's forward.
+`foldjet.models.design.shared.connector`, the mechanism that puts an engine stack under an upstream model's forward.
 
 **Why hallucination is one capability.** BindCraft, BoltzDesign1 and ef2inv are the same procedure read off their own
 sources: the same `pseudo = hard * onehot_STE + (1 - hard) * (soft * softmax(alpha * logits / temp) + (1 - soft) * params)`
@@ -74,7 +74,7 @@ Design modules are included in current `foldjet-engine` releases alongside the s
 ## Connectors
 
 The four binder-design connectors below — PXDesign, BoltzDesign1, BoltzGen and ef2inv — are one contract and four
-declarations. The contract is `foldjet.design.shared.connector`; nothing in it knows about any particular upstream:
+declarations. The contract is `foldjet.models.design.shared.connector`; nothing in it knows about any particular upstream:
 
 * **the backend.** `connector.backend_for_gpu(table, ...)` takes the model's own `CUDA capability -> backend` table, so the
   cards a model runs on are that model's data and not a constant: BoltzDesign1's blocks are the H100 ones, the other three
@@ -196,7 +196,7 @@ torch's own generator, so a run never reproduces an original run sequence by seq
 symmetry, membrane labels, side-chain context, PSSM biases, per-position bias tables through the CLI (the `generate` API takes
 one), and `--omit` per position.
 
-Neither MPNN command is a `foldjet.design.shared.connector` model, and neither has anything the contract above would carry. A
+Neither MPNN command is a `foldjet.models.design.shared.connector` model, and neither has anything the contract above would carry. A
 connector moves an installed upstream's own modules onto engine stacks: it needs a card table, a meta build, leaves tied to
 upstream's `Parameter` objects, token buckets and a `forward` swapped for the length of a context. Here there is no upstream
 in the process at all — `foldjet_engine.modules.mpnn` *is* the model, the released checkpoint is loaded straight into it
@@ -497,7 +497,7 @@ last column is the same `generate` call a second time in that process, so it is 
 | `import torch` | 0.532 | 0.530 | 0.530 | — | same |
 | `import foldjet.cli` (click, no torch) | 0.057 | 0.057 | 0.057 | — | same |
 | **`import foldjet_engine.modules`** | **0.504** | **0.511** | **0.510** | — | **0.046** |
-| `import foldjet.design.models.mpnn*` | 0.005 | 0.005 | 0.006 | — | same |
+| `import foldjet.models.design.models.mpnn*` | 0.005 | 0.005 | 0.006 | — | same |
 | CUDA context + first cuBLAS GEMM | 0.166 | 0.166 | 0.164 | — | same |
 | checkpoint (build, state dict, to device) | 0.021 | 0.021 | 0.021 | — | same |
 | featurisation (`read_structure`) | 0.089 | 0.091 | 0.112 | — | 0.086 / 0.087 / 0.107 |
@@ -1056,7 +1056,7 @@ it), and it still runs the writer in the step (so overlapping that is orthogonal
 The teardown in that table -- 3.3 s for RFD4, 2.6 s for BoltzGen, 2.7 s for PXDesign --
 is the gap between the command returning and the shell getting its prompt back: freeing
 a model, a caching allocator and a CUDA context that the operating system is about to
-reclaim anyway. `foldjet.design.generation.leave` is the last line of
+reclaim anyway. `foldjet.models.design.generation.leave` is the last line of
 `foldjet design generate` (and of `design binder`): it flushes the streams, runs the
 registered exit handlers (`atexit._run_exitfuncs`, which is what flushes a logger or a
 compile cache) and leaves through `os._exit`, so nothing of the interpreter's own
@@ -1349,7 +1349,7 @@ in fp32 on the mean of 16). `precision: fp32` keeps the previous numerics.
 
 PXDesign ([bytedance/PXDesign](https://github.com/bytedance/PXDesign), Apache-2.0) designs a binder by diffusion alone: its
 release holds no trunk, only a condition embedder (1.2 M parameters, run once a design) and a Protenix diffusion module
-(137.8 M) that the sampler runs `N_step` times for every batch of samples. `foldjet.design.models.pxdesign.connect` puts all three
+(137.8 M) that the sampler runs `N_step` times for every batch of samples. `foldjet.models.design.models.pxdesign.connect` puts all three
 of that module's transformers on the engine's stacks, the same blocks the engine runs for Protenix folding, and takes the
 samples out of one more piece of upstream's own work:
 
@@ -1361,7 +1361,7 @@ samples out of one more piece of upstream's own work:
 | `encoder_pair` | 0 | no stack: upstream's own encoder, over one sample of the trunk (needs the two above) |
 
 ```python
-from foldjet.design import pxdesign
+from foldjet.models.design import pxdesign
 
 with pxdesign.connect(model) as moved:   # model: upstream's ProtenixDesign
     ...                                  # upstream's sampler, now on the engine
@@ -1549,7 +1549,7 @@ The other two releases were checked for the same waste. **BoltzGen already does 
 `boltzgen.model.layers.initialize.skip_weight_init()` collects `(tensor, scale, fan)` instead of drawing, and
 `Boltz.load_from_checkpoint` draws afterwards only the parameters the checkpoint did not carry -- the same SciPy
 `truncnorm`, skipped rather than made fast. **RFD4's engine trunk** is FoldJet's own and does draw weights that
-`load_rfd4_trunk_state_dict` overwrites a line later (`foldjet.design.models.rfd4.engine_trunk`, which is why it fences the CPU
+`load_rfd4_trunk_state_dict` overwrites a line later (`foldjet.models.design.models.rfd4.engine_trunk`, which is why it fences the CPU
 and NumPy generators around the construction) -- but it draws them with the engine's own initialiser, not SciPy's, and it
 is **2.18 s** of a run, measured against 0.06 s for the state-dict load and 0.01 s for `compile_blocks`. It is left
 alone: taking it to zero means building `RFD4Trunk` on the meta device, and filling a meta module from
@@ -1576,7 +1576,7 @@ So the sampler this chapter spent its effort on is **11 %** of a small PXDesign 
 and 29 % of the command is the process rather than the run (3.0 s of imports, 2.7 s of
 teardown). The import side has nothing like RFD4's accident in it -- 4.17 s of self time
 over 4656 modules, the largest single one 0.29 s -- so what is left to take here is the
-teardown (`foldjet.design.generation.leave`) and upstream's own construction.
+teardown (`foldjet.models.design.generation.leave`) and upstream's own construction.
 
 The 4.2 s has a name. A `cProfile` of the whole command puts **8.1 M calls of
 `biotite.structure.io.pdbx.cif._is_empty` and 7.8 M of `_parse_data_block_name` inside
@@ -1796,7 +1796,7 @@ losses, so every step is a forward **and a backward** through Boltz-1's trunk. I
 are detached, so what the gradient actually crosses is the 48-block trunk and, unless `disconnect_pairformer` is set, the
 4-block confidence stack. That is the hot path, and it is the engine's own block.
 
-`foldjet.design.hallucination.boltzdesign.connect` puts those stacks on `foldjet_engine.modules.pairformer.Pairformer`:
+`foldjet.models.design.hallucination.boltzdesign.connect` puts those stacks on `foldjet_engine.modules.pairformer.Pairformer`:
 
 | part | blocks | where |
 |---|---|---|
@@ -1804,7 +1804,7 @@ are detached, so what the gradient actually crosses is the 48-block trunk and, u
 | `confidence` | 4 | `Boltz1.confidence_module.pairformer_module` |
 
 ```python
-from foldjet.design import boltzdesign
+from foldjet.models.design import boltzdesign
 
 with boltzdesign.connect(model) as moved:   # model: upstream's Boltz1
     ...                                     # upstream's hallucination loop
@@ -1935,7 +1935,7 @@ featurised target), the confidence stack's own timing, other lengths and cards, 
 
 ### The step through the shared loop, and what a graph is worth (2026-12-14)
 
-The possibility above was then used. Driven through `foldjet.design.hallucination` -- the shared loop, the
+The possibility above was then used. Driven through `foldjet.models.design.hallucination` -- the shared loop, the
 `boltzdesign1` spec row, `boltzdesign.predictor`'s fold -- the **whole step** captures:
 `loop.capture(stage, values)` takes the sequence draw, the fold, the three live terms, the backward into the
 parameters, `norm_seq_grad` and the SGD update as one `torch.cuda.CUDAGraph`, and every later step is a replay.
@@ -1988,7 +1988,7 @@ checkpoint lands is `torch.nn.Linear`'s own initialisation.
 
 BoltzGen ([HannesStark/boltzgen](https://github.com/HannesStark/boltzgen), MIT) designs a binder by running a Boltz-2 trunk
 over the design spec (`recycling_steps` times, 4 by default) and then sampling coordinates with a fully fused, CUDA-graphed
-diffusion module. Its layers *are* Boltz-2's, which the engine already has, so `foldjet.design.models.boltzgen.connect` puts the
+diffusion module. Its layers *are* Boltz-2's, which the engine already has, so `foldjet.models.design.models.boltzgen.connect` puts the
 trunk's two Pairformer stacks on `foldjet_engine.modules.pairformer` (`Pairformer`, `model="boltz2"`):
 
 | part | upstream's module | blocks | the engine's stack |
@@ -1997,7 +1997,7 @@ trunk's two Pairformer stacks on `foldjet_engine.modules.pairformer` (`Pairforme
 | `token_distance` | `token_distance_module.pairformer` (`PairformerNoSeqModule`) | 2 | the same, pair only (`d_single = 0`), `d_pair` 64 |
 
 ```python
-from foldjet.design import boltzgen
+from foldjet.models.design import boltzgen
 
 with boltzgen.connect(model) as moved:   # model: upstream's Boltz LightningModule
     ...                                  # upstream's trunk, now on the engine
@@ -2637,7 +2637,7 @@ and the confidence head (4.4 %) are all no-grad.
 
 ESMFold2's trunk block, `PairUpdateBlock`, is a **pair-only Pairformer block with no triangle attention and no single
 track**: `tri_mul_out`, `tri_mul_in`, `pair_transition`, each owning its residual (`DropoutResidual(0.0)` at inference).
-That is `PairformerBlock(use_triangle_attention=False, d_single=0)`, and `foldjet.design.hallucination.ef2inv.connect` puts upstream's
+That is `PairformerBlock(use_triangle_attention=False, d_single=0)`, and `foldjet.models.design.hallucination.ef2inv.connect` puts upstream's
 stacks on `foldjet_engine.modules.pairformer.Pairformer`:
 
 | part | blocks | where |
@@ -2647,7 +2647,7 @@ stacks on `foldjet_engine.modules.pairformer.Pairformer`:
 | `lm_encoder`, `coda` | 4, 2 | the released (non-experimental) model's two extra pair stacks |
 
 ```python
-from foldjet.design import ef2inv
+from foldjet.models.design import ef2inv
 
 with ef2inv.connect(model) as moved:    # model: the fork's ESMFold2ExperimentalModel
     ...                                 # upstream's design loop, now on the engine
@@ -2868,7 +2868,7 @@ table above measures.
 **The whole ef2inv step is one graph now (`foldjet design hallucinate ef2inv`, native ESMFold2).** The paragraph above is about
 upstream's sampler, which the distogram-only step does not run. What kept the native step eager was the host: every new argmax
 binder went through `foldjet.data.featurise` (about 1 s) and a host-positioned ESM-C pass, with a `.cpu()` read of the argmax, so
-the card idled between steps (whole util 34 %, no 1-s window above 58 %). `foldjet.design.hallucination.ef2inv_device.DeviceComplex`
+the card idled between steps (whole util 34 %, no 1-s window above 58 %). `foldjet.models.design.hallucination.ef2inv_device.DeviceComplex`
 builds the same tensors from the device argmax: one table row per amino acid (taken from the featuriser itself, after the family's
 conventions: the release's reference conformers, no terminal OXT), the atom-attention gathers (`token_atoms_to_queries`,
 `tokens_to_queries`, `queries_to_token_atoms`, the 192-key windows) as scatters by atom rank with the atom count a device scalar and
@@ -2887,7 +2887,7 @@ checkout -- is not installed here, and the design snapshot's weights are not on 
 classes at the released widths driven as the cookbook drives them, not `run.sh design`); the ESM-C terms; the released
 48-block trunk (measured at the Fast family's 24, per block); design quality; other cards.
 
-## Training: one shared loop (`foldjet.design.training`)
+## Training: one shared loop (`foldjet.train.design`)
 
 Every trainer is reached through one command, `foldjet design train --model flow|autoencoder|boltzgen|pxdesign|apnovo|proteinmpnn|ligandmpnn`
 (the old `mpnn-train` stays as a hidden alias). `foldjet/design/training/cli.py` holds the one dispatch: each model registers one
@@ -2953,27 +2953,27 @@ AlphaProtein Novo, ESM3-open, ESM-IF1, BindCraft2 -- were all unified onto it):
   `design score|sample proteinmpnn-or-ligandmpnn-checkpoint|esmif1`. A model with its own option set is reached through the
   verb and keeps its own `--help` (`foldjet design generate esm3 --help`). The older top-level spellings (`design esm3`,
   `design esmif1`) still work and are hidden from `--help`.
-* **Weights terms.** One registry and one gate, `foldjet.design.shared.terms`: the notice of each model's weights is printed on
+* **Weights terms.** One registry and one gate, `foldjet.models.design.shared.terms`: the notice of each model's weights is printed on
   every run that loads them, and a model whose weights restrict their use (AlphaProtein Novo; ESM3, whose two licence
   histories are both shown) refuses to start without `--accept-terms` on that very command line. No environment variable,
   file or remembered answer ever accepts, and no weights are shipped, downloaded or copied. ESM-IF1's weights are MIT:
   the notice is printed, nothing has to be accepted. The AlphaFold-Multimer parameters BindCraft / BindCraft2 load are
   CC BY-NC-SA 4.0 (non-commercial): their notice is printed once per process when a parameter file is read
-  (`foldjet.design.models.af2.model.load_params`); promoting it to a flag is one `accept_required=True` in the registry row.
+  (`foldjet.models.design.models.af2.model.load_params`); promoting it to a flag is one `accept_required=True` in the registry row.
   The older flags (`--accept-apn-terms`, `--i-have-read-the-esm3-terms`) are aliases of `--accept-terms`.
-* **Structures.** Reading is `foldjet.design.shared.structure.read_atoms` / `foldjet.structure.read_structure_file`, writing is
-  `foldjet.structure.write_pdb` / `pdb_bytes` / `write_cif` / `cif_bytes` over an `AtomTable` built by the one shared
-  helper `foldjet.structure.build_atom_table` (coordinates plus chain, residue, atom, element, B-factor, HETATM).
-  It lives in `foldjet.structure.table` and is numpy-only, so the hallucination writer process -- which is forked before
+* **Structures.** Reading is `foldjet.models.design.shared.structure.read_atoms` / `foldjet.data.structure.read_structure_file`, writing is
+  `foldjet.data.structure.write_pdb` / `pdb_bytes` / `write_cif` / `cif_bytes` over an `AtomTable` built by the one shared
+  helper `foldjet.data.structure.build_atom_table` (coordinates plus chain, residue, atom, element, B-factor, HETATM).
+  It lives in `foldjet.data.structure.table` and is numpy-only, so the hallucination writer process -- which is forked before
   CUDA exists and must not import torch -- uses it too (`hallucination/designs.py`, also reached from
   `hallucination/validate.py`). No model formats its own records; no biotite, gemmi or atomworks anywhere.
-* **CUDA graphs.** Every capture goes through `foldjet.design.shared.graphs.capture_step` (warm-up on a side stream, then
+* **CUDA graphs.** Every capture goes through `foldjet.models.design.shared.graphs.capture_step` (warm-up on a side stream, then
   `foldjet.models.execution.capture_graph`); no model touches `torch.cuda.CUDAGraph` itself. Its keyword arguments cover
   what a loop with several graphs needs: `stream` (capture on the stream the model already owns), `prepare` / `warm`
   (what must be created on that stream before the warm-ups, and a warm-up that is not `body`), `around` (the engine's
   `mutable_weights` for a run that swaps parameter sets), `reset` and `pool`. BindCraft / BindCraft2's `CapturedStep`
   and `CapturedPredict` go through it as the other models' single captures do.
-* **Seeds.** Only `foldjet.utils.seed`: `derive`, `sample_generator` (a `stream` may be several keys, e.g. ESM3's
+* **Seeds.** Only `foldjet.runtime.utils.seed`: `derive`, `sample_generator` (a `stream` may be several keys, e.g. ESM3's
   `("esm3", track)`), `numpy_rng`, and `default_rng` where a release's own seed value has to be kept (AlphaProtein Novo's
   linker resampling, which its featuriser parity is measured against).
 * **Package layout.** Per model: weights/checkpoint reading, features / io, the model glue to `foldjet_engine`, the
@@ -3080,7 +3080,7 @@ for everyone else, switched on by `af2_fine_kernels` for the length of the conne
 
 **Mosaic (the Boltz-2 distogram design) runs the same 16-row extent on an H100.** `mosaic_setup` featurises the complex at `connector.boltz_extent(64)` (16 rows; `design.tight_extent = false`, any other card, or an eager run keeps the 64 bucket) and its captures run inside `connector.boltz_fine_kernels` (engine granule-16 TriangleAttention + the copy-free D128 row-padded training TriMul, `trimul_h100.rowpad_d128_scope`), both scoped to the capture, no engine default changes. Same-process alternating A/B of the captured step (`tools/design_measure/mosaic_extent_ab.py`, 1BRS chain D + binder): 1.22x (131 tokens), 1.17x (157), 1.11x (195), 1.17x (259), 1.18x (323); a multiple of 64 is a tie (within 0.2 %). **BoltzDesign1 runs it too** (`boltzdesign1_setup(tight=True)`, opt-out `design.tight_extent = false`; a length whose 16-row extent equals the 64 bucket keeps the bucket: nothing to save). The scope also turns on the engine switch `FJE_TRIATTN_KVSPLIT=1` (key-side triangle-attention backward: the last key tile is one masked 128-key task instead of slower 64-key tail tasks, the last partial wave is cut into one-row tasks; dK / dV bit-identical, engine default stays 0): BoltzDesign1 (pdl1 target) 229 tokens, same-process alternating A/B of the captured step: 1.056x (124.70 -> 118.07 ms; the 16-row extent alone is 1.039x), 197 tokens 1.22x, 261 1.061x, 325 1.22x (one arm per process).
 
-## Generative sampling: one base per family (`foldjet.design.generation`)
+## Generative sampling: one base per family (`foldjet.models.design.generation`)
 
 Models of one structure are bundled, never copied. Two bases, each model supplies only its network and what is its own:
 
@@ -3093,7 +3093,7 @@ Models of one structure are bundled, never copied. Two bases, each model supplie
 | `sample_streams(seed, indices, device, stream)`: sample `i` is a function of `(seed, i)` only | AP-novo noise and partial-diffusion keep-mask |
 | `StepGraph(body)`: warm-up + capture through `capture_step` (= `foldjet.models.execution.capture_graph`), one replay per step, eager without a card | AP-novo `Run` |
 | `timed(model, what)`: `<model>: <what> in <s> s` | AP-novo batches |
-| `write_design_cif` / `DesignWriter`: C-alpha mmCIF through `foldjet.structure`, two writer threads | native generation (`run_native_generation`) |
+| `write_design_cif` / `DesignWriter`: C-alpha mmCIF through `foldjet.data.structure`, two writer threads | native generation (`run_native_generation`) |
 | `announce_backends` / `announced`: `<model>: backends: ...; Triton: none`, once per command | PXDesign and BoltzGen (around the connector, when the first model connects), RFD4 (wrapped and native), AP-novo (own `load_model`) |
 
 PXDesign's, BoltzGen's and RFD4's samplers are upstream's programs run on engine blocks (`generation/driver.py` +
@@ -3120,11 +3120,11 @@ backbone and sequence for de novo enzymes from a catalytic motif. It is the "Alp
 * `foldjet_engine.modules.apnovo`: the denoiser (conditioning embeddings, the 32-block transformer with self- and cross-attention over the unindexed motif, the output heads) in
   PyTorch, parameter names = upstream's Flax scope paths. `B` designs of one padded shape are one batch; padding rows are inert. bf16 queries/keys/values and pair logits with fp32
   softmax as upstream; the generic path (`forward` before `prepare()`) uses TF32 exactly where upstream runs at XLA's default precision and fp32 where it asks for `highest`; the shipped path is described under "Inference path".
-* `foldjet.design.models.apnovo.checkpoint`: reads `generator.bin.zst` (zstd stream of `(scope, name, dtype, shape, bytes)` records) with `numpy` + `zstandard`. Verified against upstream's own
+* `foldjet.models.design.models.apnovo.checkpoint`: reads `generator.bin.zst` (zstd stream of `(scope, name, dtype, shape, bytes)` records) with `numpy` + `zstandard`. Verified against upstream's own
   encoder and decoder in both directions (1800 tensors, bit-equal).
-* `foldjet.design.models.apnovo.sampler` / `runner`: the 1000-step joint EDM + masked-discrete sampler, one captured CUDA graph (`foldjet.models.execution.capture_graph`) replayed per step,
+* `foldjet.models.design.models.apnovo.sampler` / `runner`: the 1000-step joint EDM + masked-discrete sampler, one captured CUDA graph (`foldjet.models.execution.capture_graph`) replayed per step,
   design bucket 64. Random numbers are not JAX's: design `i` draws from generators seeded by `derive(seed, "sample", i)`.
-* `foldjet.design.models.apnovo.features` / `ligand` / `mmcif` / `postprocess`: manifest, `motif_str`, the input structure (FoldJet's own mmCIF reader), ligand tokens, upstream's centring + rotation, and
+* `foldjet.models.design.models.apnovo.features` / `ligand` / `mmcif` / `postprocess`: manifest, `motif_str`, the input structure (FoldJet's own mmCIF reader), ligand tokens, upstream's centring + rotation, and
   `parse_super_all_atom_prot`; designs are written as PDB + a JSON with the sequence.
 
 ```
@@ -3140,7 +3140,7 @@ several chains in `motif_str` including fixed ligand chains (one token per heavy
 (upstream always passes the fixed residues of the designable chain, then the fixed ligand atoms, as unindexed rows as well; `unindexed_motif_residues` overrides which residues),
 `reseq_residues`, partial diffusion (`partial_diffusion_input_file`, `partial_diffusion_num_steps`; Kabsch alignment onto the motif atoms, the structure's own atom mask and residue types,
 all atoms kept), `is_author_naming` true / false (author numbering mapped onto the label numbering the model uses), per-design `seeds`. The input structure is read by FoldJet's own mmCIF
-reader (`foldjet.design.models.apnovo.mmcif`); a ligand's chemical component comes from `--ccd components.cif[.gz]` (the wwPDB file), else FoldJet's CCD database, else the SMILES of the input file's
+reader (`foldjet.models.design.models.apnovo.mmcif`); a ligand's chemical component comes from `--ccd components.cif[.gz]` (the wwPDB file), else FoldJet's CCD database, else the SMILES of the input file's
 own `_chem_comp` table (components the wwPDB does not know; atoms named `C1, C2, ... O1` as the featuriser upstream names them); RDKit (already a FoldJet dependency) gives the hybridisation.
 Not ported: the downstream stages. LigandMPNN resequencing is FoldJet's own `design sample ligandmpnn` on the written PDBs, folding/evaluation is FoldJet's own AlphaFold 3 architecture
 (`foldjet predict`, the user's AlphaFold 3 weights), the enzyme-specific metric suites are not ported. Designs are written as one PDB (protein chains `ATOM`, fixed ligands `HETATM`) plus a JSON.
@@ -3220,14 +3220,14 @@ stage, and a comparison of the clash rate with upstream's at equal noise was not
 
 The real parameters ran 5-10 % faster than the random-initialised ones on the same tree and node (same kernels; the cause was not isolated), so the random-initialised tables above are not optimistic.
 
-**Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.design.models.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
+**Bucket.** Designs are padded to a multiple of 64 rows (`foldjet.models.design.models.apnovo.sampler.BUCKET = 64`; `features.batch`), with 8 motif rows; the padding is inert, so the result of a design does not
 depend on the bucket, while upstream's fixed 512 / 128 padding is what the L = 512 comparison rows are measured against.
 
 ### Training AlphaProtein Novo (`foldjet design train --model apnovo`)
 
 The release is inference code only: no loss, optimiser, noise sampler, data format or training weights are public (checked: the repository's `src/alphaprotein_novo`, the README, the
 manifest docs; the bioRxiv preprint could not be fetched from the job's tooling, so none of its training numbers are used). The trainer is therefore built from what the release fixes and
-standard EDM / masked-diffusion practice, and **every choice below that is not released is an assumption, a field of `TrainConfig` / `DataConfig`** (`foldjet.design.models.apnovo.train`,
+standard EDM / masked-diffusion practice, and **every choice below that is not released is an assumption, a field of `TrainConfig` / `DataConfig`** (`foldjet.models.design.models.apnovo.train`,
 `.train_data`):
 
 | | released (read from the code) | assumed here |
@@ -3248,7 +3248,7 @@ standard EDM / masked-diffusion practice, and **every choice below that is not r
 Run: `foldjet design train --model apnovo --smoke-data --out DIR --steps 4000 --set batch=16 --set lr=0.0003` (`--data DIR` for shards, `--set KEY=VALUE` for any `TrainConfig`
 field, `--init last.pt` / `--weights` to start from a checkpoint). The training bucket is 128 residues x 32 motif rows (one shape: forward + backward + clip + AdamW + EMA is one
 CUDA graph per self-conditioning case, captured through `foldjet.models.execution.capture_graph`; the host copies the batch into pinned staging, sets the learning-rate and EMA
-scalars and replays). Seeds: batch `k` is a function of `(seed, k)` (`foldjet.utils.seed`). Checkpoints: `last.pt` (model, EMA, step; the optimiser moments restart on resume);
+scalars and replays). Seeds: batch `k` is a function of `(seed, k)` (`foldjet.runtime.utils.seed`). Checkpoints: `last.pt` (model, EMA, step; the optimiser moments restart on resume);
 they are this trainer's own format, not upstream's Flax layout.
 
 **What it costs and what was tried** (H100, node02, B = 16, L = 128, K = 32, 32 blocks = 147.5 M parameters, same-process A/B of the captured step, best of 2 rounds, `apnovo_train_bench.py`,
@@ -3292,7 +3292,7 @@ ran at 71-79 ms/step: loss 364 (step 50) -> 1.55, coordinate error 64.7 -> 13.2 
 guesses); training beyond 11 small structures; the `--weights` start (see above); checkpoints are not exported to upstream's layout; single GPU only; the self-conditioning forward
 runs the generic torch ops, not the cuda inference backend.
 
-## Generate by masked decoding (ESM3-open, `foldjet.design.models.esm3`)
+## Generate by masked decoding (ESM3-open, `foldjet.models.design.models.esm3`)
 
 ```bash
 foldjet design generate esm3 --weights ~/esm3-weights --structure 1utn.pdb --chain A --generate sequence --num 32 \
@@ -3460,7 +3460,7 @@ whole util 3-7 % for `--num 64` / `256`, 21-23 % for `--num 1024` (wall 4.6-5.0 
 The upstream reference process is the only place that needs `biotite`: `import esm` pulls it in. It ran with `biotite` and
 `biotraj` symlinked from another environment into a private directory used only by the check and the upstream benchmark arm.
 
-## Sequence design by Potts sampling (Caliby, `foldjet.design.models.caliby`)
+## Sequence design by Potts sampling (Caliby, `foldjet.models.design.models.caliby`)
 
 Caliby (Shuai et al., ProteinDesignLab; code Apache-2.0) is not an autoregressive decoder. `CalibyMPNN` (3.9 M parameters: 3 encoder and 3 decoder
 layers, 128 channels, 48 neighbours) reads a backbone once and writes a **Potts model** over 22 states (20 amino acids, UNK, gap): a field `h_i(a)`
@@ -3481,7 +3481,7 @@ foldjet design generate ... --mpnn --mpnn-model caliby --mpnn-checkpoint caliby.
 `EdgeMessageUpdate` and `ResidualTransition` (the decoder layer is the same three modules with Caliby's wider edge input), the settings table
 (`design/mpnn/settings.py`: `--model caliby` plus the rows `sweeps`, `regularize`, `ensemble`), the structure reader and 64-residue bucketing, the
 read-ahead, the writer pool and summary table of `design sample`, `fused.SequenceStage` (its pull and push forms, back-pressure and report; a new
-`_sample` hook and `fused.stage_class` select `CalibyStage`), `foldjet.utils.seed` and `foldjet.models.execution.capture_graph`. New: the edge
+`_sample` hook and `fused.stage_class` select `CalibyStage`), `foldjet.runtime.utils.seed` and `foldjet.models.execution.capture_graph`. New: the edge
 features (the 23x23 atom-slot RBF block of the released `Linear(8481, 128)` *folds* to 272 columns for backbone-only input), the Potts head
 (`J = L R^T` from two `Linear(384, 1024)`, scale `exp(log_scale)`, zero-sum gauge, slice to 22 states, symmetrised over the neighbour graph), the
 DLMC sampler (`Q` sequences batched over one model, one Gumbel stream per sample from `sample_generator(seed, index)`, so sample `i` is a function of
@@ -3561,13 +3561,13 @@ the chromatic Gibbs proposal, symmetry and `pos_restrict_aatype` constraints, `-
 conditional to read out). There is no Triton or CUDA kernel for the Potts head or the sampler: they are cuBLAS GEMMs and torch element-wise ops, which
 at Q >= 8 already keep the card at 99 % steady; a fused sweep kernel is the next step if it has to go faster. `design generate` for apnovo builds its
 stage directly (`SequenceStage(...)`), so `--mpnn-model caliby` is wired through `fused.stage_class` for the generators that use `from_settings`,
-not for apnovo. Weights terms (`foldjet.design.shared.terms`) have no Caliby entry yet.
+not for apnovo. Weights terms (`foldjet.models.design.shared.terms`) have no Caliby entry yet.
 
 ## Looked at and not connected
 
 One model was taken as far as a measurement and then left upstream's (BindCraft only as the JAX bridge; Caliby was here until it was connected natively, see above). The reasons are recorded because they are
 properties of the models, not of a day's work, and the measurements are what would have to change for the answer to change.
-It has no `foldjet.design` module of its own.
+It has no `foldjet.models.design` module of its own.
 
 **BindCraft (through JAX; superseded: the model is now reimplemented natively, see "Design binders by hallucination (BindCraft, reimplemented)").** 95.6 % of a 211.9 s hallucination trajectory (PD-L1, a 100-residue binder, 215 tokens) is AlphaFold2 under
 JAX, and 61.2 % of it is XLA compilation, which no kernel replaces. The engine's pair kernels are genuinely faster than
@@ -3586,9 +3586,9 @@ BindCraft's design step is the one the section above measured and left upstream'
 AlphaFold2 under JAX inside a single `jit(value_and_grad(...))` program, with no way to call an engine kernel from
 inside it. The answer to that is not a connector but a reimplementation -- AlphaFold2-Multimer in PyTorch over the
 released v3 parameters, with BindCraft's protocol on top of `torch.autograd`. That protocol is
-`foldjet.design.hallucination` over its `bindcraft` spec row, plus `foldjet.design.hallucination.bindcraft` for what is BindCraft's
+`foldjet.models.design.hallucination` over its `bindcraft` spec row, plus `foldjet.models.design.hallucination.bindcraft` for what is BindCraft's
 alone (its `settings_advanced` reader, its four-stage schedule and its end-of-trajectory verdict); the network itself is
-`foldjet.design.models.af2`.
+`foldjet.models.design.models.af2`.
 
 The protocol is ColabDesign's `AfDesign` binder trajectory plus the four losses BindCraft adds as callbacks. The
 parameter is `[binder_len, 20]` of logits, initialised `0.01 * normal` from numpy's generator; the sequence AF2 sees is
@@ -3676,15 +3676,15 @@ connected underneath. What the other two needed turned out to be one function ea
 one thing the loop could not say.
 
 **The one function each** is a predictor: the loop hands `[L, spec.width]` and asks for
-a `foldjet.design.shared.readout.Prediction`.
+a `foldjet.models.design.shared.readout.Prediction`.
 
-* `foldjet.design.hallucination.ef2inv.predictor(model)` -- pad the design by `(2, 11)` onto
+* `foldjet.models.design.hallucination.ef2inv.predictor(model)` -- pad the design by `(2, 11)` onto
   ESMFold2's 33-token vocabulary and read `distogram_logits`. The padding is the
   cookbook's own (`binder_design.py` l.676), and it is only a padding because columns
   2..22 of `PROTEIN_RESIDUE_TO_RES_TYPE` are ALA, ARG, ASN, ASP, CYS, GLN, ... --
   alphabetical by three-letter code, which **is** AlphaFold's `restypes` order. So the
   `ef2inv` row's `[L, 20]` over `AA_ALPHABET` is already in the model's own order.
-* `foldjet.design.hallucination.boltzdesign.predictor(model, binder_rows=...)` -- assign
+* `foldjet.models.design.hallucination.boltzdesign.predictor(model, binder_rows=...)` -- assign
   `batch['res_type']`, refresh the single MSA row and the binder's profile from it
   (detached, `boltzdesign_utils` l.794-798: a feature of the predictor, not of the
   descent), and call `Boltz1.get_distogram`. No blend and no mask: the `boltzdesign1`
@@ -3704,7 +3704,7 @@ not a loss term, and no weighting of one makes it one: `norm(a) + w * norm(b)` i
 backward. It is also not a reason for a second loop, since everything around it is the
 same procedure -- so `Hallucination` takes `extra_gradients`, a callable returning
 `(weight, gradient)` pairs, `None` for the two programs that have none, and
-`foldjet.design.hallucination.ef2inv.pseudo_perplexity_gradient` for the one that has one.
+`foldjet.models.design.hallucination.ef2inv.pseudo_perplexity_gradient` for the one that has one.
 
 Two differences that are **not** blockers and are worth recording as such.
 BoltzDesign1 zeroes its gradient on the non-binder rows and on the fourteen
@@ -3752,7 +3752,7 @@ IPA). Eager, that step is:
 | `norm_seq_grad` + the update | 0.26 | 0.0 % |
 | **the step** | **1007.07** | peak 38.57 GiB |
 
-That capture is not a probe any more: it is `foldjet.design.hallucination.graph`, and any of the three rows can ask for
+That capture is not a probe any more: it is `foldjet.models.design.hallucination.graph`, and any of the three rows can ask for
 it with `loop.capture(stage, values)` -- one graph per parameter shape, which is one per connector bucket, filed in
 `loop.graphs` and replayed by `gradient_step` from then on. Three things had to change in the loop for a whole step to be
 capturable at all, and each is the kind of thing that is invisible until a capture refuses:
@@ -3796,8 +3796,8 @@ twice, once per graph of the run) is the host's launch cost and stays.
 
 ColabDesign's `af_design` is the code BindCraft is built on, so its binder trajectory was already the `bindcraft` spec
 row. The other three protocols, the supervised losses and the stock schedules are options of the same
-`foldjet.design.hallucination` loop (spec row `colabdesign`, `hallucination/colabdesign.py`, `colabdesign_setup.py`), on
-FoldJet's native AlphaFold2-Multimer (`foldjet.design.models.af2`); nothing about the network is new.
+`foldjet.models.design.hallucination` loop (spec row `colabdesign`, `hallucination/colabdesign.py`, `colabdesign_setup.py`), on
+FoldJet's native AlphaFold2-Multimer (`foldjet.models.design.models.af2`); nothing about the network is new.
 
 | ColabDesign | status | where |
 |---|---|---|
@@ -3887,13 +3887,13 @@ optimiser is noisy by nature: upstream's own 150 steps end at 12 to 15 on one se
 (3) BoltzDesign1's predictor (`_native_af3_distogram_fold` with `sequence_inputs=False`) writes the relaxed sequence into the
 first 20 *channels* of the `summed` embedder's output with a straight-through blend, which is the forward value of the placeholder
 and a gradient into hidden channels (read off the code, not run here): it was left as it was, and is the default of that function.
-## The network: AlphaFold2-Multimer in PyTorch (`foldjet.design.models.af2`)
+## The network: AlphaFold2-Multimer in PyTorch (`foldjet.models.design.models.af2`)
 
 The section above needs a network. This is it: AlphaFold2-Multimer as a PyTorch module over the released multimer v3
 parameters, differentiable with respect to a soft (continuous) sequence, with no JAX anywhere.
 
 ```python
-from foldjet.design.models.af2 import AF2Multimer, binder_features, straight_through_onehot
+from foldjet.models.design.models.af2 import AF2Multimer, binder_features, straight_through_onehot
 
 model = AF2Multimer.from_released_params("params_model_1_multimer_v3.npz").cuda()
 feats = binder_features(target_aatype=..., target_all_atom_positions=...,
@@ -3904,7 +3904,7 @@ out = model(feats, soft_sequence=soft, hard_sequence=straight_through_onehot(sof
 out.plddt.mean().backward()           # the gradient lands on `soft`
 ```
 
-**The network is OpenFold's**, vendored under `src/foldjet/design/models/af2/_openfold/` (Apache-2.0, commit `e938c18`,
+**The network is OpenFold's**, vendored under `src/foldjet/models/design/models/af2/_openfold/` (Apache-2.0, commit `e938c18`,
 2025-04-26; what was taken and the eight edits are in that directory's `NOTICE.md`). Writing it again would have been
 writing OpenFold again: its multimer path consumes **all 330 leaves** of `params_model_1_multimer_v3.npz` with nothing
 left over on either side -- 93 223 705 parameters, the release's own count -- and reproduces the JAX model to the numbers
@@ -4000,7 +4000,7 @@ about the forward and the gradient being right, not fast.
 
 ## The native structure core in the design commands
 
-Every design command reads and writes structures on FoldJet's own C++ core (`foldjet.structure`: `libfjstruct_*` for the
+Every design command reads and writes structures on FoldJet's own C++ core (`foldjet.data.structure`: `libfjstruct_*` for the
 readers, writers, CCD and serialisers; `libfjgeom_*` for cell lists, neighbour queries, SASA and hydrogen bonds), not on
 gemmi, biotite or atomworks. The packages those names belong to are not imported in the default path: upstream code that
 imports them by name (`import biotite...`, `import gemmi`, `atomworks...`) gets FoldJet's stand-in modules, registered
@@ -4014,7 +4014,7 @@ hook). The prediction side uses the same core: `foldjet.data.featurise.cif.parse
   own packages (a debugging aid, they must be installed); the token-wise coordinate copy (`aw_copy`) has no whole-run fall-back switch. One input the native copy does not support (`CopyNotSupported`, e.g. a SAM pocket
   whose annotations are partly constant) runs upstream's token loop for that call only and warns once; it is slower
   (about 140 ms per design) and gives the same coordinates.
-* **Where the libraries come from.** `bash src/foldjet/structure/_native/build.sh` (inside a CPU job) builds, for each CPU
+* **Where the libraries come from.** `bash src/foldjet/data/structure/_native/build.sh` (inside a CPU job) builds, for each CPU
   level (`x86-64`, `x86-64-v3`), the two libraries, `MANIFEST.json` (sha256, size, flags, compiler, source digest) and runs
   `check_portable.sh` (glibc <= 2.28). The loader picks the best level the CPU supports. A platform wheel carries them
   (`hatch_build.py` refuses a wheel whose MANIFEST does not match the files).
@@ -4039,8 +4039,8 @@ fields as a creation time.
 
 ## One seed module, and what sample `i` is a function of
 
-All seed handling in `foldjet.design` goes through `foldjet.utils.seed` (the module the prediction side uses too; there is
-no `foldjet.design.seeding`). A scan test (`tests/design/test_seed_single_module.py`) fails on a direct `manual_seed`,
+All seed handling in `foldjet.models.design` goes through `foldjet.runtime.utils.seed` (the module the prediction side uses too; there is
+no `foldjet.models.design.seeding`). A scan test (`tests/design/test_seed_single_module.py`) fails on a direct `manual_seed`,
 `default_rng(`, `RandomState(`, `torch.Generator(` and so on in a design source file. The API is `derive(seed, *keys)`
 (SHA-256 of the typed key path), `seed_all`, `seed_context`, `sample_generator`, `sample_noise`, `sample_gumbel` and
 `rng_scope`.
@@ -4090,7 +4090,7 @@ smoke test). The recipe is the paper's (lr 5e-4, diffusion batch 8, crop 640, di
   precomputed index, a capture-safe `scatter_sum` and optional per-block activation checkpointing (upstream's
   `blocks_per_ckpt=1`) keep the micro-step free of host reads; the loader pads in its workers (3 by default) and the loop
   prefetches batches to the card.
-* Seeds come from `foldjet.utils.seed` only.
+* Seeds come from `foldjet.runtime.utils.seed` only.
 
 ## CUDA graph rules for the design models
 
@@ -4113,7 +4113,7 @@ smoke test). The recipe is the paper's (lr 5e-4, diffusion batch 8, crop 640, di
 
 ### One step capture, and the engine's static scopes (2026-12-23)
 
-`foldjet.design.shared.graphs.capture_step` is the one owner of a design model's step capture (side-stream warm-up, `capture_graph`). It also
+`foldjet.models.design.shared.graphs.capture_step` is the one owner of a design model's step capture (side-stream warm-up, `capture_graph`). It also
 applies the engine's capture scopes, `static_weights()` + `static_inputs()` (`foldjet.models.execution._static_inputs`), around the warm-up and
 the capture, so a replay re-runs none of the kernels that make a weight pack (`token_pack_vector`) or a per-item table (`pair_bias_tc_k`):
 PXDesign's step gained 1.16-1.19x from them, 1.33-1.37x with its per-call encoder constants (section "Design binders (PXDesign)").
@@ -4150,17 +4150,17 @@ are launched asynchronously ahead of the replays (host-side launch cost was not 
 capture refactor (three runs each, md5 of all CIFs equal). Caliby's sweep body calls no engine module with weights (Potts tensors only) and is
 MPNN-family (5090 / A5000 only): not measured on the H100, scopes not applicable.
 
-### On the engine (`foldjet.design.models.af2.connect`)
+### On the engine (`foldjet.models.design.models.af2.connect`)
 
 `connect(model)` runs the port's blocks on `foldjet_engine`'s AlphaFold 2 variants for the duration of a context and
-puts upstream's `forward` back in a `finally`. The contract is `foldjet.design.shared.connector`'s, the same one the four
+puts upstream's `forward` back in a `finally`. The contract is `foldjet.models.design.shared.connector`'s, the same one the four
 binder connectors share -- `on_meta`, `tie`, `Leaves(whole, packed, as_parameter=False)`, `real`, `residue_mask`,
 `activation_dtype` -- but the parts table is not `connector.Part`: AF2's seam is 54 *blocks* under three stacks and one
 attention inside the structure module, not one trunk module per model, so `connect` replaces each block's own `forward`
 through the seams in `pair_ops` / `msa_ops` and keeps `{part: blocks moved}` and the `finally` restore.
 
 ```python
-from foldjet.design.models.af2 import AF2Multimer, connect
+from foldjet.models.design.models.af2 import AF2Multimer, connect
 
 model = AF2Multimer.from_released_params(npz).cuda()
 taken = {}
@@ -4280,7 +4280,7 @@ that is not a contest the kernels can win.
 Both refuse with `RuntimeError: Cannot copy between CPU and CUDA tensors during CUDA graph capture unless the CPU
 tensor is pinned`. It is **the port's**, not the seam's: the no-kernel run refuses at the same point, so some tensor in
 the feature / indexing path is still built on the host inside `forward`. That is a bounded fix in
-`foldjet.design.models.af2` (find the copy, build it once on the device) and it is the single thing standing between this
+`foldjet.models.design.models.af2` (find the copy, build it once on the device) and it is the single thing standing between this
 model and a graphed design step -- the kernel wins above only reach a step that replays.
 
 The arithmetic says how much is on the table. Eager, the 48 Evoformer blocks' five pair operations cost
@@ -4914,7 +4914,7 @@ samples sequences for the backbone (N, CA, C) of one chain; `foldjet design scor
 (`ll_fullseq`, `ll_withcoord` of the original's `score_sequence`). ESM-IF1 is sequence design on a fixed backbone, so it lives under the
 same two verbs as ProteinMPNN / LigandMPNN, with the model as the first word; `foldjet design esmif1 ...` is the older spelling and
 still works (it scores when `--sequence` is given). The other chains of the file are encoded as context, the target chain first and
-10 NaN rows between chains, as `esm.inverse_folding.multichain_util` does. Python: `foldjet.design.models.esmif1` (`load_model`, `read_chains`,
+10 NaN rows between chains, as `esm.inverse_folding.multichain_util` does. Python: `foldjet.models.design.models.esmif1` (`load_model`, `read_chains`,
 `backbone_of`, `Sampler.sample`, `score`).
 
 **The model** is `foldjet_engine.modules.esm_if1` (GVP-GNN encoder with the graph in dense `[B, L, 30]` layout, 16+16 layer Transformer,
@@ -4925,12 +4925,12 @@ kernel, no `requirements_*.csv` row and no registry entry for it. This is not th
 
 **Weights** are Meta's (`facebookresearch/esm`, MIT licence; <https://dl.fbaipublicfiles.com/fair-esm/models/esm_if1_gvp4_t16_142M_UR50.pt>),
 not redistributed: the user downloads the file and gives its path. The notice (licence, source, citation: Hsu et al., ICML 2022) comes
-from the shared registry `foldjet.design.shared.terms` and is printed on the first load; MIT weights need no `--accept-terms`. The file is read with `weights_only=True` (its argparse namespace is the only non-tensor allowed).
+from the shared registry `foldjet.models.design.shared.terms` and is printed on the first load; MIT weights need no `--accept-terms`. The file is read with `weights_only=True` (its argparse namespace is the only non-tensor allowed).
 
 **Sampling** is the original's autoregressive decode, batched: the encoder runs once per backbone, the `R` samples of a backbone are the
 queries of one cross-attention (no copy of the encoder keys), the decoding step runs on a preallocated key/value cache and is one CUDA graph
 (`foldjet.models.execution.capture_graph`) replayed per position; the draw is `argmax(logits / T + gumbel)` on the card, the Gumbel noise
-from one CUDA generator per sample (`foldjet.utils.seed.sample_generator`), so sample `i` is a function of `(seed, i)` and not of the batch.
+from one CUDA generator per sample (`foldjet.runtime.utils.seed.sample_generator`), so sample `i` is a function of `(seed, i)` and not of the batch.
 The original's RNG stream is not reproduced. A complex decodes the target chain only (the original also runs the decoder over the other
 chains' padding tokens and discards it). Encoder rows are rounded up to the design bucket (64) with NaN rows, masked out of every key.
 Differences of the structure reader (the project's native one, not biotite): a residue without a CA atom is not a residue.
@@ -4964,13 +4964,13 @@ of the sequence, both sets scored by this port's `score`):
 
 The log-probability the sampler reports for its own draw equals the rescored one (max difference 5e-7). No non-amino-acid token was drawn.
 
-## A generator and MPNN in one process (`--mpnn`, `foldjet.design.shared.fused`)
+## A generator and MPNN in one process (`--mpnn`, `foldjet.models.design.shared.fused`)
 
 `foldjet design generate apnovo ... --mpnn` (LigandMPNN by default; `--mpnn-model proteinmpnn`, `--mpnn-checkpoint CK`, the settings below) runs ProteinMPNN / LigandMPNN on every design **in the generator's process, on its
 card**, from the coordinates the generator holds, and writes what `foldjet design sample` writes (`OUT/sequences/<name>.fa`, `summary.tsv`). The
 two-command route (generate, then `design sample --list OUT/*.pdb`) stays as it is and gives the same files.
 
-**What is shared (one implementation for every generator).** `foldjet.design.shared.fused`: `structure_from_backbone` / `structure_from_atom37` /
+**What is shared (one implementation for every generator).** `foldjet.models.design.shared.fused`: `structure_from_backbone` / `structure_from_atom37` /
 `structure_from_design` build the stage's input (`Structure`, the object `mpnn.batch.sample_many` already consumes); `SequenceStage` loads the
 checkpoint once, prints the MPNN backend line (`ligandmpnn: backends: ...`) and runs the *unchanged* batched sampler over the designs it is given --
 pulled from the generator's Python generator (`stage.run(designs())`: the generator's next batch is computed while the card still decodes the
@@ -4990,7 +4990,7 @@ Options: one table of settings, below.
 
 ### The MPNN settings (one table for `design sample` and `--mpnn`)
 
-`foldjet.design.models.mpnn.settings.SETTINGS` is the one table of what can be told to the MPNN stage. `design sample` declares each row as `--num`, `--temperature`,
+`foldjet.models.design.models.mpnn.settings.SETTINGS` is the one table of what can be told to the MPNN stage. `design sample` declares each row as `--num`, `--temperature`,
 ...; `design generate MODEL --mpnn` declares the *same rows* with the prefix (`--mpnn-num`, `--mpnn-temperature`, ...), so a name means one thing in both
 commands (the tests compare the two commands' parameter lists against the table). A value is layered
 **built-in default < the generator's upstream pipeline (`--mpnn` only) < settings file < command line**; the result is validated as a whole (every error is
@@ -5033,7 +5033,7 @@ checkpoint's `atom_context_num`; the side-chain context needs side-chain atoms t
 (PXDesign's binder chain) wins over `chains`; `fix`, `fix_interface` and `redesign` add to the generator's own.
 
 **Seed rule.** The MPNN seed is `--mpnn-seed` / `seed:` if given, else the generator's own `--seed` (`design sample`: `--seed`, default 0). Either way each design
-draws from `backbone_seed(seed, name)` through `foldjet.utils.seed` (the sampler's, unchanged), so its sequences are a function of (seed, design name) only,
+draws from `backbone_seed(seed, name)` through `foldjet.runtime.utils.seed` (the sampler's, unchanged), so its sequences are a function of (seed, design name) only,
 the same on both routes.
 
 A settings file (`--mpnn-config FILE` / `design sample --config FILE`; `.yaml`, `.toml` or `.json`; keys as in the first column, `-` or `_`):
@@ -5084,7 +5084,7 @@ move kilobytes -- the encoder's inputs are those four tensors, everything else o
 seeded host work the file route does too.
 
 **Measured** (`tools/design_measure/fused_bench.py`; apnovo-generated backbones, 48 designs x 16 names = 768 backbones, 8 sequences each, same-process
-alternation, 5 warm reps, first dropped; `foldjet.design.shared.mpnn_backend` policy: Triton on the A5000 and 5090). Wall = checkpoint + (read) + sample + FASTA.
+alternation, 5 warm reps, first dropped; `foldjet.models.design.shared.mpnn_backend` policy: Triton on the A5000 and 5090). Wall = checkpoint + (read) + sample + FASTA.
 
 | card, model | in-process, from files | in-process, fused | the real second command (fresh interpreter) |
 |---|---|---|---|

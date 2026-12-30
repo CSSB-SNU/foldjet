@@ -9,7 +9,7 @@ import time
 
 import torch
 
-from foldjet.design.hallucination import ef2inv, ef2inv_device, loop
+from foldjet.models.design.hallucination import ef2inv, ef2inv_device, loop
 
 ABL = set(filter(None, os.environ.get("ABL", "").split(",")))
 if "nopppl" in ABL:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from foldjet.eval import ranking as R
+from foldjet.runtime.eval import ranking as R
 
 ROOT = Path(__file__).resolve().parents[2]
 

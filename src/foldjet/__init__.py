@@ -22,7 +22,6 @@ except PackageNotFoundError:  # running from a source tree that is not installed
     __version__ = "unknown"
 
 # first: the allocator default (expandable segments) before anything touches CUDA
-from foldjet import allocator  # noqa: F401
 from foldjet.errors import (
     ConcurrentCallError,
     FoldJetError,
@@ -33,27 +32,28 @@ from foldjet.errors import (
 from foldjet.models import describe, get_model, known_models, load, registered_models
 from foldjet.models.checkpoints import available, resolve
 from foldjet.models.config import Config
+from foldjet.runtime import allocator  # noqa: F401
 
 if TYPE_CHECKING:
     from foldjet.api import Predictor, load_model, predict
-    from foldjet.batch import BatchResult, predict_batch
-    from foldjet.inputs import Inputs, load_inputs, protein
-    from foldjet.prediction import Prediction
-    from foldjet.result import PredictionResult
-    from foldjet.stages import TrunkState
+    from foldjet.runtime.batch import BatchResult, predict_batch
+    from foldjet.runtime.inputs import Inputs, load_inputs, protein
+    from foldjet.runtime.prediction import Prediction
+    from foldjet.runtime.result import PredictionResult
+    from foldjet.runtime.stages import TrunkState
 
 _LAZY = {
-    "Inputs": "foldjet.inputs",
-    "load_inputs": "foldjet.inputs",
-    "protein": "foldjet.inputs",
+    "Inputs": "foldjet.runtime.inputs",
+    "load_inputs": "foldjet.runtime.inputs",
+    "protein": "foldjet.runtime.inputs",
     "Predictor": "foldjet.api",
     "load_model": "foldjet.api",
     "predict": "foldjet.api",
-    "predict_batch": "foldjet.batch",
-    "BatchResult": "foldjet.batch",
-    "Prediction": "foldjet.prediction",
-    "PredictionResult": "foldjet.result",
-    "TrunkState": "foldjet.stages",
+    "predict_batch": "foldjet.runtime.batch",
+    "BatchResult": "foldjet.runtime.batch",
+    "Prediction": "foldjet.runtime.prediction",
+    "PredictionResult": "foldjet.runtime.result",
+    "TrunkState": "foldjet.runtime.stages",
 }
 
 __all__ = [

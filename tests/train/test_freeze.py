@@ -15,7 +15,7 @@ import torch
 from torch import nn
 
 from foldjet.models.architectures.af3 import AlphaFold3
-from foldjet.modules.dense.spec import SPECS, spec_for
+from foldjet.models.modules.dense.spec import SPECS, spec_for
 from foldjet.train import freeze, optim, prepare
 from foldjet.train.config import TrainConfig
 

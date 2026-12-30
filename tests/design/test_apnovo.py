@@ -9,16 +9,19 @@ import sys
 import numpy as np
 import pytest
 
-from foldjet.design.models.apnovo import TermsNotAccepted, features, ligand
-from foldjet.design.models.apnovo.checkpoint import read_checkpoint, write_checkpoint
-from foldjet.design.models.apnovo.constants import RESIDUE_ATOM37_MASK
-from foldjet.design.models.apnovo.postprocess import parse
-from foldjet.design.models.apnovo.sampler import (
+from foldjet.models.design.models.apnovo import TermsNotAccepted, features, ligand
+from foldjet.models.design.models.apnovo.checkpoint import (
+    read_checkpoint,
+    write_checkpoint,
+)
+from foldjet.models.design.models.apnovo.constants import RESIDUE_ATOM37_MASK
+from foldjet.models.design.models.apnovo.postprocess import parse
+from foldjet.models.design.models.apnovo.sampler import (
     SamplingConfig,
     lognormal_timesteps,
     sequence_alpha,
 )
-from foldjet.design.shared import terms as design_terms
+from foldjet.models.design.shared import terms as design_terms
 
 
 def test_refuses_without_flag_and_prints_terms() -> None:
@@ -238,8 +241,8 @@ def test_timesteps_and_alpha() -> None:
 
 def test_write_complex_goes_through_foldjets_own_writer(tmp_path) -> None:
     """Protein rows as ATOM, the fixed ligand as HETATM, read back by the repository's own reader."""
-    from foldjet.design.models.apnovo.postprocess import write_complex
-    from foldjet.structure import read_structure_file
+    from foldjet.data.structure import read_structure_file
+    from foldjet.models.design.models.apnovo.postprocess import write_complex
 
     length = 3
     atom_mask = np.zeros((length, 37), np.int32)

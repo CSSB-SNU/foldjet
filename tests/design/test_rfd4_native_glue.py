@@ -17,7 +17,7 @@ def _backend(seed=0):
     import torch.nn.functional as F  # noqa: F401
     from foldjet_engine.modules import RFD4Trunk, RFD4TrunkConfig
 
-    from foldjet.design.generation import rfd4_native as R
+    from foldjet.models.design.generation import rfd4_native as R
 
     g = torch.Generator(device="cuda").manual_seed(seed)
 
@@ -69,8 +69,8 @@ def _backend(seed=0):
 
 
 def _design(b, steps=3, seed=7):
-    from foldjet.design.generation.native import DesignTask
-    from foldjet.utils.seed import seed_all
+    from foldjet.models.design.generation.native import DesignTask
+    from foldjet.runtime.utils.seed import seed_all
 
     task = DesignTask(model="rfd4", weights="w", out_dir="o", num_steps=steps)
     seed_all(seed)
@@ -80,7 +80,7 @@ def _design(b, steps=3, seed=7):
 
 
 def test_step_with_glue_kernels_matches_pytorch_statements():
-    from foldjet.design.generation import rfd4_native as R
+    from foldjet.models.design.generation import rfd4_native as R
 
     b = _backend()
     with_glue = _design(b)
@@ -105,7 +105,7 @@ def test_step_with_glue_kernels_matches_pytorch_statements():
 
 
 def test_replay_without_pair_copy_uses_the_buffer():
-    from foldjet.design.generation import rfd4_native as R
+    from foldjet.models.design.generation import rfd4_native as R
 
     class Doubler(torch.nn.Module):
         def forward(self, s, z, c, mask):
@@ -136,9 +136,9 @@ def test_replay_without_pair_copy_uses_the_buffer():
 def test_tight_extent_runs_a_ragged_trunk_and_matches_the_bucket():
     """A 100-row design in a 128 bucket runs its trunk at 112 rows (a multiple of 16: the engine's ragged inference kernels); with the spec key off at the
     bucket. The same noise (drawn at the bucket) gives the same design up to the kernels' rounding; one graph per bucket, widest extent so far."""
-    from foldjet.design.generation import rfd4_native as R
-    from foldjet.design.generation.native import DesignTask
-    from foldjet.utils.seed import seed_all
+    from foldjet.models.design.generation import rfd4_native as R
+    from foldjet.models.design.generation.native import DesignTask
+    from foldjet.runtime.utils.seed import seed_all
 
     b = _backend()
     b._tight_capable = True
@@ -192,7 +192,7 @@ def test_step_fuse_config_switches_the_step_kernels():
     """``design.rfd4.step_fuse`` (a config field, not the environment) selects the engine's step_pre / step_post kernels
     (``rfd4_step_glue``) or PyTorch's statements; the two designs agree up to the bf16 rounding of the features."""
     from foldjet.config import get_config, scoped_config
-    from foldjet.design.generation import rfd4_native as R
+    from foldjet.models.design.generation import rfd4_native as R
 
     b = _backend()
     calls = {"pre": 0, "post": 0}

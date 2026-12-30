@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 import torch
 
-from foldjet.design.training import checkpoint, config, logs, loop
+from foldjet.train.design import checkpoint, config, logs, loop
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -130,7 +130,7 @@ def test_loop_logs_windows_and_resumes(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs")
 def test_graph_cache_captures_once_and_replays() -> None:
-    from foldjet.design.training.graphs import GraphCache
+    from foldjet.train.design.graphs import GraphCache
 
     x = torch.zeros(4, device="cuda")
     cache = GraphCache()
@@ -152,7 +152,7 @@ def test_deterministic_run_follows_the_config_switch(monkeypatch) -> None:
     import types
 
     from foldjet import config
-    from foldjet.design.training import runtime
+    from foldjet.train.design import runtime
 
     before = torch.are_deterministic_algorithms_enabled()
     for flag in (False, True):
@@ -171,7 +171,7 @@ def test_deterministic_run_follows_the_config_switch(monkeypatch) -> None:
 
 
 def test_ema_lerp_and_tensor_weight_updates() -> None:
-    from foldjet.design.training.optim import Ema
+    from foldjet.train.design.optim import Ema
 
     p = torch.nn.Parameter(torch.zeros(3))
     lerp, ramp = Ema([p], 0.9), Ema([p])

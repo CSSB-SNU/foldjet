@@ -20,7 +20,7 @@ from foldjet import api
 from foldjet.models import execution, loading
 from foldjet.models.io import runtime
 from foldjet.models.io.output import Decoded
-from foldjet.prediction import Prediction
+from foldjet.runtime.prediction import Prediction
 
 
 class Network(torch.nn.Module):

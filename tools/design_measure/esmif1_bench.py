@@ -69,7 +69,7 @@ if a.arm == "upstream":
         times.append(time.perf_counter() - t)
         print("RUN", times[-1], flush=True)
 else:
-    from foldjet.design.models.esmif1 import (
+    from foldjet.models.design.models.esmif1 import (
         Sampler,
         backbone_of,
         load_model,

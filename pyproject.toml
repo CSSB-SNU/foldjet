@@ -77,7 +77,7 @@ include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE", "/licenses", "/pyp
 packages = ["src/foldjet"]
 # The prebuilt native libraries are gitignored build products: `artifacts` puts them in the wheel, the
 # hook (hatch_build.py) checks them against MANIFEST.json and tags the wheel py3-none-<platform>.
-artifacts = ["src/foldjet/structure/_native/*.so", "src/foldjet/structure/_native/*.so.*", "src/foldjet/structure/_native/MANIFEST.json"]
+artifacts = ["src/foldjet/data/structure/_native/*.so", "src/foldjet/data/structure/_native/*.so.*", "src/foldjet/data/structure/_native/MANIFEST.json"]
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "hatch_build.py"
@@ -136,12 +136,12 @@ line-length = 88
 target-version = "py312"
 extend-exclude = [
   "tools/typings",
-  "src/foldjet/modules/esmc",            # vendored ESM C, kept as upstream wrote it
-  "src/foldjet/design/models/af2/_openfold",    # vendored OpenFold (Apache-2.0): see its NOTICE.md for the five edits
+  "src/foldjet/models/modules/esmc",            # vendored ESM C, kept as upstream wrote it
+  "src/foldjet/models/design/models/af2/_openfold",    # vendored OpenFold (Apache-2.0): see its NOTICE.md for the five edits
   # Generated data, no code: the first line of each names the generator. Linting or formatting them only
   # makes the next regeneration a diff of quotes and line breaks.
-  "src/foldjet/structure/_aw_constants.py",
-  "src/foldjet/structure/bg_tables.py",
+  "src/foldjet/data/structure/_aw_constants.py",
+  "src/foldjet/data/structure/bg_tables.py",
 ]
 
 [tool.ruff.lint]
@@ -220,10 +220,10 @@ known-third-party = ["wandb"]
 # where it came from, but not one per class and method, and the summaries are written as sentences rather than in
 # the imperative mood. 922 of the 939 docstring findings in src/ are here; the rest of src/, including the public
 # API that CI typechecks, keeps D101 / D102 / D103 on.
-"src/foldjet/design/**" = ["D101", "D102", "D103"]
+"src/foldjet/models/design/**" = ["D101", "D102", "D103"]
 # A sitecustomize hook is found by the interpreter on sys.path, so it must NOT sit in a package.
-"src/foldjet/structure/_bg_site/sitecustomize.py" = ["INP001"]
-"src/foldjet/structure/**" = ["D101", "D102", "D103"]
+"src/foldjet/data/structure/_bg_site/sitecustomize.py" = ["INP001"]
+"src/foldjet/data/structure/**" = ["D101", "D102", "D103"]
 # Optional dependency fixtures/importorskip must run before backend imports. Fakes and
 # monkeypatched stubs mirror the signature they replace (unused arguments), and tests
 # inspect private state on purpose.
@@ -264,16 +264,6 @@ known-third-party = ["wandb"]
 "tools/design_measure/window.py" = ["E501", "RUF007", "RUF100"]
 # The AlphaProtein-novo reference drivers `exec` / import against the user's own checkout of upstream and share its names by star import.
 "tools/design_measure/apnovo_reference/**" = ["F403", "F405"]
-# tools/bg3_measure is the same kind of driver as tools/design_measure (the BoltzGen-3 side), run the same way, so
-# it is exempt from the same rules: printed records, untyped one-purpose drivers, files opened and left to the
-# interpreter, loop variables and closures that live inside one iteration, and their own loud failures.
-"tools/bg3_measure/**" = [
-  "T201", "ANN", "SLF001", "PLR2004", "FBT002", "FBT003", "E402", "PTH", "DTZ", "SIM115", "SIM105", "ARG001",
-  "ARG002", "ARG005", "B007", "B023", "PLW2901", "PLW0108", "BLE001", "TRY003", "EM101", "EM102", "S108", "S603",
-  "S607", "S608", "N803", "N805", "N806", "PLR0912", "ERA001", "B905", "RUF005", "RUF015", "RUF059", "C408",
-  "C416", "FURB171", "PERF401", "UP031", "TC002", "RET503", "RET504", "N814", "PLC3002", "I001",
-  "S110", "S112", "S105", "S310", "S324", "S605", "EXE001", "ICN001", "PLW1508", "PLW1510", "B904",
-  ]
 # Benchmark harness scripts (5I28 FoldJet side and the kit-side scripts that run inside other projects' environments):
 # operational scripts like tools/*, run as `python file.py` (no package); their printed lines are the benchmark records.
 "benchmarks/**" = [
@@ -291,11 +281,11 @@ known-third-party = ["wandb"]
 # finisher threads, imports after the fork setup), node-local /tmp for the worker socket and the CUDA MPS pipe directory by design,
 # the engine-private featurisation hooks of FoldJet, long log-format lines. Imports, correctness and security otherwise still checked.
 "benchmarks/foldbench/**" = ["ANN", "E402", "E501", "SLF001", "SIM102", "SIM105", "SIM115", "PTH", "PLW0603", "TRY003", "TRY300", "EM102", "S108", "S603", "S607", "S112", "BLE001", "PLR2004", "PLR0912", "FBT002", "FBT003"]
-# foldjet.batch: the scheduler, the worker process and its parent loop come from the FoldBench harness (module-level process loops,
+# foldjet.runtime.batch: the scheduler, the worker process and its parent loop come from the FoldBench harness (module-level process loops,
 # closures over the loop state, engine-private staged-inference hooks, subprocess / MPS daemon control, best-effort cleanup); the
 # public modules keep long docstrings. Imports, correctness and security otherwise still checked.
-"src/foldjet/batch/{worker,runner,schedule}.py" = ["ANN", "D", "E501", "SLF001", "SIM102", "SIM105", "PTH", "PLR2004", "N806", "S101", "S112", "S603", "S607", "BLE001", "C901", "FBT001", "FBT002", "RUF059", "PLC0415"]
-"src/foldjet/batch/{__init__,cli,layout,sizes}.py" = ["E501", "D102", "D205", "D301", "D401", "TC003"]
+"src/foldjet/runtime/batch/{worker,runner,schedule}.py" = ["ANN", "D", "E501", "SLF001", "SIM102", "SIM105", "PTH", "PLR2004", "N806", "S101", "S112", "S603", "S607", "BLE001", "C901", "FBT001", "FBT002", "RUF059", "PLC0415"]
+"src/foldjet/runtime/batch/{__init__,cli,layout,sizes}.py" = ["E501", "D102", "D205", "D301", "D401", "TC003"]
 # The MiniWorld data adapter of the fine-tune and its tools: operational scripts run as `python file.py` / imported by
 # path (no package), lazy imports in the DataLoader workers, print logging. Imports, correctness and security still checked.
 "scripts/finetune/**" = ["D", "ANN", "S101", "INP001", "FBT001", "FBT002", "FBT003", "PLC0415", "C901", "PLR0912", "PLR0915", "T201", "E501", "PLR2004", "N803", "N806", "UP031", "TRY003", "EM101", "EM102", "PTH", "SLF001", "BLE001", "S301", "E402"]
@@ -303,12 +293,14 @@ known-third-party = ["wandb"]
 # Paper-notation numerical code, the gather/geometry tables and the compile/graph glue:
 # single-letter names, untyped tensor helpers and long equations are idiomatic there.
 # Every file is still checked for imports, correctness and security.
-"src/foldjet/{modules,eval,guidance}/**" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
-"src/foldjet/utils/{atom_layout,gather_grad}.py" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
+"src/foldjet/models/modules/**" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
+"src/foldjet/runtime/eval/**" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
+"src/foldjet/models/diffusion/guidance/**" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
+"src/foldjet/runtime/utils/{atom_layout,gather_grad}.py" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
 "src/foldjet/data/features/dense_protein.py" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
 # The diffusion package follows the EDM / SE(3) paper notation (sigma, D_x, R, T): its
 # argument and field names are public API, so only the naming rules are relaxed here.
-"src/foldjet/diffusion/**" = ["N802", "N803", "N806", "N815"]
+"src/foldjet/models/diffusion/**" = ["N802", "N803", "N806", "N815"]
 "src/foldjet/models/execution.py" = ["E402", "PLC0414", "PLC0415", "RUF009", "S101", "B023", "SLF001", "A002", "ARG002", "SIM102", "B008", "BLE001", "E721", "N802", "N803", "N806", "ANN", "ARG001", "D", "E501", "PLR2004", "PLR0912", "C901", "TC001", "TC002", "FBT001", "FBT002", "ERA001", "RET504", "TRY003", "TRY004", "EM101", "EM102", "B905", "RUF005", "RUF013", "UP035", "B006", "C408", "SIM108", "RUF059", "TC003", "FURB171", "RUF046", "SIM201", "T201"]
 
 [tool.pytest.ini_options]
@@ -319,7 +311,7 @@ markers = ["checkpoints: requires all registered checkpoint files; run on a prov
 [tool.pyright]
 include = ["src/foldjet"]
 # vendored ESM C stays excluded as in [tool.ruff]
-exclude = ["src/foldjet/modules/esmc"]
+exclude = ["src/foldjet/models/modules/esmc"]
 stubPath = "tools/typings"
 venvPath = ".pixi/envs"
 venv = "default"

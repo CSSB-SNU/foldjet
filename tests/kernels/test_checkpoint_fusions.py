@@ -15,8 +15,8 @@ import torch
 from foldjet_engine.modules import AdaptiveRMSNorm
 from torch.nn import functional as F
 
-from foldjet.modules.dense.diffusion_transformer import AdaLNZero
-from foldjet.modules.engine.configure import configure_model
+from foldjet.models.modules.dense.diffusion_transformer import AdaLNZero
+from foldjet.models.modules.engine.configure import configure_model
 
 
 def test_gated_projection_gradient():

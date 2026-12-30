@@ -30,8 +30,8 @@ from foldjet.models.checkpoints.converters import REGISTRY, converter
 from foldjet.models.checkpoints.converters import chai1 as chai1_converter
 from foldjet.models.checkpoints.legacy import dense_model
 from foldjet.models.checkpoints.legacy.haiku import Param, assign
-from foldjet.modules.dense.spec import spec_for
-from foldjet.modules.engine import modules
+from foldjet.models.modules.dense.spec import spec_for
+from foldjet.models.modules.engine import modules
 
 KWARGS = {"num_recycles": 1, "num_samples": 1, "diffusion_steps": 1}
 

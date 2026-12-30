@@ -35,7 +35,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from foldjet.modules.engine.backends import BACKENDS
+from foldjet.models.modules.engine.backends import BACKENDS
 
 REFERENCE = "pytorch"
 #: Locations the Anthropic backend reads; only its own run sees them (the engine's

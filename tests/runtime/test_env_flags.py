@@ -8,17 +8,18 @@ from pathlib import Path
 import pytest
 import torch
 
-from foldjet import config, env
+from foldjet import config
+from foldjet.runtime import env
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "foldjet"
 
 #: Only these files may touch FoldJet-owned env vars directly in os.environ.
 EXEMPT_FILES = {
-    "env.py": "bootstrap environment variable registry",
+    "runtime/env.py": "bootstrap environment variable registry",
     "config.py": "reads FOLDJET_CONFIG and FOLDJET_HOME during config bootstrap",
-    "paths.py": "reads FOLDJET_HOME fallback when paths.home is unset",
+    "runtime/paths.py": "reads FOLDJET_HOME fallback when paths.home is unset",
     "models/config/runtime.py": "rejects removed FOLDJET_* environment variables",
-    "structure/_bg_site/sitecustomize.py": "spawned-child bootstrap before import",
+    "data/structure/_bg_site/sitecustomize.py": "spawned-child bootstrap before import",
 }
 
 
@@ -78,7 +79,7 @@ def test_no_direct_foldjet_env_reads_in_runtime():
 
 
 def test_only_bootstrap_env_flags_remain():
-    """Only minimal bootstrap/internal env vars remain in foldjet.env.FLAGS."""
+    """Only minimal bootstrap/internal env vars remain in foldjet.runtime.env.FLAGS."""
     assert set(env.FLAGS) == {
         "FOLDJET_CONFIG",
         "FOLDJET_HOME",
@@ -222,8 +223,8 @@ def test_dump_toml_round_trips_and_child_environment_carries_overrides(tmp_path)
 
 
 def test_foldjet_off_is_honoured_and_defaults_are_unchanged():
-    pytest.importorskip("foldjet.design.generation.driver")
-    from foldjet.design.generation.driver import switched_off
+    pytest.importorskip("foldjet.models.design.generation.driver")
+    from foldjet.models.design.generation.driver import switched_off
 
     assert config.FoldJetConfig().io.native is True
     assert config.FoldJetConfig().design.boltzgen.single_precision == "fp32"
@@ -234,7 +235,7 @@ def test_foldjet_off_is_honoured_and_defaults_are_unchanged():
 
 
 def test_native_io_switch_reaches_the_structure_core():
-    from foldjet.structure import bg_compat
+    from foldjet.data.structure import bg_compat
 
     assert bg_compat.native_io_wanted() is True
     with config.scoped_config({"io.native": False}):
@@ -242,7 +243,7 @@ def test_native_io_switch_reaches_the_structure_core():
 
 
 def test_boltzgen_single_bf16_switches_the_inference_pair_and_single_dtype(monkeypatch):
-    core = pytest.importorskip("foldjet.design.models.boltzgen.core")
+    core = pytest.importorskip("foldjet.models.design.models.boltzgen.core")
 
     class Stack(torch.nn.Module):
         backend = "cuda"

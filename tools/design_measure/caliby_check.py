@@ -16,8 +16,8 @@ import time
 import numpy as np
 import torch
 
-from foldjet.design.models.caliby import core, generate, sampler
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.models.caliby import core, generate, sampler
+from foldjet.models.design.shared.structure import read_structure
 
 
 def relative(
@@ -48,7 +48,7 @@ def main() -> None:
     )
     state = core.read_state(args.checkpoint)
 
-    from foldjet.design.shared.structure import bucketed
+    from foldjet.models.design.shared.structure import bucketed
 
     padded = bucketed(structure, 64)
     parts = generate._arrays(padded, device)

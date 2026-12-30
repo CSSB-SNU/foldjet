@@ -15,16 +15,16 @@ import torch
 
 from foldjet.data.inputs.build import Input
 from foldjet.errors import InputError, ModelClosedError, TrunkStateError
-from foldjet.inputs import Inputs, load_inputs
-from foldjet.inputs import normalize_payload as _normalize_payload
-from foldjet.inputs import read_inputs as _read_inputs
-from foldjet.lifecycle import PROCESS_LOCK, CallGuard
 from foldjet.models.architectures.af3 import AlphaFold3
 from foldjet.models.config import Config
 from foldjet.models.execution import Execution
 from foldjet.models.io.options import DEFAULT_SAMPLES as _DEFAULT_SAMPLES
-from foldjet.result import DeferredFinish, PredictionResult
-from foldjet.stages import TrunkState
+from foldjet.runtime.inputs import Inputs, load_inputs
+from foldjet.runtime.inputs import normalize_payload as _normalize_payload
+from foldjet.runtime.inputs import read_inputs as _read_inputs
+from foldjet.runtime.lifecycle import PROCESS_LOCK, CallGuard
+from foldjet.runtime.result import DeferredFinish, PredictionResult
+from foldjet.runtime.stages import TrunkState
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -67,7 +67,7 @@ def _no_templates(model: str, asked: str) -> InputError:
     silently be a different fold.
     """
     from foldjet.models import entry, registered_models
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     readers = [
         name
@@ -85,7 +85,7 @@ def _no_templates(model: str, asked: str) -> InputError:
 def _validate_target(model: str, target: Input) -> None:
     """Validate released-model capabilities without creating prediction artifacts."""
     from foldjet.models import entry
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     spec = SPECS[entry(model).family or "alphafold3"]
     if not spec.template_layers and target.spec.template:
@@ -176,7 +176,7 @@ def _model_options(
 def _validate_payload_capabilities(model: str, data: dict[str, Any]) -> None:
     """Apply the same template restrictions to raw JSON as resolved YAML inputs."""
     from foldjet.models import entry
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     spec = SPECS[entry(model).family or "alphafold3"]
     if not spec.template_layers and any(
@@ -306,7 +306,7 @@ def _validate_chemistry(
     database: Any, target: Input | None, data: dict[str, Any] | None = None
 ) -> None:
     """Check referenced chemistry before creating artifacts or loading weights."""
-    from foldjet.inputs import check_ccd_codes
+    from foldjet.runtime.inputs import check_ccd_codes
 
     if target is not None:
         for chain in target.chains:
@@ -517,7 +517,7 @@ class Predictor:
 
     @contextmanager
     def _scope(self) -> Iterator[None]:
-        from foldjet.modules.engine.configure import inference_settings
+        from foldjet.models.modules.engine.configure import inference_settings
 
         device_scope = (
             torch.cuda.device(self.device)
@@ -761,8 +761,8 @@ def load_model(
     """
     from foldjet.models.execution import Execution
     from foldjet.models.loading import load_configured
-    from foldjet.modules.engine.configure import inference_settings
-    from foldjet.utils.seed import seed_context
+    from foldjet.models.modules.engine.configure import inference_settings
+    from foldjet.runtime.utils.seed import seed_context
 
     if download and checkpoint is None:
         _provision(model, ccd=True)
@@ -877,7 +877,7 @@ def _rank_in_parallel(samples: int) -> Iterator[None]:
     import multiprocessing as mp
     import os
 
-    from foldjet.eval import ranking
+    from foldjet.runtime.eval import ranking
 
     if samples < 2 or "fork" not in mp.get_all_start_methods():
         yield

@@ -10,7 +10,7 @@ Pages marked *dated* record a measurement or decision of their date and are not 
 | [guides/INPUTS-AND-OUTPUTS.md](guides/INPUTS-AND-OUTPUTS.md) | **start here**: the CCD database, the input YAML and FASTA types, MSAs, every output file |
 | [guides/DESIGN-QUICKSTART.md](guides/DESIGN-QUICKSTART.md) | **design quickstart**: `foldjet design models`, copy-paste CLI & Python examples, weights overview |
 | [guides/DESIGN.md](guides/DESIGN.md) | design models (`foldjet design generate, sequence, hallucinate, train`): RFD4-Proteina, PXDesign, BoltzGen, AlphaProtein Novo, ESM3, BindCraft / BindCraft2, BoltzDesign1, ef2inv, ProteinMPNN / LigandMPNN, ESM-IF1; what is not connected |
-| [guides/DESIGN_SEED.md](guides/DESIGN_SEED.md) | the one seed contract of the design commands (`--seed`, `foldjet.utils.seed`) |
+| [guides/DESIGN_SEED.md](guides/DESIGN_SEED.md) | the one seed contract of the design commands (`--seed`, `foldjet.runtime.utils.seed`) |
 | [guides/ENV_FLAGS.md](guides/ENV_FLAGS.md) | the `FOLDJET_*` environment switches and the config keys they became |
 | [design_benchmark_results.md](design_benchmark_results.md) | design models: one unified table (upstream vs FoldJet, steady and whole GPU utilisation) and the sections behind each row |
 | [guides/WEIGHTS.md](guides/WEIGHTS.md) | downloading, converting and verifying weights for every model; language models; offline import |

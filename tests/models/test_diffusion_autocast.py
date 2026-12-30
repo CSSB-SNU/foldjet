@@ -10,7 +10,10 @@ from typing import NoReturn
 import torch
 from torch import nn
 
-from foldjet.modules.engine.configure import activation_autocast, diffusion_autocast
+from foldjet.models.modules.engine.configure import (
+    activation_autocast,
+    diffusion_autocast,
+)
 
 
 class _Fake(nn.Module):
@@ -65,7 +68,7 @@ def _atom_encoder_input_dtype(single: torch.Tensor) -> torch.dtype:
     """The trunk-single dtype DiffusionHead._fold_atom_state hands the atom encoder."""
     from types import SimpleNamespace
 
-    from foldjet.modules.dense.diffusion_head import DiffusionHead
+    from foldjet.models.modules.dense.diffusion_head import DiffusionHead
 
     head = SimpleNamespace(
         single_cond_initial_projection=nn.Linear(4, 4),  # fp32 master weights

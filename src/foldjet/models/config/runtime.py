@@ -15,7 +15,7 @@ from pydantic import (
 )
 
 from foldjet.data.inputs.validation import validate_inference_seed
-from foldjet.modules.engine.backends import BACKENDS, validate_ops
+from foldjet.models.modules.engine.backends import BACKENDS, validate_ops
 
 #: Environment variables that used to steer behaviour and are now config keys (or gone).
 #: Setting one is an

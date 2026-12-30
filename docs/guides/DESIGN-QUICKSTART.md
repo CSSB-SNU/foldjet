@@ -95,10 +95,10 @@ See [LICENSES.md](LICENSES.md) and [THIRD_PARTY_NOTICES.md](../../licenses/THIRD
 
 ## 4. Python API
 
-`import foldjet.design` is lightweight (does not import `torch` until a model function is called):
+`import foldjet.models.design` is lightweight (does not import `torch` until a model function is called):
 
 ```python
-import foldjet.design as fd
+import foldjet.models.design as fd
 
 # Inspect registered models without loading torch
 for row in fd.describe_models("sequence"):

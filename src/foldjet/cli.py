@@ -11,14 +11,14 @@ from typing import Any
 
 import rich_click as click
 
-from foldjet.batch.cli import fold_batch_command
-from foldjet.design.cli import design_group
 from foldjet.errors import InputError, InputWarning
 from foldjet.models import describe, known_models, registered_models
 from foldjet.models.checkpoints.commands import weights
+from foldjet.models.design.cli import design_group
 from foldjet.models.io.options import FoldArguments, fold_command
-from foldjet.msa_server import MSAServerError
-from foldjet.scaling import scaling_command
+from foldjet.runtime.batch.cli import fold_batch_command
+from foldjet.runtime.msa_server import MSAServerError
+from foldjet.runtime.scaling import scaling_command
 
 
 @click.group(
@@ -155,7 +155,7 @@ _utility(
 )
 _utility(
     "validate",
-    "foldjet.eval.references",
+    "foldjet.runtime.eval.references",
     "Compare predictions with release references.",
 )
 

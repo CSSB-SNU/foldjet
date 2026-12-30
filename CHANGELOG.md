@@ -8,7 +8,7 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
   - The pre-rename `foldforge` package is gone: `src/` holds one package. `import foldforge`, the `foldforge` command and the
     `FOLDFORGE_*` environment names are no longer served (use `foldjet`, `foldjet` and `FOLDJET_*`). Converted weights and databases
     already under `~/.cache/foldforge` are still read, so nothing has to be fetched again.
-  - `foldjet.design`'s three command-line modules say what they are: `design/commands.py` holds the per-model commands (it was
+  - `foldjet.models.design`'s three command-line modules say what they are: `design/commands.py` holds the per-model commands (it was
     `cli.py`), `design/cli.py` is the `foldjet design` command tree (it was `cli_v2.py`, and its group `design_v2` is `design_group`),
     and `design/colabdesign_options.py` holds the ColabDesign options (it was `colabdesign_cli.py`).
 
@@ -29,7 +29,7 @@ Versions follow `MAJOR.MINOR.PATCH`: PATCH for bug fixes, MINOR for new features
   - `foldjet fold --device cuda:9` stops before the weights are downloaded and names the indices the machine has, as
     `fold-batch --gpus` already did, instead of printing no GPU line and failing afterwards with `CUDA device index 9 is unavailable`.
   - `foldjet fold SPEC.yaml --msa-server` is refused before the weights, as `fold-batch` refuses it; the refusal lives in one place
-    (`foldjet.msa_server.NO_MSA_SERVER_FOR_YAML`) and all three paths say it in the same words.
+    (`foldjet.runtime.msa_server.NO_MSA_SERVER_FOR_YAML`) and all three paths say it in the same words.
   - `--name` names the output files of an AF3 JSON or YAML input too, not only their directory: a JSON input is folded as the payload
     it holds (its own relative MSA and template paths keep their directory) and a spec's `spec.name` follows, so `--name trypsin` no
     longer writes `3ptb-smiles-seed0.cif` into `trypsin/`. The hidden `--spec` / `--input` forms honour it as well.

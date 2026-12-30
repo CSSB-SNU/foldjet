@@ -3,7 +3,7 @@
 
 This module owns argument names only. Noise, augmentation, schedules, sample
 chunking, integration and training corruption live in
-foldjet.diffusion.
+foldjet.models.diffusion.
 """
 
 from __future__ import annotations
@@ -13,12 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet.diffusion.augmentation import (
+from foldjet.models.diffusion.augmentation import (
     centre_random_augmentation,
 )
-from foldjet.diffusion.edm.sampling import EulerSampler
-from foldjet.utils import seed as seedlib
-from foldjet.utils.seed import seed_context
+from foldjet.models.diffusion.edm.sampling import EulerSampler
+from foldjet.runtime.utils import seed as seedlib
+from foldjet.runtime.utils.seed import seed_context
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -83,11 +83,11 @@ def sample_diffusion(
         return denoise_net(x_noisy=coords, t_hat_noise_level=sigma, **context)
 
     if parse_guidance is None:
-        from foldjet.guidance.config import parse_tfg_config
+        from foldjet.models.diffusion.guidance.config import parse_tfg_config
 
         parse_guidance = parse_tfg_config
     if guidance_factory is None:
-        from foldjet.guidance.compat import TFGEngine
+        from foldjet.models.diffusion.guidance.compat import TFGEngine
 
         guidance_factory = TFGEngine
     guidance: (

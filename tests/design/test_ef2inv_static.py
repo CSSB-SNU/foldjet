@@ -16,7 +16,7 @@ import torch
 
 pytest.importorskip("esm.models.esmfold2")
 
-from foldjet.design.hallucination.ef2inv_static import (
+from foldjet.models.design.hallucination.ef2inv_static import (
     deterministic_scatter,
     mean_by_token,
 )
@@ -54,7 +54,7 @@ def test_scatter_mean_equals_upstream_and_restores_it():
 
 @pytest.fixture(scope="module")
 def setup():
-    from foldjet.design.hallucination import targets
+    from foldjet.models.design.hallucination import targets
 
     return targets.ef2inv_setup(
         target=Path(os.environ["EF2INV_TARGET"]),
@@ -88,7 +88,7 @@ def _raw(target: str, binder: str):
 
 @needs_release
 def test_device_features_equal_upstream_featuriser(setup):
-    from foldjet.design.hallucination.spec import AA_ALPHABET
+    from foldjet.models.design.hallucination.spec import AA_ALPHABET
 
     complex_ = setup.keep[2]
     rng = np.random.RandomState(3)

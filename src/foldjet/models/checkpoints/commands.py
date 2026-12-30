@@ -42,13 +42,13 @@ weights.help = _group_help()  # the lists come from the catalog `weights list` s
 @click.option("--json", "as_json", is_flag=True, help="Show pinned sources and hashes.")
 def list_weights(*, as_json: bool) -> None:
     """List the models, how each gets its weights and whether they are installed."""
-    from foldjet import paths
     from foldjet.models.checkpoints.download import (
         catalog,
         download_size,
         model_pin,
         native_path,
     )
+    from foldjet.runtime import paths
 
     data = catalog()
     if as_json:
@@ -196,11 +196,11 @@ def download(
     Models you register yourself (`foldjet weights list`) are not downloaded:
     see foldjet weights register.
     """
-    from foldjet import paths
     from foldjet.models.checkpoints.download import (
         catalog,
         download_weights,
     )
+    from foldjet.runtime import paths
 
     data = catalog()
     selected = _select_models(

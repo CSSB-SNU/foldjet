@@ -3,8 +3,8 @@
 import pytest
 import torch
 
-from foldjet.design.models import boltzgen
-from foldjet.design.shared import connector
+from foldjet.models.design.models import boltzgen
+from foldjet.models.design.shared import connector
 
 upstream = pytest.importorskip(
     "boltzgen.model.layers.pairformer",
@@ -524,7 +524,7 @@ def _diffusion_modules():
 def test_the_diffusion_blocks_are_upstreams_own_parameters():
     """Every leaf of the engine's token / atom DiT blocks IS an upstream parameter (or a row view of ``swish_gate``), and the one
     upstream leaf with no engine slot is the pair LayerNorm's offset."""
-    from foldjet.design import boltzgen_step
+    from foldjet.models.design import boltzgen_step
 
     score, cond = _diffusion_modules()
     token = boltzgen_step.engine_token_stack(
@@ -550,7 +550,7 @@ def test_the_diffusion_blocks_are_upstreams_own_parameters():
 
 def test_the_engine_blocks_compute_the_upstream_layer():
     """With the leaves tied, the engine's reference (``pytorch``) block equals upstream's own ``DiffusionTransformerLayer``."""
-    from foldjet.design import boltzgen_step
+    from foldjet.models.design import boltzgen_step
 
     score, cond = _diffusion_modules()
     token = boltzgen_step.engine_token_stack(

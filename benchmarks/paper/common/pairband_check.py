@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE.parents[2] / "benchmarks/5i28_ff"))
 import run_5i28_ff as H  # noqa: E402
 
 import foldjet as ff  # noqa: E402
-import foldjet.modules.dense.diffusion_head as dh  # noqa: E402
+import foldjet.models.modules.dense.diffusion_head as dh  # noqa: E402
 
 if args.fraction is not None:
     dh.PAIR_BAND_FREE_FRACTION = args.fraction

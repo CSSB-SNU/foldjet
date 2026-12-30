@@ -157,8 +157,8 @@ def main() -> int:
             },
         }
     else:
-        from foldjet.design.models.caliby import generate
-        from foldjet.design.shared.structure import read_structure
+        from foldjet.models.design.models.caliby import generate
+        from foldjet.models.design.shared.structure import read_structure
 
         structure = read_structure(a.input)
         model = generate.load_model(

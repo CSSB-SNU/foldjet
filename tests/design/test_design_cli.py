@@ -2,8 +2,8 @@
 
 from click.testing import CliRunner
 
-from foldjet.design import cli
-from foldjet.design.cli import commands as old
+from foldjet.models.design import cli
+from foldjet.models.design.cli import commands as old
 
 
 def _names(command):

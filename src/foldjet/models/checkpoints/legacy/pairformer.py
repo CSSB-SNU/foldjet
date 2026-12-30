@@ -27,7 +27,7 @@ from foldjet.models.checkpoints.legacy.transformer import SelfAttention
 from foldjet.models.checkpoints.legacy.triangle_multiplication import (
     TriangleMultiplication,
 )
-from foldjet.modules.dense.spec import ALPHAFOLD3, DenseSpec
+from foldjet.models.modules.dense.spec import ALPHAFOLD3, DenseSpec
 
 
 def _add_pair_track(
@@ -170,7 +170,7 @@ class PairformerBlock(nn.Module):
         seq_mask: torch.Tensor | None,
         extra_pair_bias: torch.Tensor | None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        """Run this block for :func:`foldjet.modules.engine.graph.run_block`.
+        """Run this block for :func:`foldjet.models.modules.engine.graph.run_block`.
 
         The dense calling convention.
         """

@@ -1,6 +1,6 @@
 """The runtime does not import gemmi, biotite, atomworks, BioMol, DataCooker, Biopython or ProDy.
 
-FoldJet reads, writes and edits structures on its own native core (``foldjet.structure``). A module may import one of these packages
+FoldJet reads, writes and edits structures on its own native core (``foldjet.data.structure``). A module may import one of these packages
 only if it is listed in :data:`ALLOWED` with the reason; a new import anywhere else fails this test. The list is the debt: each line is
 a place that still needs the core to grow (or a build tool that runs once, never during a fold or a design run).
 """
@@ -37,7 +37,7 @@ ALLOWED: dict[str, str] = {
     "data/ccd/build.py": BUILD,
     "data/ccd/mol.py": BIOMOL,
     "data/inputs/template_mol.py": BIOMOL,
-    "eval/structure.py": REFERENCE,
+    "runtime/eval/structure.py": REFERENCE,
 }
 
 

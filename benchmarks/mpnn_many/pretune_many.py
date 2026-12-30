@@ -22,8 +22,8 @@ _pretune.install_shape_recorder()  # before any kernel module binds _shape_key's
 
 from foldjet_engine.kernels import _launch_config  # noqa: E402
 
-from foldjet.design import inputs, mpnn, mpnn_batch  # noqa: E402
-from foldjet.design._prefetch import read_backbone  # noqa: E402
+from foldjet.models.design import inputs, mpnn, mpnn_batch  # noqa: E402
+from foldjet.models.design._prefetch import read_backbone  # noqa: E402
 
 #: (kind, backbones, sequences or orders, items per group; 0 = the command's default)
 PLAN = (

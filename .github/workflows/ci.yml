@@ -42,12 +42,12 @@ jobs:
       - name: Public API typecheck
         run: >-
           pixi run npx --yes --package pyright@1.1.414 pyright
-          src/foldjet/__init__.py src/foldjet/api.py src/foldjet/inputs.py
-          src/foldjet/result.py src/foldjet/stages.py
-          src/foldjet/lifecycle.py src/foldjet/errors.py src/foldjet/prediction.py
+          src/foldjet/__init__.py src/foldjet/api.py src/foldjet/runtime/inputs.py
+          src/foldjet/runtime/result.py src/foldjet/runtime/stages.py
+          src/foldjet/runtime/lifecycle.py src/foldjet/errors.py src/foldjet/runtime/prediction.py
           src/foldjet/gpu.py src/foldjet/cli.py
-          src/foldjet/design/__init__.py src/foldjet/design/api.py
-          src/foldjet/design/shared/registry.py
+          src/foldjet/models/design/__init__.py src/foldjet/models/design/api.py
+          src/foldjet/models/design/shared/registry.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

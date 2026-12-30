@@ -24,9 +24,9 @@ AA = "ARNDCQEGHILKMFPSTWYV"
 
 @pytest.fixture(scope="module")
 def parts():
-    from foldjet.design.hallucination import targets
-    from foldjet.design.hallucination.ef2inv_device import DeviceComplex
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.design.hallucination import targets
+    from foldjet.models.design.hallucination.ef2inv_device import DeviceComplex
+    from foldjet.models.modules.dense.spec import SPECS
 
     device = torch.device("cuda")
     chain = targets.read_chain(os.environ["EF2INV_TARGET"], "A")
@@ -55,7 +55,7 @@ def _random_binder(seed: int) -> str:
 @needs_release
 @pytest.mark.parametrize("seed", [0, 1, 2])
 def test_device_features_equal_featuriser(parts, seed):
-    from foldjet.design.hallucination.ef2inv_device import device_features_equal
+    from foldjet.models.design.hallucination.ef2inv_device import device_features_equal
 
     target, featurise, complex_ = parts
     binder = _random_binder(seed)
@@ -67,7 +67,7 @@ def test_device_features_equal_featuriser(parts, seed):
 
 @needs_release
 def test_every_amino_acid_alone_and_terminal(parts):
-    from foldjet.design.hallucination.ef2inv_device import device_features_equal
+    from foldjet.models.design.hallucination.ef2inv_device import device_features_equal
 
     target, featurise, complex_ = parts
     for letter in AA:  # each letter in the interior and in the C-terminal position, glycine and tryptophan included
@@ -125,7 +125,7 @@ def test_ssm_state_in_graph_is_a_truncated_normal_without_a_host_read():
     """The capturable draw is ``AlphaFold3._ssm_state``'s distribution: truncated at 3 std, std ~ sqrt(2 / 5c), reproducible per seed."""
     from types import SimpleNamespace
 
-    from foldjet.design.hallucination import targets
+    from foldjet.models.design.hallucination import targets
 
     channels = 64
     model = SimpleNamespace(

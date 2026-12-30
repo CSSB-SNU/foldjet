@@ -1,10 +1,10 @@
-"""Agreement of foldjet.eval.ranking with a reference ranking table on saved FoldBench predictions.
+"""Agreement of foldjet.runtime.eval.ranking with a reference ranking table on saved FoldBench predictions.
 
 The reference CSV holds AlphaFold3's own confidence terms (fraction_disordered / has_clash, computed once in the af3_jax kit's stock
 environment): columns target,seed,sample,ptm_iptm,fraction_disordered,has_clash,ranking_score_af3,error. Every sample CIF
 PRED_DIR/<target>/<target>_seed<S>_sample<K>_pred.cif is first given back FoldJet's own chain ids (fb_io.to_foldjet_ids: the files of
 the 2026-11 runs were renamed by a writer that left some per-entity tables, e.g. pdbx_poly_seq_scheme, naming other chains), i.e. the
-CIF FoldJet wrote, then ranked by foldjet.eval.ranking and compared: fraction_disordered (|d| <= 1e-9 counts as equal), has_clash,
+CIF FoldJet wrote, then ranked by foldjet.runtime.eval.ranking and compared: fraction_disordered (|d| <= 1e-9 counts as equal), has_clash,
 and the top-1 (seed, sample) per target. Writes one row per sample to OUT_CSV.
 
     python verify_ranking.py REF_CSV PRED_DIR OUT_CSV [WORKERS] [MAX_TARGETS] [OFFSET]
@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 def _one(job: tuple[str, str, str, str]) -> tuple:
     import fb_io
 
-    from foldjet.eval import ranking
+    from foldjet.runtime.eval import ranking
 
     try:
         atoms = ranking.read_sample(fb_io.to_foldjet_ids(Path(job[3]).read_text())[0])

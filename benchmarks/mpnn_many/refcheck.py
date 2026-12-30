@@ -15,10 +15,10 @@ import sys
 
 import numpy as np
 import torch
-from foldjet.design import inputs, mpnn, mpnn_batch
-from foldjet.design._prefetch import read_backbone
-from foldjet.design.structure import ALPHABET
-from foldjet.design.sequence.core import (
+from foldjet.models.design import inputs, mpnn, mpnn_batch
+from foldjet.models.design._prefetch import read_backbone
+from foldjet.models.design.structure import ALPHABET
+from foldjet.models.design.sequence.core import (
     counted_positions,
     decoding_orders,
     encode,

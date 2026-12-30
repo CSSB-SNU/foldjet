@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from foldjet.design.hallucination import designs, handoff
-from foldjet.design.models.mpnn import settings as mpnn_settings
-from foldjet.design.shared import fused
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.hallucination import designs, handoff
+from foldjet.models.design.models.mpnn import settings as mpnn_settings
+from foldjet.models.design.shared import fused
+from foldjet.models.design.shared.structure import read_structure
 
 
 def _payload(length_target=14, length_binder=9, seed=0, holes=True):
@@ -104,7 +104,7 @@ def test_atom_interface_is_any_heavy_atom_within_the_distance_of_the_other_chain
 
 
 def test_atom_interface_needs_atoms():
-    from foldjet.design.shared.structure import Structure
+    from foldjet.models.design.shared.structure import Structure
 
     bare = Structure(
         backbone=np.zeros((2, 4, 3), np.float32),
@@ -156,7 +156,7 @@ def test_the_models_upstream_rows_fill_the_settings(model, variant, num, omit):
 def test_the_runner_refuses_models_without_coordinates():
     import rich_click as click
 
-    from foldjet.design.hallucination import runner
+    from foldjet.models.design.hallucination import runner
 
     for model in ("boltzdesign1", "ef2inv"):
         with pytest.raises(

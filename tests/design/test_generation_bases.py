@@ -1,4 +1,4 @@
-"""The shared bases of the generative models (``foldjet.design.generation.sampler_base`` / ``sequence_base``). CPU only."""
+"""The shared bases of the generative models (``foldjet.models.design.generation.sampler_base`` / ``sequence_base``). CPU only."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.generation import sampler_base, sequence_base
-from foldjet.design.generation.native import GeneratedDesign
+from foldjet.models.design.generation import sampler_base, sequence_base
+from foldjet.models.design.generation.native import GeneratedDesign
 
 
 def test_round_up_is_the_one_bucket_rounding() -> None:

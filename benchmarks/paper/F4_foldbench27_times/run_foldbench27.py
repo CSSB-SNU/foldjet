@@ -40,7 +40,7 @@ if _arm in ffpaper.ARMS:
 import yaml  # noqa: E402
 
 import foldjet as ff  # noqa: E402
-from foldjet import paths  # noqa: E402
+from foldjet.runtime import paths  # noqa: E402
 
 FB = Path(os.environ.get("FB_ROOT", Path.home() / "data/foldbench"))
 RF3_EXTRA = {"debug": {"dense_spec_override": {"use_input_templates": True}}}

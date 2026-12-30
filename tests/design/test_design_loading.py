@@ -1,9 +1,9 @@
-"""``foldjet.design.shared.loading``: no initialiser stays switched off; a CPU run starts no thread."""
+"""``foldjet.models.design.shared.loading``: no initialiser stays switched off; a CPU run starts no thread."""
 
 import pytest
 import torch
 
-from foldjet.design.shared.loading import meta_build, warm_the_card
+from foldjet.models.design.shared.loading import meta_build, warm_the_card
 
 
 def test_meta_build_draws_nothing_and_restores_the_initialisers():

@@ -12,8 +12,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from foldjet.diffusion.edm.sampling import EulerSampler
 from foldjet.models import sampler_graph
+from foldjet.models.diffusion.edm.sampling import EulerSampler
 from foldjet.train import rollout_graph, step
 from foldjet.train.config import TrainConfig
 from foldjet.train.rollout_graph import RolloutGraph, _Entry, graph_key, graph_tree

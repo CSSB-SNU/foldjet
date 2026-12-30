@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from foldjet.modules import language_model as lm
+from foldjet.models.modules import language_model as lm
 
 N_LAYERS, D = 3, 8
 

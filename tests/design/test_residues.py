@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from foldjet.design.hallucination.designs import atom_table
-from foldjet.design.shared import residues
-from foldjet.structure import pdb_bytes
+from foldjet.data.structure import pdb_bytes
+from foldjet.models.design.hallucination.designs import atom_table
+from foldjet.models.design.shared import residues
 
 _AA = "ARNDCQEGHILKMFPSTWYV"
 _THREE = [
@@ -60,7 +60,7 @@ def test_atom_table_matches_the_old_loop() -> None:
         "target_len": 9,
     }
     new = pdb_bytes(atom_table(payload))
-    from foldjet.structure import build_atom_table
+    from foldjet.data.structure import build_atom_table
 
     starts = np.cumsum([0, 9, len(aatype) - 9])
     rows = []
@@ -88,13 +88,13 @@ def test_atom_table_matches_the_old_loop() -> None:
 
 
 def test_apnovo_write_complex_matches_the_old_loop(tmp_path) -> None:
-    from foldjet.design.models.apnovo.constants import AA_THREE, ATOM37
-    from foldjet.design.models.apnovo.ligand import (
+    from foldjet.data.structure import build_atom_table, write_pdb
+    from foldjet.models.design.models.apnovo.constants import AA_THREE, ATOM37
+    from foldjet.models.design.models.apnovo.ligand import (
         INCLUDED_ELEMENTS,
         NUM_PROTEIN_TYPES,
     )
-    from foldjet.design.models.apnovo.postprocess import write_complex
-    from foldjet.structure import build_atom_table, write_pdb
+    from foldjet.models.design.models.apnovo.postprocess import write_complex
 
     length = 14
     positions, mask, _ = _random_complex(1, length)

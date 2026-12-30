@@ -18,7 +18,7 @@ from pathlib import Path
 from foldjet.data.ccd import prebuilt
 from foldjet.data.ccd.build import prepare
 from foldjet.models.checkpoints.download import NetworkUnavailableError
-from foldjet.progress import spinner
+from foldjet.runtime.progress import spinner
 
 #: The wwPDB chemical component dictionary every released FoldJet database was built
 #: from (the copy in Hugging Face aurekaresearch/OpenDDE at this revision). The hash

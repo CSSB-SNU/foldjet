@@ -22,6 +22,6 @@ ruff format --check src tests tools scripts
 pytest tests -m 'not checkpoints' -q
 ```
 
-- Keep public imports lightweight (`import foldjet` and `import foldjet.design` must stay fast and free of eager CUDA initialization).
+- Keep public imports lightweight (`import foldjet` and `import foldjet.models.design` must stay fast and free of eager CUDA initialization).
 - Update `--help` text and docs when adding or changing CLI options or public Python APIs.
 - Add unit tests for new behavior or bug fixes.

@@ -134,8 +134,8 @@ again skips every target with `done` or `failed/marker` (delete `failed/` to ret
 
 ## Custom output layouts
 
-The worker writes through a layout object (`python -m foldjet.batch.worker --layout module:Class`; default
-`foldjet.batch.layout:StandardLayout`). The FoldBench runner uses its own (`benchmarks/foldbench/fb_layout.py`: FoldBench chain ids,
-its `ranking.csv` and `run.json`), through `foldjet.batch.runner.run` directly. Modules: `foldjet.batch` (inputs, sizes, `predict_batch`),
+The worker writes through a layout object (`python -m foldjet.runtime.batch.worker --layout module:Class`; default
+`foldjet.runtime.batch.layout:StandardLayout`). The FoldBench runner uses its own (`benchmarks/foldbench/fb_layout.py`: FoldBench chain ids,
+its `ranking.csv` and `run.json`), through `foldjet.runtime.batch.runner.run` directly. Modules: `foldjet.runtime.batch` (inputs, sizes, `predict_batch`),
 `.runner` (parent process: scheduling, workers, failures), `.worker` (one GPU), `.schedule` (scheduler, cost model, dry-run simulation),
 `.sizes` (token / atom estimate), `.layout` (outputs), `.cli`.

@@ -49,7 +49,7 @@ def test_no_file_is_named_after_a_model():
     exempt = [
         root / "models" / "architectures",
         root / "models" / "checkpoints" / "converters",
-        root / "design",
+        root / "models" / "design",
     ]
     offenders = [
         path
@@ -65,8 +65,8 @@ def test_no_file_is_named_after_a_model():
     [
         "foldjet.data.features.protenix_constants",
         "foldjet.data.features.opendde_tokenizer",
-        "foldjet.eval.protenix_clash",
-        "foldjet.modules.ops.opendde_layer_norm",
+        "foldjet.runtime.eval.protenix_clash",
+        "foldjet.models.modules.ops.opendde_layer_norm",
     ],
 )
 def test_retired_modules_are_not_compatibility_wrappers(module):

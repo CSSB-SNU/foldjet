@@ -16,8 +16,8 @@ from support import REFERENCE_ROOT, production_module
 from foldjet.data.features.dense import Templates
 from foldjet.models.checkpoints.legacy import _DenseBlocks
 from foldjet.models.checkpoints.legacy.reference.composition import msa_row_update
-from foldjet.modules.engine import graph as engine_graph
-from foldjet.modules.engine.configure import activation_autocast, configure_model
+from foldjet.models.modules.engine import graph as engine_graph
+from foldjet.models.modules.engine.configure import activation_autocast, configure_model
 
 GPU_PARITY = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="AF-family GPU parity"

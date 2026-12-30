@@ -12,7 +12,7 @@ import pytest
 
 from foldjet.models.checkpoints import converters
 from foldjet.models.checkpoints.converters import esmfold2
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def _random(*shape: int, seed: int = 0) -> np.ndarray:

@@ -13,10 +13,10 @@ from pathlib import Path
 
 import torch
 
-from foldjet.design.models.caliby import generate
-from foldjet.design.models.caliby import run as caliby_run
-from foldjet.design.shared.inputs import Options
-from foldjet.design.shared.structure import read_structure
+from foldjet.models.design.models.caliby import generate
+from foldjet.models.design.models.caliby import run as caliby_run
+from foldjet.models.design.shared.inputs import Options
+from foldjet.models.design.shared.structure import read_structure
 
 p = argparse.ArgumentParser()
 p.add_argument("directory")

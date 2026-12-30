@@ -11,8 +11,15 @@ from pathlib import Path
 
 import numpy as np
 
-import foldjet.structure._lib as L
-from foldjet.structure import cifdict, geom, read_cif, read_pdb, write_cif, write_pdb
+import foldjet.data.structure._lib as L
+from foldjet.data.structure import (
+    cifdict,
+    geom,
+    read_cif,
+    read_pdb,
+    write_cif,
+    write_pdb,
+)
 
 CIF = """data_x
 #
@@ -60,7 +67,7 @@ def main() -> None:
         }
     )
     assert loaded and all(str(root / "_native") in p for p in loaded), loaded
-    print("foldjet.structure._lib:", L.__file__)
+    print("foldjet.data.structure._lib:", L.__file__)
     print("level:", level, "| io.native_level honoured via _order()")
     for p in loaded:
         print("mapped:", p)

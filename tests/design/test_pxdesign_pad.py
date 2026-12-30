@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from foldjet.design import pxdesign_pad as pp
+from foldjet.models.design import pxdesign_pad as pp
 
 
 def _example(n: int, a: int) -> tuple[dict, dict]:

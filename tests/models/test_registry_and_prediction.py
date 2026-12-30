@@ -13,7 +13,7 @@ from foldjet.models import (
     known_models,
     registered_models,
 )
-from foldjet.prediction import Prediction
+from foldjet.runtime.prediction import Prediction
 
 
 def test_prediction_rejects_a_squeezed_sample_axis():

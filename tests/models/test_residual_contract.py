@@ -35,8 +35,8 @@ MODELS = REPOSITORY_ROOT / "src" / "foldjet"
 ALLOWED = {
     # AF3 Evoformer keeps GridSelfAttention raw deltas; these are not engine
     # TriangleAttention modules (which already own their residual).
-    "modules/dense/pairformer.py:pair_attention1",
-    "modules/dense/pairformer.py:pair_attention2",
+    "models/modules/dense/pairformer.py:pair_attention1",
+    "models/modules/dense/pairformer.py:pair_attention2",
     # A projection add, not an op residual: single features broadcast into the
     # token track (AF3 diffusion conditioning).
     "modules/sequence/diffusion.py:single_to_token",
@@ -115,12 +115,11 @@ def find_self_residuals(source: str) -> list[tuple[int, str]]:
 def test_every_self_residual_is_classified():
     unlisted = []
     for path in sorted(
-        list((MODELS / "models").rglob("*.py"))
-        + [
+        [
             path
-            for path in (MODELS / "modules").rglob("*.py")
-            # install/ and math/ are the residual-owning composition layer.
-            if not {"engine", "reference", "esmc"} & set(path.relative_to(MODELS).parts)
+            for path in (MODELS / "models").rglob("*.py")
+            if not {"design", "diffusion", "engine", "reference", "esmc"}
+            & set(path.relative_to(MODELS).parts)
         ]
     ):
         for line, callee in find_self_residuals(path.read_text()):

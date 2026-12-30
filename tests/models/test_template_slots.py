@@ -6,8 +6,8 @@ import torch
 
 from foldjet.data.features.dense import Templates
 from foldjet.data.features.dense_conventions import _GAP_RESTYPE
-from foldjet.modules.dense.fused_template import FusedTemplateEmbedding
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense.fused_template import FusedTemplateEmbedding
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def _empty(slots: int, tokens: int) -> Templates:

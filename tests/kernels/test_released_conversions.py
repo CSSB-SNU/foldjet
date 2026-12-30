@@ -30,10 +30,12 @@ from foldjet.models.checkpoints.legacy.transformer import DiffusionTransformer
 from foldjet.models.checkpoints.legacy.triangle_multiplication import (
     TriangleMultiplication,
 )
-from foldjet.modules.dense.diffusion_transformer import DiffusionCrossAttTransformer
-from foldjet.modules.dense.spec import ALPHAFOLD3, SPECS
-from foldjet.modules.engine import modules as factory
-from foldjet.modules.engine.transformers import atom_dit_stack, token_dit_stack
+from foldjet.models.modules.dense.diffusion_transformer import (
+    DiffusionCrossAttTransformer,
+)
+from foldjet.models.modules.dense.spec import ALPHAFOLD3, SPECS
+from foldjet.models.modules.engine import modules as factory
+from foldjet.models.modules.engine.transformers import atom_dit_stack, token_dit_stack
 
 L = 12
 

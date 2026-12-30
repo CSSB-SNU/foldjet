@@ -33,7 +33,10 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from foldjet.config import get_config
-from foldjet.modules.engine.configure import activation_autocast, diffusion_autocast
+from foldjet.models.modules.engine.configure import (
+    activation_autocast,
+    diffusion_autocast,
+)
 from foldjet.train.loss import atom_weights, bond_loss, diffusion_mse, distogram_loss
 from foldjet.train.loss.confidence import confidence_loss, confidence_targets
 from foldjet.train.loss.diffusion import random_rotation_translation, sample_sigma

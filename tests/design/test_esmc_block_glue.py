@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _stack():
-    from foldjet.modules.esmc.modeling import TransformerStack
+    from foldjet.models.modules.esmc.modeling import TransformerStack
 
     torch.manual_seed(0)
     stack = TransformerStack(256, 4, 3, expansion_ratio=8 / 3)
@@ -36,7 +36,7 @@ def _err(a, ref):
 
 @pytest.mark.parametrize("shape", [(4, 62), (1, 37)])
 def test_block_glue_is_as_accurate_as_the_torch_statements(shape, monkeypatch):
-    from foldjet.modules.esmc import modeling
+    from foldjet.models.modules.esmc import modeling
 
     stack = _stack()
     assert stack._fused_serves(
@@ -84,8 +84,8 @@ def test_block_glue_is_not_taken_when_a_weight_needs_a_gradient_or_the_stream_do
 def test_tower_forward_glue_is_as_accurate_as_the_torch_statements(monkeypatch):
     """The folding tower's forward (no gradient, fp32 LayerNorm values as the tower keeps them, two chains under a chain mask, hidden states collected) on the
     block glue, against the module's torch statements, each measured against an fp64 evaluation of the same weights."""
-    from foldjet.modules import language_model
-    from foldjet.modules.esmc import modeling
+    from foldjet.models.modules import language_model
+    from foldjet.models.modules.esmc import modeling
 
     stack = _stack()
     reference = copy.deepcopy(stack).double()

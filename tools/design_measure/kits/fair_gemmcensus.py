@@ -9,7 +9,7 @@ import sys
 
 from foldjet_engine.kernels.trimul_inproj.cuda import _h100_bmm_rect as R
 
-from foldjet.design.hallucination import loop
+from foldjet.models.design.hallucination import loop
 
 HITS: collections.Counter = collections.Counter()
 _orig_gemm = R._gemm

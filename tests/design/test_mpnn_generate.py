@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from foldjet.design.shared.structure import ALPHABET, read_structure
+from foldjet.models.design.shared.structure import ALPHABET, read_structure
 
 
 @pytest.fixture
@@ -45,7 +45,7 @@ def structure(pdb):
 
 def _model(*, ligand: bool) -> Any:
     pytest.importorskip("foldjet_engine.modules.mpnn")
-    from foldjet.design.models import mpnn
+    from foldjet.models.design.models import mpnn
 
     torch.manual_seed(0)
     if ligand:
@@ -57,15 +57,15 @@ def _model(*, ligand: bool) -> Any:
 
 def _unbucketed(monkeypatch) -> None:
     """Take the bucket out of both sequence paths, to compare against."""
-    from foldjet.design import mpnn_generate
-    from foldjet.design.models import mpnn
+    from foldjet.models.design import mpnn_generate
+    from foldjet.models.design.models import mpnn
 
     for module in (mpnn, mpnn_generate):
         monkeypatch.setattr(module, "bucketed", lambda s, multiple=64: s)
 
 
 def test_bucketed_pads_to_a_whole_bucket(structure):
-    from foldjet.design.shared.structure import BUCKET, bucketed
+    from foldjet.models.design.shared.structure import BUCKET, bucketed
 
     assert BUCKET == 64
     length = len(structure.sequence)
@@ -88,7 +88,7 @@ def test_bucketed_pads_to_a_whole_bucket(structure):
 
 
 def test_bucketed_leaves_a_whole_bucket_alone(structure):
-    from foldjet.design.shared.structure import bucketed
+    from foldjet.models.design.shared.structure import bucketed
 
     assert bucketed(structure, len(structure.sequence)) is structure
     assert bucketed(structure, 1) is structure
@@ -103,7 +103,7 @@ def test_the_bucket_changes_no_design(structure, ligand, monkeypatch):
     claims about the model, not about the shapes, so the test samples as well as
     taking the argmax.
     """
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     def run() -> list:
         model = _model(ligand=ligand)
@@ -131,7 +131,7 @@ def test_the_bucket_changes_no_design(structure, ligand, monkeypatch):
 
 def test_the_bucket_changes_no_score(structure, monkeypatch):
     """The scoring path pads the same way, to the same numbers."""
-    from foldjet.design.models import mpnn
+    from foldjet.models.design.models import mpnn
 
     def run() -> list:
         model = _model(ligand=False)
@@ -149,7 +149,7 @@ def test_the_bucket_changes_no_score(structure, monkeypatch):
 
 
 def test_fixed_positions(structure):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     fixed = mpnn_generate.fixed_positions(structure, ("A:1,3-5",))
     assert fixed.tolist() == [True, False, True, True, True, False] + [False] * 6
@@ -166,7 +166,7 @@ def test_fixed_positions(structure):
 
 
 def test_logit_bias_and_omission():
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     bias = mpnn_generate.logit_bias(4, amino_acids={"W": 2.0})
     assert bias.shape == (4, 21)
@@ -183,7 +183,7 @@ def test_logit_bias_and_omission():
 
 @pytest.mark.parametrize("ligand", [False, True])
 def test_generate_cpu(structure, ligand):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=ligand)
     designs = mpnn_generate.generate(
@@ -209,9 +209,11 @@ def test_generate_cpu(structure, ligand):
 @pytest.mark.parametrize("ligand", [False, True])
 def test_generate_is_the_scoring_path(structure, ligand):
     """The step's conditional log-probabilities are the teacher-forced ones."""
-    from foldjet.design import mpnn_generate
-    from foldjet.design.models import mpnn
-    from foldjet.design.sequence import core  # the ligand inputs both paths build
+    from foldjet.models.design import mpnn_generate
+    from foldjet.models.design.models import mpnn
+    from foldjet.models.design.sequence import (
+        core,  # the ligand inputs both paths build
+    )
 
     model = _model(ligand=ligand)
     design = mpnn_generate.generate(model, structure, sequences=1, graph=False)[0]
@@ -236,7 +238,7 @@ def test_generate_is_the_scoring_path(structure, ligand):
 
 
 def test_generate_respects_fixed_omitted_and_biased(structure):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=False)
     fixed = mpnn_generate.fixed_positions(structure, ("A:1-6",))
@@ -258,7 +260,7 @@ def test_generate_respects_fixed_omitted_and_biased(structure):
 
 
 def test_generate_argmax_is_deterministic(structure):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=False)
     orders = np.stack([np.arange(len(structure.sequence))[::-1]] * 2)
@@ -275,7 +277,7 @@ def test_generate_argmax_is_deterministic(structure):
 
 
 def test_generate_batches_agree_with_one_call(structure):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=False)
     orders = np.stack(
@@ -304,7 +306,7 @@ def test_capture_is_thread_local(structure):
         pytest.skip("the capture needs a CUDA GPU")
     import threading
 
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=False).cuda()
     stop, failures = threading.Event(), []
@@ -331,7 +333,7 @@ def test_capture_is_thread_local(structure):
 
 
 def test_generate_rejects_bad_arguments(structure):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=False)
     with pytest.raises(ValueError, match="no such chain"):
@@ -351,7 +353,7 @@ def test_generate_rejects_bad_arguments(structure):
 
 
 def test_fasta(structure):
-    from foldjet.design import mpnn_generate
+    from foldjet.models.design import mpnn_generate
 
     model = _model(ligand=False)
     designs = mpnn_generate.generate(model, structure, sequences=2, graph=False)

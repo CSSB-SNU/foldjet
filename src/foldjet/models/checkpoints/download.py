@@ -24,7 +24,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from foldjet import paths
 from foldjet.models.checkpoints import DEFAULT_FILES, NATIVE_FILES
 from foldjet.models.checkpoints.lock import (
     CheckpointMismatchError,
@@ -32,7 +31,8 @@ from foldjet.models.checkpoints.lock import (
     accepted_pins,
     sha256,
 )
-from foldjet.progress import bar, spinner
+from foldjet.runtime import paths
+from foldjet.runtime.progress import bar, spinner
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence

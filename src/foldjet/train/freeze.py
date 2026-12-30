@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
     from torch import nn
 
-    from foldjet.modules.dense.spec import DenseSpec
+    from foldjet.models.modules.dense.spec import DenseSpec
 
 from foldjet.train.config import LossWeights
 

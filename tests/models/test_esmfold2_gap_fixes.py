@@ -13,9 +13,9 @@ import pytest
 import torch
 
 from foldjet.data.features import dense as features
-from foldjet.modules.dense import featurization, head
-from foldjet.modules.dense.head import ConfidenceHead, ConfidenceReembedding
-from foldjet.modules.dense.spec import SPECS
+from foldjet.models.modules.dense import featurization, head
+from foldjet.models.modules.dense.head import ConfidenceHead, ConfidenceReembedding
+from foldjet.models.modules.dense.spec import SPECS
 
 
 def _tokens(n: int = 12, chains: int = 3) -> features.TokenFeatures:

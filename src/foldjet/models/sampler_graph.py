@@ -31,14 +31,14 @@ from typing import TYPE_CHECKING, Any, cast
 import torch
 
 from foldjet.models.execution import _flatten, _map, capture_graph
-from foldjet.modules.engine import capture as engine_capture
-from foldjet.utils import seed as seedlib
+from foldjet.models.modules.engine import capture as engine_capture
+from foldjet.runtime.utils import seed as seedlib
 
 if TYPE_CHECKING:
     import contextlib
     from collections.abc import Callable
 
-    from foldjet.diffusion.edm.sampling import EulerSampler
+    from foldjet.models.diffusion.edm.sampling import EulerSampler
 
 #: Eager steps run before the capture (kernels autotune, caches fill); their random
 #:numbers are rolled back.
@@ -116,7 +116,7 @@ def _rigid_glue(
     config = sampler.config
     if rigid_mask is None or config.batched_sigma or coordinate_dims != 2:
         return None
-    from foldjet.modules.engine.sampler_ops import (
+    from foldjet.models.modules.engine.sampler_ops import (
         augment_align,
     )
 

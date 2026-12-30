@@ -12,8 +12,8 @@ import pytest
 import torch
 from torch import nn
 
-from foldjet.modules.engine import modules, policy
-from foldjet.modules.engine.backends import BackendPlan, BackendUnsupportedError
+from foldjet.models.modules.engine import modules, policy
+from foldjet.models.modules.engine.backends import BackendPlan, BackendUnsupportedError
 
 
 def _kernel_backend(module: nn.Module) -> str:
@@ -139,7 +139,7 @@ def test_the_plan_gives_each_op_module_a_backend_and_keeps_composites_on_pytorch
 
 
 def test_the_pairformer_block_stays_on_pytorch_and_its_children_are_planned_alone():
-    from foldjet.modules.engine.pairformer import pairformer_block
+    from foldjet.models.modules.engine.pairformer import pairformer_block
 
     model = nn.Module()
     model.block = pairformer_block(
@@ -166,8 +166,8 @@ def test_the_pairformer_block_stays_on_pytorch_and_its_children_are_planned_alon
 @pytest.mark.parametrize("compile_", [False, True])
 def test_the_token_dit_stack_graph_replays_the_eager_result(compile_):
     from foldjet.models.execution import ExecutedCallable
-    from foldjet.modules.engine.configure import configure_model
-    from foldjet.modules.engine.transformers import token_dit_stack
+    from foldjet.models.modules.engine.configure import configure_model
+    from foldjet.models.modules.engine.transformers import token_dit_stack
 
     torch.manual_seed(7)
     stack = token_dit_stack(

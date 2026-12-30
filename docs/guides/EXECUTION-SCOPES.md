@@ -62,7 +62,7 @@ capture nothing may synchronise with the host or copy from pageable host memory:
 - No `torch.tensor(...)`, `new_tensor(...)`, `torch.as_tensor(...)` or `table.to(device)` of a host
   value per call, and no `tensor[idx] = 1.0` with a Python scalar (the scalar is a CPU tensor).
   Use a device scalar (`torch.ones((), device=...)`, `torch.full_like`), `x.zero_()`, or a constant
-  table placed once by `foldjet.utils.device_constants.on_device` / `built_on_device`. The warmup
+  table placed once by `foldjet.runtime.utils.device_constants.on_device` / `built_on_device`. The warmup
   calls fill that cache before the capture starts.
 - Host randomness (the MC-dropout coin in `AlphaFold3.forward`, the sampler's noise) stays outside
   the wrapped callables.

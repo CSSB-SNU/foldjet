@@ -11,7 +11,7 @@ pytest.importorskip(
 from boltzgen.model.loss import diffusion as upstream_loss
 from boltzgen.model.modules.encoders import RelativePositionEncoder
 
-from foldjet.design.models.boltzgen import syncfree
+from foldjet.models.design.models.boltzgen import syncfree
 
 
 def _feats(batch: int, tokens: int, *, cyclic: bool) -> dict[str, torch.Tensor]:

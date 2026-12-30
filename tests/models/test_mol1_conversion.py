@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from foldjet.models.checkpoints.converters import mol1
-from foldjet.modules.dense.spec import SPECS, spec_for
+from foldjet.models.modules.dense.spec import SPECS, spec_for
 
 C, S, HEADS = 8, 6, 2
 

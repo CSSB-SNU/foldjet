@@ -13,7 +13,7 @@ import torch
 from foldjet.models.io.paths import output_directory, run_directory
 
 if TYPE_CHECKING:
-    from foldjet.prediction import Prediction
+    from foldjet.runtime.prediction import Prediction
 
 
 def cpu_tree(value: Any) -> Any:
@@ -156,7 +156,7 @@ def write_output(
     if payload.get("ptm") is not None:
         # AlphaFold 3's sample ranking rule (pTM/ipTM + 0.5 fraction_disordered
         # - 100 has_clash, DSSP-style accessibility); coordinates are untouched.
-        from foldjet.eval.ranking import rank_samples
+        from foldjet.runtime.eval.ranking import rank_samples
 
         samples, best = rank_samples(
             result.cifs,

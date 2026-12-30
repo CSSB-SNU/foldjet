@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from foldjet.design.models.pxdesign import core
+from foldjet.models.design.models.pxdesign import core
 
 
 def _inputs(seed: int) -> tuple:

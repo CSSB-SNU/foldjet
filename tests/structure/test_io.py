@@ -7,8 +7,8 @@ import gzip
 import numpy as np
 import pytest
 
-from foldjet.structure import read_cif, read_pdb, write_cif, write_pdb
-from foldjet.structure.io import read_cif_block
+from foldjet.data.structure import read_cif, read_pdb, write_cif, write_pdb
+from foldjet.data.structure.io import read_cif_block
 
 CIF = """data_one
 #

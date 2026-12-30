@@ -1,4 +1,4 @@
-"""FoldBench end to end on N GPUs with one command: `foldjet.batch` (the bucket-affine scheduler + one worker per GPU) with the FoldBench layout.
+"""FoldBench end to end on N GPUs with one command: `foldjet.runtime.batch` (the bucket-affine scheduler + one worker per GPU) with the FoldBench layout.
 
   run_py.sh fb_multi.py MODEL TARGETS_FILE SPEC_DIR OUT_DIR [--gpus 0,1] [--lookahead 2] [--order total|largest] [worker args, e.g. --recycles 11]
 
@@ -6,7 +6,7 @@ FoldBench-specific here: the size table (fast_sort: exact AF3 tokens / atoms of 
 the spec files), the cost estimate from the measured seconds of earlier runs (foldbench_cost_s.tsv), the runner's defaults (5 trunk seeds
 42,66,101,2024,8888 x 5 samples, 200 steps, trunk_seeds grouped by 5 up to 512 tokens, bf16 + compile + CUDA graphs, scope trunk) and the
 output layout (fb_layout.py: CIFs with FoldBench chain ids, ranking.csv, run.json, done). Scheduling, failures, resume and small-target
-concurrency: `foldjet.batch.runner`. Every unknown option goes to the workers (`python -m foldjet.batch.worker --help`).
+concurrency: `foldjet.runtime.batch.runner`. Every unknown option goes to the workers (`python -m foldjet.runtime.batch.worker --help`).
 Per target: CIFs, ranking.csv, run.json, done (README.md). Parent events: OUT/multi_events.log; per-target rows:
 OUT/multi_targets.tsv; summary: OUT/multi_summary.json; worker logs: OUT/workers/w{k}_{incarnation}.log.
 PYTORCH_CUDA_ALLOC_CONF defaults to expandable_segments:True (the FoldJet default, applied at `import foldjet`; a value set by the user is kept)."""
@@ -19,7 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from foldjet.batch import runner, schedule
+from foldjet.runtime.batch import runner, schedule
 
 #: the FoldBench runner's worker defaults (the package worker's own defaults are `foldjet fold`'s)
 WORKER_DEFAULTS = {

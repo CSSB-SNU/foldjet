@@ -78,7 +78,7 @@ def dimensions(state: State) -> dict[str, int]:
 
 def check(model: str, dims: dict[str, int]) -> None:
     """Refuse a checkpoint whose shape is not FoldJet's ``model`` graph."""
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.spec import SPECS
 
     spec = SPECS[model]
     release.check_dimensions(

@@ -15,8 +15,8 @@ from foldjet.models.config import (
     OutputConfig,
 )
 from foldjet.models.io.paths import output_directory, run_directory
+from foldjet.models.modules.engine.backends import BACKENDS
 from foldjet.models.msa_policy import PREPARED_ROWS
-from foldjet.modules.engine.backends import BACKENDS
 
 if TYPE_CHECKING:
     from pathlib import Path

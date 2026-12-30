@@ -8,7 +8,7 @@ import torch
 
 from foldjet.data.features.dense_conventions import centre_conformers
 from foldjet.models import entry, is_dense, registered_models
-from foldjet.modules.dense.spec import ALPHAFOLD3, SPECS
+from foldjet.models.modules.dense.spec import ALPHAFOLD3, SPECS
 
 
 def _meta_model(family: str) -> torch.nn.Module:
@@ -134,7 +134,7 @@ def test_rosettafold3_declares_its_attention_and_template_conventions():
 
 
 def test_masked_global_norm_ignores_padding_and_counts_missing_columns():
-    from foldjet.modules.dense.head import masked_global_norm
+    from foldjet.models.modules.dense.head import masked_global_norm
 
     torch.manual_seed(0)
     real = torch.randn(5, 7)
@@ -156,7 +156,7 @@ def test_openfold3_lineage_writes_each_bond_both_ways():
     """
     from types import SimpleNamespace
 
-    from foldjet.modules.dense.pair_init import BOND_SINGLE, token_bond_types
+    from foldjet.models.modules.dense.pair_init import BOND_SINGLE, token_bond_types
 
     def gather(pairs: list[list[int]]) -> SimpleNamespace:
         return SimpleNamespace(
@@ -277,7 +277,7 @@ def test_rosettafold3_names_ligand_atoms_by_element():
 
 def test_chiral_gradient_is_the_dihedral_error_s_derivative():
     """RoseTTAFold3's closed-form chirality input equals autograd's derivative."""
-    from foldjet.modules.dense.chirality import dihedral_error_gradient
+    from foldjet.models.modules.dense.chirality import dihedral_error_gradient
 
     torch.manual_seed(0)
     xyz = torch.randn(2, 12, 3, dtype=torch.float64)
@@ -308,8 +308,8 @@ def test_confidence_head_sample_chunk_rule():
     """
     import torch
 
-    from foldjet.modules.dense.head import ConfidenceHead
-    from foldjet.modules.dense.spec import SPECS
+    from foldjet.models.modules.dense.head import ConfidenceHead
+    from foldjet.models.modules.dense.spec import SPECS
 
     head = ConfidenceHead(n_pairformer_layers=1).to(torch.bfloat16)
     assert [head.sample_chunk(5, n) for n in (128, 512, 768, 1024, 2048)] == [

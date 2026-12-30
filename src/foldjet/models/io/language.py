@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
-from foldjet.modules import language_model as lm
+from foldjet.models.modules import language_model as lm
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from foldjet.modules.engine.backends import BackendPlan
+    from foldjet.models.modules.engine.backends import BackendPlan
 
 #: Vocabulary and released file name of each tower, by the name a spec declares.
 _TOWERS = {
@@ -48,8 +48,8 @@ def _install_plan(
     161 LayerNorm calls per fold on ``[1, L + 2, 2560]`` bf16).
     ``plan=None``: FoldJet's default plan (``miniworld``), as ``install_engine``.
     """
-    from foldjet.modules.engine.backends import BackendPlan
-    from foldjet.modules.engine.policy import apply_plan
+    from foldjet.models.modules.engine.backends import BackendPlan
+    from foldjet.models.modules.engine.policy import apply_plan
 
     if isinstance(model, torch.nn.Module):
         # what each module connected to, kept for a caller that prints the run's backend line
@@ -145,12 +145,12 @@ def pair_components(
     """The pair shim (beside ``checkpoint``) and the tower, loaded once into ``cache``.
 
     What :func:`pair_representation` runs, for a caller that runs the same two modules inside its own
-    CUDA graph (``foldjet.design.hallucination.ef2inv_device``).
+    CUDA graph (``foldjet.models.design.hallucination.ef2inv_device``).
     """
     # The tower pulls in a pinned Transformers fork; import it only when a
     # family actually asks for one.
     from foldjet.models import checkpoints
-    from foldjet.modules import language_model as tower
+    from foldjet.models.modules import language_model as tower
 
     if checkpoint is None:
         message = f"{name}'s shim lives beside the model's weights; none were given"
@@ -194,7 +194,7 @@ def pair_representation(
     release another's reads correlation 0.03 against its native output, which
     is exactly the mistake one shared filename invites.
     """
-    from foldjet.modules import language_model as tower
+    from foldjet.models.modules import language_model as tower
 
     shim, model = pair_components(
         name, checkpoint, device=aatype.device, dtype=dtype, cache=cache, plan=plan

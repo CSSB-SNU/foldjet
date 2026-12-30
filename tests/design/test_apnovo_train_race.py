@@ -21,8 +21,8 @@ import pytest
 import torch
 from foldjet_engine.modules.apnovo import model as engine_model
 
-from foldjet.design.models.apnovo import train as T
-from foldjet.design.models.apnovo import train_data as D
+from foldjet.models.design.models.apnovo import train as T
+from foldjet.models.design.models.apnovo import train_data as D
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA card needed"

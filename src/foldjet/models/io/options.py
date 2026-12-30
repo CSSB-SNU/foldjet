@@ -11,7 +11,7 @@ import rich_click as click
 
 from foldjet.models import known_models
 from foldjet.models.config.runtime import IMAGE_KINDS
-from foldjet.modules.engine.backends import BACKENDS
+from foldjet.models.modules.engine.backends import BACKENDS
 
 #: Structures sampled when neither the caller nor the input asks for a count. A YAML
 #: spec states its own (``n_diffusion_samples``); a FASTA, a bare command-line sequence

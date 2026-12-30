@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from foldjet.structure.atomarray import BondList
+from foldjet.data.structure.atomarray import BondList
 
 ROWS = np.array([[5, 2, 1], [0, 1, 2], [3, 1, 1], [2, 5, 2], [7, 6, 0], [1, 0, 3]])
 

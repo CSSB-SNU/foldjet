@@ -49,7 +49,7 @@ mask, gradient) is the module's own `unsupported(*args)`, asked at the call.
 | `sampler_ops` | `AugmentNoise`, `AlignEuler`, `PoolAtoms` |
 
 What each backend serves is **derived from the engine classes' `backends` tuples**, never written down here:
-`foldjet.modules.engine.backends.SERVES` maps every op to the policy names some class of it has (`miniworld` when any class has `cuda` or
+`foldjet.models.modules.engine.backends.SERVES` maps every op to the policy names some class of it has (`miniworld` when any class has `cuda` or
 `triton`). The load report records the outcome (below). Composite blocks (`PairformerBlock`, `Pairformer`) stay on `pytorch` themselves and their
 children are set one by one, so an op without a kernel is refused alone instead of taking the whole block down.
 

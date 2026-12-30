@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-generation = pytest.importorskip("foldjet.design.generation")
+generation = pytest.importorskip("foldjet.models.design.generation")
 
 GEN = Path(generation.__file__).parent
 

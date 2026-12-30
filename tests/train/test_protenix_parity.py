@@ -23,10 +23,10 @@ import torch
 from torch import nn
 
 from foldjet.data.constants import atom_types, residue_names
+from foldjet.runtime.utils.atom_layout import GatherInfo
 from foldjet.train import optim, recipes
 from foldjet.train.config import TrainConfig
 from foldjet.train.loss import confidence as conf
-from foldjet.utils.atom_layout import GatherInfo
 
 PY = os.environ.get("FOLDJET_PROTENIX_PY")
 SRC = os.environ.get("FOLDJET_PROTENIX_SRC")

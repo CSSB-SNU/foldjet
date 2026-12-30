@@ -98,7 +98,7 @@ measure it. A field that changes a parameter shape makes the strict weight load 
 ## CUDA allocator: expandable segments by default
 
 `import foldjet` sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` when neither `PYTORCH_CUDA_ALLOC_CONF` nor
-`PYTORCH_ALLOC_CONF` (torch's newer name) is in the environment (`src/foldjet/allocator.py`). A variable that is present is kept as it
+`PYTORCH_ALLOC_CONF` (torch's newer name) is in the environment (`src/foldjet/runtime/allocator.py`). A variable that is present is kept as it
 is, whatever its value: `PYTORCH_CUDA_ALLOC_CONF=` (empty) runs with torch's own defaults, any other value is yours. torch reads the
 variable when its CUDA caching allocator initialises (the first CUDA allocation), so the default takes effect also when `torch` was
 imported first; if CUDA is already initialised when `foldjet` is imported, the same setting is applied to the live allocator and the

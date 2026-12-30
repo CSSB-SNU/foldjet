@@ -1,6 +1,6 @@
 """The distogram folds' trunk plan: how many Pairformer blocks keep their activations."""
 
-from foldjet.design.hallucination import targets
+from foldjet.models.design.hallucination import targets
 
 GIB = 2**30
 

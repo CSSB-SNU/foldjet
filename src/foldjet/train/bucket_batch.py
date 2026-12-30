@@ -54,8 +54,8 @@ from typing import TYPE_CHECKING
 import torch
 import torch.nn.functional as F
 
+from foldjet.runtime.utils import seed as seedlib
 from foldjet.train.data import TrainBatch
-from foldjet.utils import seed as seedlib
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
