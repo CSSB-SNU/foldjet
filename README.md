@@ -55,6 +55,31 @@ Measured end-to-end speedups with `foldjet-engine` CUDA kernels and CUDA graphs 
 
 > Sources: Round 5 multi-repeat final table ([DESIGN-KITS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-KITS.md)) and end-to-end design benchmarks ([design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md)).
 
+### Training (structure prediction & protein design)
+
+Whole-model structure-prediction training (384 tokens / 4,096 atoms, 48 diffusion augmentations, `af3_default` precision, CUDA step graphs):
+
+| Model | GPU | FoldJet (s/example) | vs PyTorch | vs PyTorch + `compile` | vs cuEquivariance + `compile` |
+|---|---|---:|---:|---:|---:|
+| **Protenix v1** | B200 | **0.429 s** | **7.6×** | **4.2×** | **3.9×** |
+| **AlphaFold 3** | B200 | **0.438 s** | **7.5×** | **4.6×** | **4.2×** |
+| **Protenix v1** | H100 | **0.787 s** | **6.6×** | **3.5×** | **2.9×** |
+| **AlphaFold 3** | H100 | **0.812 s** | **6.2×** | **3.7×** | **3.1×** |
+| **Protenix v1** | A100 | **3.291 s** | **2.9×** | **1.9×** | **1.5×** |
+| **AlphaFold 3** | A100 | **3.330 s** | **2.9×** | **1.9×** | **1.5×** |
+| **Protenix v1 / AF3** | RTX 5090 | **1.763 / 1.756 s** | PyTorch OOM | **2.4×** | **1.7×** |
+
+Protein-design training (`foldjet design train`):
+
+| Model | GPU | Upstream | FoldJet | Speedup | Steady GPU Util |
+|---|---|---:|---:|---:|---:|
+| **ProteinMPNN** | RTX 5090 / A5000 | 148.3 / 353.7 ms/step | **17.3 / 71.4 ms/step** | **8.6×** (5090) / **5.0×** (A5000) | 99.6% |
+| **RFD4-Proteina (AE)** | H100 | 158 ms/step | **25 ms/step** | **6.3×** | 90.3% |
+| **BoltzGen** | H100 | 426.8 ms/micro-batch | **150.5 ms/micro-batch** | **2.8×** | 99.9% |
+| **LigandMPNN** | A5000 | 134.1 ms/step (OOM @ 10k tok) | **48.9 ms/step** (fits 10k @ 7.9 GiB) | **2.7×** | 99.0% |
+
+> On real 2×H100 Protenix v1 fine-tuning ([F7_finetune_loss](https://github.com/CSSB-SNU/foldjet/tree/main/benchmarks/paper/F7_finetune_loss)), FoldJet completes **1,424 optimizer steps** in 42.9 h vs **433 steps** for PyTorch + `torch.compile` in 44.4 h (**3.4×** faster per step, matching loss curves at Pearson *r* = 0.979). Sources: [F6_training_speed](https://github.com/CSSB-SNU/foldjet/tree/main/benchmarks/paper/F6_training_speed) and [design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md).
+
 ## Install
 
 Requires **Linux**, **Python 3.12**, and an **NVIDIA GPU** with a CUDA 12.9+ driver (no CPU mode):
