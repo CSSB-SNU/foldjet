@@ -23,7 +23,7 @@ def test_older_compares_cuda_versions() -> None:
 
 
 def test_kernels_per_card_and_torch_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gpu, "_kernel_wheel", lambda _arch: True)
+    monkeypatch.setattr(gpu, "_kernel_wheel_state", lambda _arch: "installed")
     ready = Report("12.9", "575.51", "12.9", (H100, A5000), None)
     assert ready.kernels(H100) == "prebuilt CUDA kernels"
     monkeypatch.setattr(gpu, "_engine_serves_sm86", lambda: True)
@@ -82,7 +82,8 @@ def test_detect_without_a_driver(monkeypatch: pytest.MonkeyPatch) -> None:
         ("NVIDIA GeForce RTX 5090", (12, 0), True),
         ("NVIDIA H200", (9, 0), False),  # same arch, never tested
         ("NVIDIA H800", (9, 0), False),
-        ("NVIDIA RTX A5000", (8, 6), False),
+        ("NVIDIA RTX A5000", (8, 6), True),
+        ("NVIDIA RTX A6000", (8, 6), True),
         ("NVIDIA L40S", (8, 9), False),
         ("NVIDIA GeForce RTX 4090", (8, 9), False),
     ],
@@ -96,17 +97,16 @@ def test_developed_cards(
 
 
 @pytest.mark.parametrize("card", [A5000, A6000])
-def test_a5000_a6000_are_partly_tuned_not_untested(
+def test_a5000_a6000_are_fully_supported(
     card: Gpu, capsys: pytest.CaptureFixture[str]
 ) -> None:
     report = Report("12.9", "575.51", "12.9", (card,), None)
-    assert not gpu.developed(card)
-    assert gpu.partial(card)
-    assert "[PARTLY TUNED]" in gpu.describe(report)[2]
-    assert gpu.warn_if_untested(report, card)
-    err = capsys.readouterr().err
-    assert "supported but only partly tuned" in err
-    assert "NOT a GPU" not in err
+    assert gpu.developed(card)
+    assert not gpu.partial(card)
+    assert "[PARTLY TUNED]" not in gpu.describe(report)[2]
+    assert "[UNTESTED CARD]" not in gpu.describe(report)[2]
+    assert not gpu.warn_if_untested(report, card)
+    assert capsys.readouterr().err == ""
 
 
 def test_untested_card_warns_loudly(capsys: pytest.CaptureFixture[str]) -> None:
@@ -155,7 +155,8 @@ def test_gpu_as_dict_and_cli_json(
     assert len(payload["gpus"]) == 3
     assert payload["gpus"][0]["arch"] == "sm90"
     assert payload["gpus"][0]["developed"] is True
-    assert payload["gpus"][1]["partial"] is True
+    assert payload["gpus"][1]["developed"] is True
+    assert payload["gpus"][1]["partial"] is False
     assert payload["gpus"][2]["developed"] is False
 
     broken = Report(None, None, None, (), "CPU-only build")

@@ -100,7 +100,7 @@ foldjet gpu   # verify GPU, driver, and prebuilt CUDA kernels
 <summary>Disk space, prebuilt kernel cache, supported GPUs, and source install</summary>
 
 - **Disk space**: ~11 GB for CUDA PyTorch, 36–109 MB for prebuilt GPU kernels (fetched once into `~/.cache/foldjet_engine_kernels/<version>/<arch>`, or preinstalled via `pip install "foldjet-engine[h100]"`), plus per-model weights (`foldjet weights list`).
-- **Supported GPUs**: Developed and tuned on **H100, A100, B200, and RTX 5090**. **RTX A5000 / A6000** (`sm86`) are partly tuned (CUDA kernels within 99 KB shared memory, Triton elsewhere). Other CUDA GPUs run via Triton with a warning.
+- **Supported GPUs**: Fully supported and validated on **H100, A100, B200, RTX 5090, RTX A5000, and RTX A6000** (`sm90`, `sm80`, `sm100`, `sm120`, `sm86`). Other CUDA GPUs run via Triton with a warning.
 - **From source**: `git clone https://github.com/CSSB-SNU/foldjet.git && cd foldjet && pixi install` ([DEVELOPING.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DEVELOPING.md)).
 
 </details>

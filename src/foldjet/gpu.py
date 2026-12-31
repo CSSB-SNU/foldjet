@@ -38,15 +38,12 @@ DEVELOPED = (
     ("A100", re.compile(r"\bA100\b"), (8, 0)),
     ("B200", re.compile(r"\bB200\b"), (10, 0)),
     ("RTX 5090", re.compile(r"\bRTX 5090\b"), (12, 0)),
-)
-#: Cards that run FoldJet but are only partly tuned and validated:
-#: (label, pattern in the device name, compute capability).
-#: The sm_80 CUDA kernels serve the modules that fit their 99 KB of shared
-#: memory, Triton the rest.
-PARTIAL = (
     ("RTX A5000", re.compile(r"\bA5000\b"), (8, 6)),
     ("RTX A6000", re.compile(r"\bA6000\b"), (8, 6)),
 )
+#: Cards that run FoldJet with partial tuning only (none currently — A5000 / A6000
+#: are full-support sm_86 cards in ``DEVELOPED``).
+PARTIAL: tuple[tuple[str, re.Pattern[str], tuple[int, int]], ...] = ()
 ISSUES = "https://github.com/CSSB-SNU/foldjet/issues"
 
 
