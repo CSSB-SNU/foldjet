@@ -71,12 +71,14 @@ Whole-model structure-prediction training (384 tokens / 4,096 atoms, 48 diffusio
 
 Protein-design training (`foldjet design train`):
 
-| Model | GPU | Upstream | FoldJet | Speedup | Steady GPU Util |
+| Model | GPU | Baseline (Upstream / PyTorch) | FoldJet | Speedup | Steady GPU Util |
 |---|---|---:|---:|---:|---:|
-| **ProteinMPNN** | RTX 5090 / A5000 | 148.3 / 353.7 ms/step | **17.3 / 71.4 ms/step** | **8.6×** (5090) / **5.0×** (A5000) | 99.6% |
-| **RFD4-Proteina (AE)** | H100 | 158 ms/step | **25 ms/step** | **6.3×** | 90.3% |
-| **BoltzGen** | H100 | 426.8 ms/micro-batch | **150.5 ms/micro-batch** | **2.8×** | 99.9% |
-| **LigandMPNN** | A5000 | 134.1 ms/step (OOM @ 10k tok) | **48.9 ms/step** (fits 10k @ 7.9 GiB) | **2.7×** | 99.0% |
+| **ProteinMPNN** | RTX 5090 / A5000 | 148.3 / 353.7 ms/step (upstream) | **17.3 / 71.4 ms/step** | **8.6×** (5090) / **5.0×** (A5000) | 99.6% |
+| **RFD4-Proteina (AE)** | H100 | 158 ms/step (upstream) | **25 ms/step** | **6.3×** | 90.3% |
+| **PXDesign** | H100 | 12.30 s/step (PyTorch eager, B=16) | **3.17 s/step** | **3.9×** | 99.2% |
+| **AlphaProtein Novo** | H100 | 124.5 ms/step (PyTorch eager, B=16) | **33.9 ms/step** | **3.7×** | 98.7% |
+| **BoltzGen** | H100 | 426.8 ms/mb (upstream) | **150.5 ms/mb** | **2.8×** | 99.9% |
+| **LigandMPNN** | A5000 | 134.1 ms/step (upstream; OOM @ 10k) | **48.9 ms/step** (fits 10k @ 7.9 GiB) | **2.7×** | 99.0% |
 
 > On real 2×H100 Protenix v1 fine-tuning ([F7_finetune_loss](https://github.com/CSSB-SNU/foldjet/tree/main/benchmarks/paper/F7_finetune_loss)), FoldJet completes **1,424 optimizer steps** in 42.9 h vs **433 steps** for PyTorch + `torch.compile` in 44.4 h (**3.4×** faster per step, matching loss curves at Pearson *r* = 0.979). Sources: [F6_training_speed](https://github.com/CSSB-SNU/foldjet/tree/main/benchmarks/paper/F6_training_speed) and [design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md).
 
