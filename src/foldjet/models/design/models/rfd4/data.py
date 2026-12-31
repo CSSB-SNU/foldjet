@@ -777,21 +777,20 @@ def _cached_prefix_getitem(
             return None
         det: list = []
         rot: list = []
-        idx = 0
-        for _idx, tr in enumerate(transforms):
+        split_idx = len(transforms)
+        for i, tr in enumerate(transforms):
             name = type(tr).__name__
             if name in _DETERMINISTIC_PREFIX_NAMES:
                 det.append(tr)
             elif name == "RandomRotationTransform":
                 rot.append(tr)
             else:
+                split_idx = i
                 break
-        else:
-            idx = len(transforms)
         if len(det) < 4:
             split_cache[tid] = None
             return None
-        res = (det, rot, list(transforms[idx:]))
+        res = (det, rot, list(transforms[split_idx:]))
         split_cache[tid] = res
         return res
 

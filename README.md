@@ -76,6 +76,7 @@ Protein-design training (`foldjet design train`):
 | **ProteinMPNN** | RTX 5090 / A5000 | 148.3 / 353.7 ms/step (upstream) | **17.3 / 71.4 ms/step** | **8.6×** (5090) / **5.0×** (A5000) | 99.6% |
 | **RFD4-Proteina (AE)** | H100 | 158 ms/step (upstream) | **25 ms/step** | **6.3×** | 90.3% |
 | **PXDesign** | H100 | 12.30 s/step (PyTorch eager, B=16) | **3.17 s/step** | **3.9×** | 99.2% |
+| **RFD4-Proteina (Flow)** | H100 | 283.6 ms/step (PyTorch eager) | **76.9 ms/step** | **3.7×** | — |
 | **AlphaProtein Novo** | H100 | 124.5 ms/step (PyTorch eager, B=16) | **33.9 ms/step** | **3.7×** | 98.7% |
 | **BoltzGen** | H100 | 426.8 ms/mb (upstream) | **150.5 ms/mb** | **2.8×** | 99.9% |
 | **LigandMPNN** | A5000 | 134.1 ms/step (upstream; OOM @ 10k) | **48.9 ms/step** (fits 10k @ 7.9 GiB) | **2.7×** | 99.0% |
