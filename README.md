@@ -5,16 +5,55 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue?style=flat-square)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0%20%2F%20BSD-green?style=flat-square)](LICENSE)
 
-[Install](#install) · [Quick Start](#quick-start) · [Models](#models) · [Python](#python) · [Design](#design-models) · [Docs](docs/README.md)
+[Speedups](#speedups-at-a-glance) · [Install](#install) · [Quick Start](#quick-start) · [Models](#models) · [Python](#python) · [Docs](docs/README.md)
 
 > Latest version and changes: [Releases](https://github.com/CSSB-SNU/foldjet/releases) · [CHANGELOG.md](https://github.com/CSSB-SNU/foldjet/blob/main/CHANGELOG.md).
 > To reproduce the FoldJet bioRxiv preprint, use [FoldJet v0.1.0](https://github.com/CSSB-SNU/foldjet/releases/tag/v0.1.0) with [foldjet-engine 1.0.2](https://github.com/CSSB-SNU/foldjet-engine/releases/tag/foldjet-engine-v1.0.2).
 
-**Fourteen AlphaFold 3-family structure predictors and protein-design models — one install, one CLI, one set of fused GPU kernels ([foldjet-engine](https://github.com/CSSB-SNU/foldjet-engine)).**
+**Fourteen AlphaFold 3-family structure predictors and fifteen protein-design models — one install, one CLI, one set of fused GPU kernels ([foldjet-engine](https://github.com/CSSB-SNU/foldjet-engine)).**
 
-Run Boltz-2, OpenFold3, Protenix, Chai-1, RoseTTAFold3, IntelliFold-v2, OpenDDE (v1/v2), Mol-1, ESMFold2, AlphaFold 3, and 15 protein-design models with a single input format and consistent flags — switching models is one word.
+Run **structure prediction** (`foldjet fold`: AF3, Boltz-2, OpenFold3, Protenix v1/v2, Chai-1, RoseTTAFold3, IntelliFold-v2, OpenDDE v1/v2, Mol-1, ESMFold2) and **protein design** (`foldjet design`: RFD4-Proteina, PXDesign, BoltzGen, Genie 3, AP-Novo, ESM3, BindCraft / BindCraft2, Mosaic, ColabDesign, BoltzDesign1, ef2inv, ProteinMPNN, LigandMPNN, ESM-IF1) with a unified CLI, Python API, and native C++ CIF/PDB I/O.
 
-![FoldJet unified GPU stack and H100 kernel speedups](docs/assets/foldjet_hero.svg)
+![FoldJet unified structure prediction and protein design stack with measured end-to-end GPU speedups](docs/assets/foldjet_hero.svg)
+
+## Speedups at a glance
+
+Measured end-to-end speedups with `foldjet-engine` CUDA kernels and CUDA graphs (every number from committed benchmark tables — no estimates):
+
+### Structure prediction (H100)
+
+| Model | vs PyTorch (FoldBench 27, bf16) | vs PyTorch (FP8) | vs Anthropic Kit (5I28, 128–2,048 tok) |
+|---|---:|---:|---:|
+| **Protenix v1** | **16.0×** | **17.6×** | **1.7–3.2×** (2.5× FP8 @ 2,048) |
+| **OpenFold3** | **15.8×** | **17.5×** | **1.4–2.3×** (1.8× FP8 @ 2,048) |
+| **RoseTTAFold3** | **15.8×** | **17.0×** | **1.8–5.2×** (2.2× FP8 @ 2,048) |
+| **AlphaFold 3** | **15.7×** | **17.4×** | **1.3–2.6×** (1.7× FP8 @ 2,048) |
+| **Boltz-2** | **15.3×** | **16.0×** | **1.6–1.9×** (1.7× FP8 @ 2,048) |
+| **ESMFold2** | **14.2×** | **16.9×** | **1.4–1.6×** (kit OOMs @ 2,048) |
+| **Protenix v2** | **13.8×** | **14.7×** | **1.2–1.7×** (1.5× FP8 @ 2,048) |
+| **Chai-1** | **13.4×** | **14.0×** | **2.3–10.7×** (med **3.9×**) |
+| **OpenDDE** | **11.2×** | **12.0×** | **1.8–7.7×** (9.1× FP8 @ 2,048) |
+| **IntelliFold-v2** | **8.6×** | **9.5×** | **2.4–2.6×** (3.0× FP8 @ 2,048) |
+
+> Sources: FoldBench 27 total wall ratio ([F4_foldbench27_times](https://github.com/CSSB-SNU/foldjet/tree/main/benchmarks/paper/F4_foldbench27_times)) and 5I28 1–16 copies steady median ([F3_5i28_times](https://github.com/CSSB-SNU/foldjet/tree/main/benchmarks/paper/F3_5i28_times)).
+
+### Protein design (H100 & RTX 5090)
+
+| Model | Capability | GPU | vs Stock Upstream | vs Anthropic Design Kit (`fast`) | Steady GPU Util |
+|---|---|---|---:|---:|---:|
+| **BindCraft / ColabDesign** | Hallucination | H100 | **18.0×** / design (1.7× / step) | **4.1×** / design (1.07× / step) | 99.4% |
+| **Caliby** | Sequence | RTX 5090 | **12.2×** (13.8× on A5000) | **7.8×** | — |
+| **ESM-IF1** | Sequence | H100 | **9.3×** (up to 348× batched) | **1.9×** | 100.0% |
+| **ProteinMPNN** | Sequence | RTX 5090 | **7.6×** sample / **12.2×** score | **2.2×** (`exact_nohybrid`) | — |
+| **Mosaic** | Hallucination | H100 | **7.6×** | **1.6×** (`exact`) / **1.0×** (`fast`) | 100.0% |
+| **PXDesign** | Diffusion | H100 | **6.8×** | **5.7×** | 100.0% |
+| **BoltzGen** | Diffusion | H100 | **5.7×** | **4.1×** | 84.0% |
+| **RFD4-Proteina** | Flow matching | H100 | **4.1×** infer / **6.3×** AE train | — | — |
+| **LigandMPNN** | Sequence | RTX 5090 | **4.1×** sample / **21.8×** score | — | — |
+| **Genie 3** | Diffusion | H100 | **3.9×** | **1.9×** | 100.0% |
+| **ef2inv** | Hallucination | H100 | **3.2×** wall | **1.5×** wall | 100.0% |
+
+> Sources: Round 5 multi-repeat final table ([DESIGN-KITS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-KITS.md)) and end-to-end design benchmarks ([design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md)).
 
 ## Install
 
@@ -40,8 +79,11 @@ foldjet gpu   # verify GPU, driver, and prebuilt CUDA kernels
 
 ## Quick start
 
+### Structure prediction
+
 ```bash
 foldjet fold boltz2 MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG
+foldjet fold openfold3 complex.fasta --msa-server
 ```
 
 - **Zero setup**: First run auto-downloads model weights (Boltz-2: ~2 GB), the CCD database (~90 MB), and prebuilt GPU kernels (36–109 MB) into `~/.cache/foldjet`.
@@ -56,11 +98,26 @@ Mean pLDDT: 93.5
 Full report (confidences, settings): foldjet_out/query/query-seed0.json
 ```
 
-With an MSA from ColabFold:
+### Protein design
+
+One verb per capability (`sequence`, `generate`, `hallucinate`), model name as a word:
 
 ```bash
-foldjet fold openfold3 complex.fasta --msa-server
+# List all 15 design models, runtime (native/upstream), and MPNN wiring
+foldjet design models
+
+# 1. Fixed-backbone sequence design (ProteinMPNN / LigandMPNN / ESM-IF1)
+foldjet design sequence sample backbone.pdb --checkpoint v_48_020.pt --num 8 --seed 0 --out designed.fa
+
+# 2. Backbone / binder generation (RFD4-Proteina, Genie 3, PXDesign, BoltzGen, AP-Novo, ESM3)
+foldjet design generate rfd4 --spec in.yaml --weights rfd4_weights/ --num 8 --seed 0 --out rfd4_out/
+
+# 3. Gradient-based binder hallucination (BindCraft, BindCraft2, Mosaic, ColabDesign, BoltzDesign1, ef2inv)
+foldjet design hallucinate bindcraft --target t.pdb --chain A --binder-length 80 \
+  --weights params_model_1_multimer_v3.npz --num-designs 4 --seed 0 --out bindcraft_out/
 ```
+
+Every randomized command takes `--seed` (default `0`). See [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md) and [DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md) for per-model flags, `--mpnn` stage wiring, and upstream connectors.
 
 ## Inputs
 
@@ -105,6 +162,8 @@ Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/t
 
 ## Models
 
+### Structure prediction (14 models)
+
 `foldjet models` prints this list; `foldjet weights list` shows which weights are installed.
 
 | model | release | weights | download |
@@ -124,8 +183,21 @@ Example inputs: [docs/examples/inference/](https://github.com/CSSB-SNU/foldjet/t
 
 \* `opendde-v2` weights are under the [OpenDDE-v2 Community License](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/LICENSES.md#model-weights) (service use for third parties requires notice to Aureka).
 
-Every model reproduces its release ([validation](https://github.com/CSSB-SNU/foldjet/blob/main/docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest
-input each model fits: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory).
+Every model reproduces its release ([validation](https://github.com/CSSB-SNU/foldjet/blob/main/docs/validation/README.md)); FoldJet does not rank them. GPU memory and the largest input each model fits: [INPUTS-AND-OUTPUTS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/INPUTS-AND-OUTPUTS.md#gpu-memory).
+
+### Protein design (15 models)
+
+`foldjet design models` prints this list (`--json` / `--plain` / `--capability`).
+
+| capability | models | runtime | MPNN wiring | command |
+|---|---|---|---|---|
+| **Generate** (6) | `rfd4`, `genie3`, `apnovo`, `esm3` | native | `stage` / `handoff` | `foldjet design generate <model>` |
+| | `pxdesign`, `boltzgen` | upstream + engine kernels | `handoff` (`pxdesign`) | `foldjet design generate <model>` |
+| **Hallucinate** (6) | `bindcraft`, `bindcraft2`, `mosaic`, `colabdesign`, `ef2inv` | native | `stage` (`bindcraft*`) | `foldjet design hallucinate <model>` |
+| | `boltzdesign1` | upstream + engine kernels | — | `foldjet design hallucinate boltzdesign1` |
+| **Sequence** (3) | `proteinmpnn`, `ligandmpnn`, `esmif1` | native | — | `foldjet design sequence sample\|score` |
+
+FoldJet ships no design checkpoints (pass your own `--checkpoint` / `--weights`); models with separate upstream terms require `--accept-terms`. Guides: [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md) · [DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md) · [DESIGN_SEED.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN_SEED.md).
 
 ### Weights
 
@@ -184,8 +256,7 @@ Details, shared storage and offline installs: [WEIGHTS.md](https://github.com/CS
 | `--config FILE` | settings file ([CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md)) |
 | `--no-download` | fail instead of downloading missing weights |
 
-`foldjet fold --help` lists the rest. Precision, backends and every config key: [CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md),
-[BACKENDS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BACKENDS.md).
+`foldjet fold --help` and `foldjet design --help` list the rest. Precision, backends and every config key: [CONFIG.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/CONFIG.md), [BACKENDS.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/BACKENDS.md).
 
 ## Outputs
 
@@ -210,13 +281,12 @@ A directory or list of inputs (FASTA, JSON, YAML) on one or more GPUs, the model
 foldjet fold-batch boltz2 inputs/ --out results --seeds 1,2 --gpus 0,1
 ```
 
-Design models: [below](#design-models).
-
 ## Python
 
 ```python
 import foldjet
 
+# 1. Structure prediction
 inputs = foldjet.protein("MQIFVKTLTGKTITLEVEPSDTIENVKAKIQDKEGIPPDQQRLIFAGKQLEDGRTLSDYNIQKESTLHLVLRLRGG", name="ubiquitin")
 with foldjet.load_model("boltz2", device="cuda:0") as model:
     model(inputs).save("results/ubiquitin")
@@ -224,29 +294,23 @@ with foldjet.load_model("boltz2", device="cuda:0") as model:
     with model.run_trunk(inputs, seed=0) as trunk:
         for seed in range(10):
             model.sample_diffusion(trunk, samples=5, seed=seed).save(f"results/ubiquitin-seed{seed}")
+
+# 2. Protein design (lazy import — no torch loaded until a model call runs)
+for row in foldjet.design.describe_models("sequence"):
+    print(row["model"], "-", row["summary"])
+
+designs = foldjet.design.sample_sequence(
+    "results/ubiquitin/best.cif",
+    checkpoint="/path/to/v_48_020.pt",
+    num=8,
+    temperature=0.1,
+    seed=0,
+)
 ```
 
-As with the CLI, the weights of the automatic models and the CCD database are downloaded on first use (`download=False` turns this off); the other models need a one-time `foldjet weights register` first ([Weights](#weights)).
+As with the CLI, the weights of the automatic prediction models and the CCD database are downloaded on first use (`download=False` turns this off); the other models need a one-time `foldjet weights register` first ([Weights](#weights)).
 `foldjet.load_inputs("complex.fasta")` reads a FASTA (same headers as the CLI), AF3 JSON or YAML file; `foldjet.__version__` is the installed version.
-[PYTHON-API.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/PYTHON-API.md).
-
-## Design models
-
-`foldjet design` runs 15 protein-design models on the same GPU kernels — one verb per capability, model name as a word:
-
-```bash
-foldjet design models                                                                        # list models, runtime & MPNN wiring
-foldjet design sequence sample backbone.pdb --checkpoint v_48_020.pt --num 8                 # ProteinMPNN / LigandMPNN
-foldjet design generate rfd4 --spec in.yaml --weights rfd4_weights/ --num 8 --out out/       # RFD4-Proteina backbone generation
-foldjet design hallucinate bindcraft --target t.pdb --chain A --binder-length 80 --weights params_model_1_multimer_v3.npz --out out/
-```
-
-Every randomized command takes `--seed` (default `0`). FoldJet ships no design checkpoints (pass your own `--checkpoint` / `--weights`); models with separate terms require `--accept-terms`. From Python: `import foldjet.models.design as fd` (`fd.describe_models()`, `fd.sample_sequence()`, `fd.score_sequence()`, `fd.run_design()`).
-
-Quickstart: [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md) · Full guide:
-[DESIGN.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN.md) · Benchmarks:
-[design_benchmark_results.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/design_benchmark_results.md) · Licenses:
-[THIRD_PARTY_NOTICES.md](https://github.com/CSSB-SNU/foldjet/blob/main/licenses/THIRD_PARTY_NOTICES.md).
+[PYTHON-API.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/PYTHON-API.md) · [DESIGN-QUICKSTART.md](https://github.com/CSSB-SNU/foldjet/blob/main/docs/guides/DESIGN-QUICKSTART.md).
 
 ## Backends, precision, modes
 
@@ -292,8 +356,7 @@ FoldJet also builds on:
 - [ColabFold](https://github.com/sokrypton/ColabFold) and [MMseqs2](https://github.com/soedinglab/MMseqs2), whose public server
   `--msa-server` uses (please cite them when you use it);
 - [FoldBench](https://github.com/BEAM-Labs/FoldBench) (MIT), with OpenStructure and DockQ, for the benchmark;
-- AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2, Mol-1 and ESMFold2 / ESM-C, whose authors
-  released the models and weights it runs.
+- AlphaFold 3, Protenix, OpenDDE, Boltz-2, Chai-1, OpenFold3, RoseTTAFold3, IntelliFold2, Mol-1, ESMFold2 / ESM-C, and the upstream protein-design model authors whose models and weights FoldJet runs.
 
 ## License
 
