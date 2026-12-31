@@ -44,7 +44,7 @@ Measured end-to-end speedups with `foldjet-engine` CUDA kernels and CUDA graphs 
 | **BindCraft / ColabDesign** | Hallucination | H100 | **18.0×** / design (1.7× / step) | **4.1×** / design (1.07× / step) | 99.4% |
 | **Caliby** | Sequence | RTX 5090 | **12.2×** (13.8× on A5000) | **7.8×** | — |
 | **ESM-IF1** | Sequence | H100 | **9.3×** (up to 348× batched) | **1.9×** | 100.0% |
-| **ProteinMPNN** | Sequence | RTX 5090 | **7.6×** sample / **12.2×** score | **2.2×** (`exact_nohybrid`) | — |
+| **ProteinMPNN** | Sequence | RTX 5090 | **10.9–30.9×** (100 bb, L=100–500) · **7.6×** (32 bb) · **12.2×** score | **2.2×** (`exact_nohybrid`, 32 bb) | — |
 | **Mosaic** | Hallucination | H100 | **7.6×** | **1.6×** (`exact`) / **1.0×** (`fast`) | 100.0% |
 | **PXDesign** | Diffusion | H100 | **6.8×** | **5.7×** | 100.0% |
 | **BoltzGen** | Diffusion | H100 | **5.7×** | **4.1×** | 84.0% |

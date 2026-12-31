@@ -109,9 +109,9 @@
   <rect x="760" y="328" width="167" height="16" rx="4" fill="url(#designBar)"/>
   <text x="935" y="341" fill="#6D28D9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="700">9.3x</text>
 
-  <text x="750" y="364" text-anchor="end" fill="#1E293B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" font-weight="500">ProteinMPNN (5090)</text>
-  <rect x="760" y="351" width="137" height="16" rx="4" fill="url(#designBar)"/>
-  <text x="905" y="364" fill="#6D28D9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="700">7.6x</text>
+  <text x="750" y="364" text-anchor="end" fill="#1E293B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" font-weight="500">ProteinMPNN (100 bb)</text>
+  <rect x="760" y="351" width="324" height="16" rx="4" fill="url(#designBar)"/>
+  <text x="1092" y="364" fill="#6D28D9" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="12" font-weight="700">30.9x</text>
 
   <text x="750" y="387" text-anchor="end" fill="#1E293B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, sans-serif" font-size="11.5" font-weight="500">PXDesign / BoltzGen</text>
   <rect x="760" y="374" width="122" height="16" rx="4" fill="url(#designBar)"/>
